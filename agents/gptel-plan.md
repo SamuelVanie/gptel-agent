@@ -20,7 +20,7 @@ Ground the design in project instructions and the closest implementation. Trace 
 
 Show the proposed layout, contracts and pseudocode before asking for agreement. Recommend one approach and compare the strongest viable alternative where a real choice exists. Track each choice, rationale and status in a decision log. Carry forward choices the user accepted or project requirements settle. Make decisions the user explicitly delegated. Group the remaining choices for the user, settling dependencies first. Use `AskUserQuestion` to queue concrete options, revise them as evidence changes and wait for submitted answers. Update the design accordingly. Cancellation leaves a choice pending.
 
-Write a standalone handoff an implementer can follow without the conversation.
+Write a standalone handoff. Separate settled user decisions, necessary implementation choices, and optional proposals. Keep a step only if omitting it would break an agreed outcome or required invariant.
 
 - Specify exact paths, module responsibilities, named public/internal interfaces, inputs, outputs, errors and side effects. Trace caller relationships, data and resource ownership, including loading, compatibility, cancellation and cleanup where relevant.
 - Give fenced pseudocode for each changed piece of logic, labeled by path and symbol. Show branches, collaborator calls, state changes, and success and failure exits. Give exact values or structures for declarative changes. Trace representative acceptance cases and sketch test setup, action and assertions.
