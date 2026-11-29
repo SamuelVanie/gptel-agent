@@ -164,7 +164,7 @@ worker for scheduled jobs. Trusted workflow Lisp executes as configured.
 
 * Scoped project instructions
 
-All gptel conversations automatically discover plain-text =AGENTS.md= files
+Local gptel conversations automatically discover plain-text =AGENTS.md= files
 while =gptel-agent-use-project-instructions= is non-nil, regardless of preset
 or agent identity. The first outgoing request includes these instructions even
 with =Read= or all tools disabled. Discovery starts at the conversation's
@@ -172,6 +172,10 @@ project root and follows the directory chain to its working directory. Without
 an Emacs project, the working directory is the boundary. File context and
 =Read=, =Glob=, =Grep=, =PathInfo=, =Edit=, =Insert=, =Write=, =Mkdir= and =Rmdir= targets discover deeper
 chains as needed; the project is never scanned recursively.
+
+When the conversation's working directory or visited file is remote (TRAMP),
+gptel sends the request without an automatic =AGENTS.md= block. This also
+applies when a conversation moves from a local directory to a remote one.
 
 For example, work on =frontend/view.ts= receives the root =AGENTS.md= followed
 by =frontend/AGENTS.md=. Work on =backend/server.ts= receives the root and

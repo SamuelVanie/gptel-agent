@@ -194,7 +194,16 @@ without tool declarations or body.")
 
 (defvar-local gptel-agent--skills-context nil
   "Directory and configuration used for this buffer's skill discovery.
-Nil also permits an explicitly supplied skills registry to be used as-is.")
+Nil permits an explicitly supplied skills registry to be used as-is.")
+
+(defvar-local gptel-agent--skill-failures nil
+  "File versions skipped during this buffer's last discovery.")
+
+(defvar-local gptel-agent--skill-discovery-versions nil
+  "File and directory versions used to refresh slash completion.")
+
+(defvar-local gptel-agent--skill-discovery-roots nil
+  "Resolved directories used for the last skill discovery.")
 
 (defvar-local gptel-agent--enabled-skills nil
   "Automatic skill selection for this conversation.
@@ -377,17 +386,31 @@ still apply, and requests already in flight retain their definitions."
 (defvar gptel-agent--skill-file-cache nil
   "Data-only skill parses, separate from agent definitions.")
 
+(defun gptel-agent--skill-path-version (path)
+  "Return a filesystem signature for PATH, or nil when it cannot be inspected."
+  (condition-case nil
+      (let* ((target (file-truename path))
+             (attrs (file-attributes target)))
+        (when attrs
+          (list target (file-readable-p path) (file-attribute-inode-number attrs)
+                (file-attribute-size attrs) (file-attribute-modification-time attrs)
+                (file-attribute-status-change-time attrs))))
+    ;; `file-truename' also signals a plain error for a cyclic symlink.
+    (error nil)))
+
 (defun gptel-agent--cached-read-skill-file (file &optional full)
   "Read FILE as skill data, including its body when FULL is non-nil.
 Only name, description and disable-model-invocation are retained during
 discovery.  Agent preset keys such as pre and post are never evaluated."
   (require 'yaml)
+  (unless (file-readable-p file)
+    (signal 'file-error (list "Cannot read skill file" file)))
   (let* ((file (expand-file-name file))
-         (mtime (gptel-agent--file-mtime file))
+         (version (gptel-agent--skill-path-version file))
          (entry (alist-get file gptel-agent--skill-file-cache nil nil #'equal))
          (slot (if full :full :metadata)))
-    (unless (equal mtime (plist-get entry :mtime))
-      (setq entry (list :mtime mtime)))
+    (unless (and version (equal version (plist-get entry :version)))
+      (setq entry (list :version version)))
     (or (plist-get entry slot)
         (let* ((header (gptel-agent--read-markdown-frontmatter file))
                (data (and header (yaml-parse-string
@@ -413,6 +436,11 @@ discovery.  Agent preset keys such as pre and post are never evaluated."
                                     (list :allowed-tools (plist-get data :allowed-tools)))
                                   (list :system (buffer-substring-no-properties
                                                  (point) (point-max)))))))))
+          (unless (and (stringp name) (not (string-blank-p name)))
+            (error "Skill name must be a nonempty string"))
+          (let ((description (plist-get metadata :description)))
+            (unless (and (stringp description) (not (string-blank-p description)))
+              (error "Skill description must be a nonempty string")))
           (setq entry (plist-put entry slot parsed))
           (setf (alist-get file gptel-agent--skill-file-cache nil nil #'equal) entry)
           parsed))))
@@ -480,9 +508,11 @@ Return an alist of file-discovered (agent-name . file-path) entries."
                   gptel-agent--agents))
     agent-files))
 
-(defun gptel-agent--skill-files (dir &optional ancestors)
+(defun gptel-agent--skill-files (dir &optional ancestors record-path)
   "Return SKILL.md files below DIR, following directory symlinks.
-ANCESTORS contains the true names of parent directories, to avoid cycles."
+ANCESTORS contains the true names of parent directories, to avoid cycles.
+Call RECORD-PATH on directories before listing them, and on dangling links."
+  (when record-path (funcall record-path dir))
   (let ((truename (file-truename dir)))
     (unless (member truename ancestors)
       (let ((ancestors (cons truename ancestors))
@@ -493,10 +523,12 @@ ANCESTORS contains the true names of parent directories, to avoid cycles."
           (cond
            ((file-directory-p file)
             (setq sub-files
-                  (nconc sub-files (gptel-agent--skill-files file ancestors))))
+                  (nconc sub-files (gptel-agent--skill-files file ancestors record-path))))
            ((and (equal (file-name-nondirectory file) "SKILL.md")
                  (file-regular-p file))
-            (push file files))))
+            (push file files))
+           ((and record-path (file-symlink-p file) (not (file-exists-p file)))
+            (funcall record-path file))))
         (nconc sub-files (nreverse files))))))
 
 (defun gptel-agent--skills-context ()
@@ -505,51 +537,76 @@ ANCESTORS contains the true names of parent directories, to avoid cycles."
         (copy-sequence gptel-agent-skill-dirs)
         gptel-agent--bundled-skill-dir))
 
-(defun gptel-agent--ensure-skills ()
-  "Return this buffer's skills, refreshing changed discovery scopes.
+(defun gptel-agent--ensure-skills (&optional completion)
+  "Return this buffer's skills, refreshing on scope changes or repairs.
+For COMPLETION also check the known files and directories for changes.
 An explicitly supplied registry without a discovery context is retained.
 Normal discovery always records its context and never changes the default
 registry inherited by other buffers."
-  (unless (or (and gptel-agent--skills (null gptel-agent--skills-context))
-              (equal gptel-agent--skills-context (gptel-agent--skills-context)))
+  (cond
+   ((and (not completion) gptel-agent--skills (null gptel-agent--skills-context))
+    gptel-agent--skills)
+   ((or (not (equal gptel-agent--skills-context (gptel-agent--skills-context)))
+        (and completion
+             (not (equal gptel-agent--skill-discovery-roots (gptel-agent--skill-search-dirs))))
+        (cl-some (lambda (entry)
+                   (not (equal (cdr entry) (gptel-agent--skill-path-version (car entry)))))
+                 (if completion gptel-agent--skill-discovery-versions
+                   gptel-agent--skill-failures)))
     (gptel-agent--update-skills))
-  gptel-agent--skills)
+   (t gptel-agent--skills)))
 
-(defun gptel-agent--update-skills ()
-  "Update this buffer's known skills from `gptel-agent-skill-dirs'."
-  ;; A failed refresh must not make its partial registry look explicitly
-  ;; supplied, or mark the old scope as successfully discovered.
-  (setq gptel-agent--skills nil
-        gptel-agent--skills-context 'refreshing)
-  (mapc (lambda (dir)
-          (when (file-directory-p dir)
-            (dolist (skill-file (gptel-agent--skill-files dir))
-              (pcase-let ((`(,name . ,skill-plist)
-                           (gptel-agent--cached-read-skill-file skill-file nil)))
-                ;; validating skill definition
-                (if (plist-get skill-plist :description)
-                    (setf (alist-get name gptel-agent--skills nil nil #'string-equal)
-                          (cons (file-name-directory skill-file) skill-plist))
-                  (warn "Skill %s (at %s) does not have a description. Ignoring %s skill."
-                        name skill-file name))))))
-        ;; To preserve precedence, the list should be reversed and resolved
-        ;; relative names should be at the end.
-        (cl-loop for dir in (append (remove gptel-agent--bundled-skill-dir
-                                           gptel-agent-skill-dirs)
-                                   (list gptel-agent--bundled-skill-dir))
-                 with project-root = (and-let* ((proj (project-current))
-                                                (root (project-root proj))
-                                                (_ (not (equal root default-directory))))
-                                       root)
-                 if (file-name-absolute-p dir)
-                 collect dir into absolute-dirs
-                 else
-                 collect (expand-file-name dir) into relative-dirs
-                 and when project-root
-                 collect (expand-file-name dir project-root) into relative-dirs
-                 finally return (nconc (nreverse absolute-dirs) (nreverse relative-dirs))))
-  (setq gptel-agent--skills-context (gptel-agent--skills-context))
-  gptel-agent--skills)
+(defun gptel-agent--skill-search-dirs ()
+  "Return configured skill directories in ascending order of precedence."
+  (cl-loop for dir in (append (remove gptel-agent--bundled-skill-dir
+                                      gptel-agent-skill-dirs)
+                              (list gptel-agent--bundled-skill-dir))
+           with project-root = (and-let* ((proj (project-current))
+                                          (root (project-root proj))
+                                          (_ (not (equal root default-directory))))
+                                 root)
+           if (file-name-absolute-p dir)
+           collect dir into absolute-dirs
+           else
+           collect (expand-file-name dir) into relative-dirs
+           and when project-root
+           collect (expand-file-name dir project-root) into relative-dirs
+           finally return (nconc (nreverse absolute-dirs) (nreverse relative-dirs))))
+
+(defun gptel-agent--update-skills (&optional retry)
+  "Rescan this buffer's skill directories, warning once per failed file version.
+With RETRY, try even previously failed files whose versions are unchanged."
+  ;; If traversal itself aborts, retry even if the previous registry came
+  ;; from this same directory.
+  (setq gptel-agent--skills-context 'refreshing)
+  (let ((roots (gptel-agent--skill-search-dirs))
+        skills failures versions)
+    (dolist (dir roots)
+      (if (not (file-directory-p dir))
+          (push (cons dir (gptel-agent--skill-path-version dir)) versions)
+        (dolist (file (gptel-agent--skill-files
+                       dir nil (lambda (path)
+                                 (push (cons path (gptel-agent--skill-path-version path))
+                                       versions))))
+          (let ((stamp (cons file (gptel-agent--skill-path-version file))))
+            (push stamp versions)
+            (if (and (not retry) (member stamp gptel-agent--skill-failures))
+                (push stamp failures)
+              (condition-case err
+                  (pcase-let ((`(,name . ,metadata) (gptel-agent--cached-read-skill-file file nil)))
+                    (setf (alist-get name skills nil nil #'string-equal)
+                          (cons (file-name-directory file) metadata)))
+                (error
+                 (unless (or (member stamp gptel-agent--skill-failures) (member stamp failures))
+                   (display-warning 'gptel-agent
+                                    (format "Skipping skill file %s: %s"
+                                            file (error-message-string err))))
+                 (push stamp failures))))))))
+    (setq gptel-agent--skills-context (gptel-agent--skills-context)
+          gptel-agent--skill-discovery-roots roots
+          gptel-agent--skill-discovery-versions versions
+          gptel-agent--skill-failures failures
+          gptel-agent--skills skills)))
 
 (defun gptel-agent--manual-skill-p (skill)
   "Return non-nil if discovery entry SKILL is hidden from automatic discovery."
@@ -694,7 +751,7 @@ With no REGISTRY, only replace entries previously generated by this package."
               (gptel-agent--refresh-registry))
 
   ;; Update skills and tools
-  (gptel-agent--update-skills)
+  (gptel-agent--update-skills 'retry)
   (gptel-agent--update-skill-tool)
   (gptel-agent--update-agent-tool)
 
@@ -770,7 +827,7 @@ instructions and allowed-tools are loaded only when the model calls Skill."
         (let ((skills (mapcar (lambda (entry)
                                (cons (concat "/" (car entry)) (cdr entry)))
                              (cl-remove-if-not #'gptel-agent--manual-skill-p
-                                               (gptel-agent--update-skills)))))
+                                               (gptel-agent--ensure-skills 'completion)))))
           (when skills
             (list start end skills
                   :exclusive 'no

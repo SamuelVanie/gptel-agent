@@ -476,6 +476,72 @@
       (should (string-match-p "ROOT-INSTRUCTION" (gptel--json-encode submitted)))
       (should-not (string-match-p "REENABLED-INSTRUCTION" (gptel--json-encode submitted))))))
 
+(ert-deftest gptel-agent-instructions-remote-buffer-sends-without-discovery ()
+  (gptel-agent-instructions-test--with-project
+    (let* ((remote "/ssh:example.invalid:/work/")
+           (readable (symbol-function 'file-readable-p))
+           (file-name-handler-alist
+            (cons (cons (regexp-quote remote)
+                        (lambda (operation &rest _)
+                          (if (eq operation 'file-remote-p) "/ssh:example.invalid:"
+                            (ert-fail (format "Unexpected remote operation: %s" operation)))))
+                  file-name-handler-alist)))
+      (with-current-buffer parent
+        (setq-local gptel-use-tools nil
+                    gptel-use-context t
+                    gptel-agent-instructions-context-paths (list front))
+        (cl-letf (((symbol-function 'project-current)
+                   (lambda (&rest _) (ert-fail "Unexpected project lookup")))
+                  ((symbol-function 'file-readable-p)
+                   (lambda (file)
+                     (when (equal file "relative-context.txt")
+                       (ert-fail "Unexpected instruction context probe"))
+                     (funcall readable file)))
+                  ((symbol-function 'gptel-agent-instructions--load)
+                   (lambda (&rest _) (ert-fail "Unexpected instruction read"))))
+          ;; A source buffer can visit a remote file even after a local cd.
+          (dolist (location (list (list remote nil) (list root (concat remote "src.el"))))
+            (setq default-directory (car location) buffer-file-name (cadr location))
+            (dolist (context '(nil ("relative-context.txt")))
+              (setq gptel-context context requests nil)
+              (setq fsm
+                    (if context
+                        ;; Exercise instruction capture without attaching the file.
+                        (gptel-request "Explain this code" :callback #'ignore
+                                       :transforms '(gptel-agent-instructions--transform))
+                      (gptel-request "Explain this code" :callback #'ignore)))
+              (should (= 1 (length requests)))
+              (should-not (plist-get (gptel-fsm-info fsm) :agent-instructions-context))
+              (should-not gptel-agent-instructions--boundary)
+              (let ((payload (gptel--json-encode (car requests))))
+                (should (string-search "Explain this code" payload))
+                (should (string-search "BASE-PROMPT" payload))
+                (should-not (string-search "<gptel-project-instructions>" payload))))))))))
+
+(ert-deftest gptel-agent-instructions-local-remote-local-tool-continuation ()
+  (gptel-agent-instructions-test--with-project
+    (let ((remote "/ssh:example.invalid:/work/") called)
+      (with-current-buffer parent
+        (setq default-directory front)
+        (push (gptel-make-tool :name "CurrentValue" :description "Return test value."
+                               :args nil :function (lambda () (setq called t) "test value"))
+              gptel-tools))
+      (setq fsm (gptel-agent-instructions-test--request parent))
+      (should (string-search "FRONT-INSTRUCTION" (gptel-agent-instructions-test--payload fsm)))
+      (with-current-buffer parent (setq default-directory remote))
+      (gptel-agent-instructions-test--tool fsm "CurrentValue" nil)
+      (should called)
+      (should-not (string-search "<gptel-project-instructions>"
+                                 (gptel-agent-instructions-test--payload fsm)))
+      (gptel-agent-instructions-test--tool fsm "Write" (list :file_path (concat back "new") :content "bad"))
+      (should (string-search "remote working directories" (gptel-agent-instructions-test--payload fsm)))
+      (should-not (file-exists-p (concat back "new")))
+      (with-current-buffer parent (setq default-directory back))
+      (gptel--handle-wait fsm)
+      (let ((payload (gptel-agent-instructions-test--payload fsm)))
+        (should (string-search "BACK-INSTRUCTION" payload))
+        (should-not (string-search "FRONT-INSTRUCTION" payload))))))
+
 (ert-deftest gptel-agent-instructions-remote-policy-no-implicit-reads ()
   (gptel-agent-instructions-test--with-project
     (with-current-buffer parent

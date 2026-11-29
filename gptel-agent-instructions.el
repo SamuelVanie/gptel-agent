@@ -26,7 +26,7 @@
 (declare-function gptel-agent-access--check-paths "gptel-agent-access")
 
 (defcustom gptel-agent-use-project-instructions t
-  "Whether gptel conversations discover scoped AGENTS.md instructions.
+  "Whether local gptel conversations discover scoped AGENTS.md instructions.
 This applies regardless of the selected preset or available tools.  The
 global value supplies the default for all conversations; a buffer-local
 value overrides it for that conversation.  Changes take effect at the next
@@ -50,7 +50,7 @@ Records contain :path, :scope, :text, :version, and optionally :error.")
 (defvar-local gptel-agent-instructions--boundary nil
   "Canonical discovery boundary owned by this conversation.")
 (defvar-local gptel-agent-instructions--working-directory nil
-  "Canonical working directory used to establish the current boundary.")
+  "Canonical local working directory, or remote source excluded from discovery.")
 (defvar-local gptel-agent-instructions--targets nil
   "Directories most recently targeted by this conversation.")
 (defvar-local gptel-agent-instructions--sent nil
@@ -100,16 +100,25 @@ Keep the formatter's synchronous or asynchronous calling convention."
                 (funcall formatter sources)))))
       (funcall original callback prompt))))
 
+(defun gptel-agent-instructions--remote-source (&optional owner)
+  "Return the remote working directory or visited file of OWNER, if any."
+  (with-current-buffer (or owner (current-buffer))
+    (or (and (file-remote-p default-directory) default-directory)
+        (when-let* ((file (buffer-file-name (or (buffer-base-buffer) (current-buffer)))))
+          (and (file-remote-p file) file)))))
+
 (defun gptel-agent-instructions--transform (fsm)
   "Capture explicit file context for FSM.
 Use gptel's collected sources, including files selected under directories.
 Custom requests that omit context formatting can still nominate a readable
 file or directory for its own instruction scope without attaching its text."
-  (let ((info (gptel-agent-instructions--info fsm)))
+  (let* ((info (gptel-agent-instructions--info fsm))
+         (owner (plist-get info :buffer)))
     (with-current-buffer (if (bufferp (plist-get info :data))
                              (plist-get info :data) (current-buffer))
       (setf (plist-get info :agent-instructions-context)
-            (when gptel-use-context
+            (when (and gptel-use-context (buffer-live-p owner)
+                       (not (gptel-agent-instructions--remote-source owner)))
               (let ((collected (local-variable-p 'gptel-agent-instructions--collected-context)))
                 (cl-loop for entry in (if collected gptel-agent-instructions--collected-context
                                         gptel-context)
@@ -132,31 +141,32 @@ file or directory for its own instruction scope without attaching its text."
   (or (equal (directory-file-name path) (directory-file-name directory))
       (string-prefix-p (file-name-as-directory directory) path)))
 
-(defun gptel-agent-instructions--initialize (&optional fsm)
-  "Refresh this conversation's boundary after a working-directory change.
+(defun gptel-agent-instructions--initialize (&optional fsm remote-source)
+  "Refresh and return this conversation's discovery boundary.
+For passive discovery from REMOTE-SOURCE, clear the local boundary.
 Also reset FSM's discovery targets when supplied.  Keep its last sent
 snapshot and rendering until the next send, so pending edits still require
 fresh instructions and the old managed prompt block can be removed."
-  (when (file-remote-p default-directory)
+  (when (and (not remote-source) (file-remote-p default-directory))
     (error "Project instructions do not support remote working directories"))
-  (let ((directory (file-name-as-directory (file-truename default-directory))))
-    (unless (and gptel-agent-instructions--boundary
-                 (equal directory gptel-agent-instructions--working-directory))
-      (let ((boundary
-             (file-name-as-directory
-              (file-truename (if-let* ((project (project-current nil default-directory)))
-                                 (project-root project) default-directory)))))
-        (setq gptel-agent-instructions--boundary boundary
-              gptel-agent-instructions--working-directory directory
-              gptel-agent-instructions--registry nil
-              gptel-agent-instructions--targets nil
-              gptel-agent-instructions--sent nil)))
+  (let ((directory (or remote-source (file-name-as-directory (file-truename default-directory)))))
+    (unless (equal directory gptel-agent-instructions--working-directory)
+      (setq gptel-agent-instructions--boundary
+            (unless remote-source
+              (file-name-as-directory
+               (file-truename (if-let* ((project (project-current nil default-directory)))
+                                  (project-root project) default-directory))))
+            gptel-agent-instructions--working-directory directory
+            gptel-agent-instructions--registry nil
+            gptel-agent-instructions--targets nil
+            gptel-agent-instructions--sent nil))
     (when fsm
       (let ((info (gptel-agent-instructions--info fsm)))
         (unless (equal directory (plist-get info :agent-instructions-directory))
           (setf (plist-get info :agent-instructions-directory) directory
                 (plist-get info :agent-instructions-started) nil
-                (plist-get info :agent-instructions-targets) nil))))))
+                (plist-get info :agent-instructions-targets) nil))))
+    gptel-agent-instructions--boundary))
 
 (defun gptel-agent-instructions--directory (path &optional directory)
   "Resolve PATH to a canonical scope, treating it as a DIRECTORY if non-nil.
@@ -343,8 +353,9 @@ Used before every send and before saving a retained worker's conversation."
     (let ((info (gptel-agent-instructions--info fsm)))
       (with-current-buffer (plist-get info :buffer)
         (let (records)
-          (when (gptel-agent-instructions--enabled-p fsm)
-            (gptel-agent-instructions--initialize fsm)
+          (when (and (gptel-agent-instructions--enabled-p fsm)
+                     (gptel-agent-instructions--initialize
+                      fsm (gptel-agent-instructions--remote-source)))
             (unless (plist-get info :agent-instructions-started)
               (dolist (path (mapcar #'car gptel-agent-instructions--registry))
                 (gptel-agent-instructions--load path))
@@ -375,9 +386,9 @@ Used before every send and before saving a retained worker's conversation."
           (gptel-agent-instructions--wrap-tools fsm)
           (funcall original fsm))))))
 
-(defun gptel-agent-instructions--tool-targets (name args)
-  "Return canonical directories targeted by file tool NAME and ARGS."
-  (gptel-agent-instructions--initialize)
+(defun gptel-agent-instructions--tool-targets (name args &optional fsm)
+  "Refresh the boundary for FSM and resolve file tool NAME's targets in ARGS."
+  (gptel-agent-instructions--initialize fsm)
   ;; Check before the edit parser invokes file-directory-p/file-truename,
   ;; either of which can open a TRAMP connection for a remote path.
   (dolist (key '(:path :file_path :root_directory :directory_path))
@@ -465,7 +476,6 @@ Used before every send and before saving a retained worker's conversation."
       (setf (plist-get info :agent-instructions-tool-batch) (plist-get info :tool-use))
       (with-current-buffer (plist-get info :buffer)
         (when (gptel-agent-instructions--enabled-p fsm)
-          (gptel-agent-instructions--initialize fsm)
           (let (directories mutation-directories calls failures)
             (dolist (call (plist-get info :tool-use))
               (when (and (not (plist-get call :result))
@@ -475,7 +485,7 @@ Used before every send and before saving a retained worker's conversation."
                 (push call calls)
                 (condition-case err
                     (let ((dirs (gptel-agent-instructions--tool-targets
-                                 (plist-get call :name) (plist-get call :args))))
+                                 (plist-get call :name) (plist-get call :args) fsm)))
                       (setq directories (append directories dirs))
                       (when (member (plist-get call :name) gptel-agent-instructions--mutating-tools)
                         (setq mutation-directories (append mutation-directories dirs))))

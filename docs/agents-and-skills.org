@@ -336,6 +336,13 @@ discovery for its next request. Requests already running keep their discovery
 snapshots. Workers and discussions inherit the configuration and selection,
 then discover skills in their own working directory.
 
+If discovery cannot read or parse a =SKILL.md=, the warning identifies
+the file. Repeated requests and slash completions reuse the other skills
+without repeating the warning. A valid lower-priority skill of the same
+name remains available. After you repair the file or restore read access,
+the next skill lookup or slash completion picks it up.
+=M-x gptel-agent-update= forces a refresh in the current chat.
+
 =allowed-tools= follows the experimental [[https://agentskills.io/specification#allowed-tools-field][Agent Skills specification]]: a
 space-separated string of pre-approved tool names. gptel-agent supports exact,
 uniquely registered names only. Category grants, wildcards and scoped expressions
