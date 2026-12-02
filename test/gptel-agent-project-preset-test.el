@@ -50,6 +50,40 @@
            ,@body)
        (delete-directory root t))))
 
+(ert-deftest gptel-agent-startup-without-arguments-resolves-directory ()
+  (gptel-agent-project-preset-test--with-projects
+    (let* ((subdir (file-name-as-directory (expand-file-name "src" alpha)))
+           (gptel-agent-dirs (list (expand-file-name "agents" alpha)))
+           (gptel-display-buffer-action '(display-buffer-same-window)))
+      (make-directory subdir)
+      (dolist (project (list (cons 'transient alpha) nil))
+        (save-window-excursion
+          (let ((default-directory subdir)
+                (project-find-functions (list (lambda (_dir) project)))
+                chat)
+            (unwind-protect
+                (progn
+                  (gptel-agent)
+                  (setq chat (window-buffer))
+                  (with-current-buffer chat
+                    (should (equal default-directory (or (cdr project) subdir)))
+                    (should (eq gptel--preset 'gptel-agent))
+                    (should (equal gptel-system-prompt "Alpha gptel-agent"))))
+              (when (buffer-live-p chat) (kill-buffer chat)))))))))
+
+(ert-deftest gptel-agent-startup-failed-preset-keeps-original-window ()
+  (gptel-agent-project-preset-test--with-projects
+    (let ((gptel-display-buffer-action '(display-buffer-same-window))
+          (original (window-buffer))
+          (buffers-before (buffer-list)))
+      (save-window-excursion
+        (should-error (gptel-agent alpha 'unknown-preset) :type 'user-error)
+        (should (eq (window-buffer) original))
+        (should-not
+         (cl-find-if (lambda (buf) (and (not (memq buf buffers-before))
+                                        (string-prefix-p "*gptel-agent:" (buffer-name buf))))
+                     (buffer-list)))))))
+
 (ert-deftest gptel-agent-project-preset-header-selects-current-project ()
   (gptel-agent-project-preset-test--with-projects
     (let ((gptel-display-buffer-action '(display-buffer-same-window))

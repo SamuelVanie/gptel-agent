@@ -1083,16 +1083,17 @@
                      '("test-worker" "researcher"))))))
 
 (ert-deftest gptel-agent-session-records-its-initial-preset ()
-  (let ((session-buffer (generate-new-buffer " *gptel-agent-session-test*"))
+  (let (session-buffer
         (gptel-use-header-line nil))
     (unwind-protect
-        (cl-letf (((symbol-function 'gptel)
-                   (lambda (&rest _args) session-buffer))
-                  ((symbol-function 'gptel-agent-update) #'ignore)
-                  ((symbol-function 'gptel--apply-preset) #'ignore))
-          (gptel-agent default-directory 'ask)
-          (with-current-buffer session-buffer
-            (should (equal gptel-agent--current-agent "ask"))))
+        (save-window-excursion
+          (cl-letf (((symbol-function 'gptel)
+                     (lambda (name &rest _) (setq session-buffer (get-buffer name))))
+                    ((symbol-function 'gptel-agent-update) #'ignore)
+                    ((symbol-function 'gptel--apply-preset) #'ignore))
+            (gptel-agent default-directory 'ask)
+            (with-current-buffer session-buffer
+              (should (equal gptel-agent--current-agent "ask")))))
       (when (buffer-live-p session-buffer)
         (kill-buffer session-buffer)))))
 

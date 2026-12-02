@@ -1508,39 +1508,40 @@ can save and compose the native header, including this selector."
 (defun gptel-agent (&optional project-dir agent-preset)
   "Start a `gptel-agent' session in the current project.
 
-With optional prefix arg, query for PROJECT-DIR.  Load AGENT-PRESET in
-this session, which defaults to the default `gptel-agent'."
-  (interactive
-   (list (if current-prefix-arg
-             (funcall project-prompter)
-           (if-let* ((proj (project-current)))
-               (project-root proj)
-             default-directory))
-         'gptel-agent))
-  (let ((gptel-buf
-         ;; Customize the native header before optional UI hooks compose it.
-         ;; Bind the default hook because the caller may have a local hook;
-         ;; gptel creates a new buffer, which uses the default value.
-         (cl-letf (((default-value 'gptel-mode-hook)
-                    (cons #'gptel-agent--setup-header
-                          (default-value 'gptel-mode-hook))))
-           (gptel (buffer-name
-                   (gptel-agent--new-chat-buffer
-                    (format "*gptel-agent:%s*"
-                            (cadr (nreverse (file-name-split project-dir))))))
-                  nil
-                  (and (use-region-p)
-                       (buffer-substring (region-beginning)
-                                         (region-end)))
-                  'interactive))))
-    (with-current-buffer gptel-buf
-      (setq default-directory project-dir)
-      (gptel-agent-update)              ;Update all agent definitions
-      (gptel--apply-preset              ;Apply the gptel-agent preset
-       (or agent-preset 'gptel-agent)
-       (lambda (sym val) (set (make-local-variable sym) val)))
-      (setq-local gptel-agent--current-agent
-                  (symbol-name (or agent-preset 'gptel-agent))))))
+PROJECT-DIR defaults to the project root, or to `default-directory'
+outside a project.  With a prefix argument, prompt for PROJECT-DIR.
+AGENT-PRESET defaults to `gptel-agent'."
+  (interactive (list (when current-prefix-arg (funcall project-prompter))))
+  (let* ((directory (file-name-as-directory
+                     (expand-file-name
+                      (or project-dir
+                          (when-let* ((project (project-current))) (project-root project))
+                          default-directory))))
+         (preset (or agent-preset 'gptel-agent))
+         (initial (and (use-region-p) (buffer-substring (region-beginning) (region-end))))
+         (chat (gptel-agent--new-chat-buffer
+                (format "*gptel-agent:%s*"
+                        (file-name-nondirectory (directory-file-name directory))))))
+    (condition-case err
+        (with-current-buffer chat
+          (setq default-directory directory)
+          ;; Install the selector before optional UI hooks compose the header.
+          (cl-letf (((default-value 'gptel-mode-hook)
+                     (cons #'gptel-agent--setup-header (default-value 'gptel-mode-hook))))
+            (gptel (buffer-name) nil initial))
+          (gptel-agent-update)
+          (gptel--apply-preset preset (lambda (sym val) (set (make-local-variable sym) val)))
+          (setq-local gptel-agent--current-agent (symbol-name preset)))
+      ((error quit)
+       (when (buffer-live-p chat)
+         (with-current-buffer chat
+           (gptel-agent-session--exclude)
+           (kill-buffer chat)))
+       (signal (car err) (cdr err))))
+    (with-current-buffer chat
+      (display-buffer chat gptel-display-buffer-action)
+      (message "Send your query with %s!" (substitute-command-keys "\\[gptel-send]"))
+      gptel-agent--current-agent)))
 
 (provide 'gptel-agent)
 
