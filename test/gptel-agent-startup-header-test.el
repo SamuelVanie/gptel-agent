@@ -117,6 +117,33 @@
       (should (equal header-line-format "Custom header"))
       (should (equal (substring-no-properties mode-line-process) " Waiting")))))
 
+(ert-deftest gptel-agent-startup-restore-selector-before-display-hooks ()
+  (let ((gptel-mode-hook nil)
+        (gptel-use-header-line t))
+    (gptel-agent-startup-header-test--with-chat
+      (rename-buffer "*Renamed agent*" t)
+      (let* ((gptel--known-backends (list (cons "Startup" gptel-backend)))
+             (record (gptel-agent-session-buffer-record chat))
+             (gptel--known-presets nil) ; A fresh Emacs session.
+             (seen nil)
+             (gptel-mode-hook (list (lambda () (setq seen (car header-line-format))))))
+        (should (eq (plist-get record :chat-kind) 'agent))
+        (with-current-buffer (gptel-agent-session-buffer-from-record record)
+          (should (equal seen '(:eval (gptel-agent--header-selector))))
+          (gptel-agent-startup-header-test--click-selector header-line-format)
+          (should (eq gptel--preset 'gptel-plan)))
+        ;; A legacy dedicated chat has only its original name for identification.
+        (cl-remf record :chat-kind)
+        (setf (plist-get record :buffer-name) "*gptel-agent:project*")
+        (with-current-buffer (gptel-agent-session-buffer-from-record record)
+          (should (equal seen '(:eval (gptel-agent--header-selector)))))
+        ;; The preset or a manually chosen buffer name does not turn an
+        ;; ordinary chat into a dedicated agent session.
+        (setq record (plist-put record :chat-kind 'ordinary))
+        (with-current-buffer (gptel-agent-session-buffer-from-record record)
+          (should-not gptel-agent--dedicated-chat-p)
+          (should-not (equal seen '(:eval (gptel-agent--header-selector)))))))))
+
 (ert-deftest gptel-agent-startup-restore-markdown-without-markdown-mode ()
   (gptel-agent-startup-header-test--with-chat
     (insert "A saved Markdown draft.")
@@ -188,7 +215,14 @@
                 (should (equal gptel-agent--current-agent "gptel-plan"))
                 (should (string-match-p
                          "\\[Plan\\]"
-                         (gptel-agent-startup-header-test--selector header-line-format))))))
+                         (gptel-agent-startup-header-test--selector header-line-format)))
+                (let ((gptel--known-backends (list (cons "Startup" gptel-backend))))
+                  (with-current-buffer (gptel-agent-session-buffer-from-record
+                                        (gptel-agent-session-buffer-record chat))
+                    (should gptel-ui-mode)
+                    (should (eq header-line-format gptel-ui--installed-header))
+                    (gptel-agent-startup-header-test--click-selector gptel-ui--native-header)
+                    (should (eq gptel--preset 'ask)))))))
         (when (buffer-live-p worker) (kill-buffer worker))
         (gptel-ui-global-mode -1)))))
 

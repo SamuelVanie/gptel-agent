@@ -15,6 +15,7 @@
 (require 'gptel-agent-session-checkpoint)
 
 (declare-function org-fold-hide-block-toggle "org-fold")
+(declare-function gptel-agent--setup-header "gptel-agent")
 
 (defcustom gptel-agent-session-directory
   (locate-user-emacs-file "gptel-agent/sessions/")
@@ -98,9 +99,12 @@ only one message, that message alone supplies the context."
 (defvar-local gptel-agent-session--excluded nil
   "Non-nil when this live chat was explicitly removed from session saving.")
 (defvar-local gptel-agent-session--list-directory nil)
+(defvar-local gptel-agent--dedicated-chat-p nil
+  "Non-nil in a chat started with `gptel-agent' or restored from one.")
 (defvar-local gptel-agent-session--markdown-fallback nil
   "Non-nil when a saved Markdown chat is temporarily displayed in Text mode.")
-(dolist (symbol '(gptel-agent-session--id gptel-agent-session--parent-id
+(dolist (symbol '(gptel-agent--dedicated-chat-p
+                  gptel-agent-session--id gptel-agent-session--parent-id
                   gptel-agent-session--chat gptel-agent-session--last-save gptel-agent-session--last-attempt
                   gptel-agent-session--error gptel-agent-session--excluded
                   gptel-agent-session--title gptel-agent-session--title-context-hash
@@ -536,6 +540,7 @@ Resolve function-valued system prompts in the chat's current context."
               :parent gptel-agent-session--parent-id :name (gptel-agent-session--name)
               :title gptel-agent-session--title :buffer-name (buffer-name)
               :family-id gptel-agent--family-id
+              :chat-kind (if gptel-agent--dedicated-chat-p 'agent 'ordinary)
               :sent-end (gptel-agent-session--history-end)
               :directory default-directory :source-file buffer-file-name
               :mode (cond ((derived-mode-p 'org-mode) 'org-mode)
@@ -1020,7 +1025,15 @@ FAMILY-ID supplies the shared display identity for a native family restore."
           ;; Definitions are host configuration, separate from saved settings.
           ;; Discover them on first use, after the host sets its workspace.
           (setq-local gptel-agent--registry-snapshot nil)
-          (gptel-mode 1)
+          ;; Older records have no chat kind.  Their original dedicated
+          ;; buffer names are recognizable even before family IDs were used.
+          (let ((gptel-mode-hook gptel-mode-hook))
+            (when (pcase (plist-get record :chat-kind)
+                    ('agent t)
+                    ('nil (string-prefix-p "*gptel-agent:" name)))
+              (require 'gptel-agent)
+              (push #'gptel-agent--setup-header gptel-mode-hook))
+            (gptel-mode 1))
           (gptel--restore-props (plist-get record :bounds))
           (gptel-agent-session--fold-tool-blocks (plist-get record :bounds))
           (setq gptel-agent-session--id (plist-get record :id)
@@ -1062,7 +1075,7 @@ FAMILY-ID supplies the shared display identity for a native family restore."
              (signal (car err) (cdr err))))))
 
 (defconst gptel-agent-session--standalone-fields
-  '(:version :name :title :buffer-name :family-id :sent-end :directory :mode :point
+  '(:version :name :title :buffer-name :family-id :chat-kind :sent-end :directory :mode :point
     :narrow :updated :text :bounds :backend :tools :settings :draft)
   "Native snapshot fields belonging to one standalone conversation.")
 
@@ -1107,6 +1120,7 @@ survive restoration.  Saving works independently of `gptel-agent-session-mode'."
           (and end (equal (plist-get record :version) 1)
                (stringp (plist-get record :name))
                (string-or-null-p (plist-get record :buffer-name))
+               (memq (plist-get record :chat-kind) '(nil agent ordinary))
                (or (null (plist-get record :family-id))
                    (and (stringp (plist-get record :family-id))
                         (string-match-p (rx string-start (= 8 xdigit) string-end)

@@ -1475,6 +1475,9 @@ confirmation before proceeding."
 (defun gptel-agent--cycle-header-preset (&rest _)
   "Apply the next selector preset in this chat."
   (let ((next (car (gptel-agent--next-header-preset))))
+    ;; A restored chat can be the first agent command after a restart.
+    (unless (assq next gptel--known-presets)
+      (gptel-agent--register-project-presets (gptel-agent--directory-registry)))
     (gptel--apply-preset
      next (lambda (sym val) (set (make-local-variable sym) val)))
     (setq-local gptel-agent--current-agent (symbol-name next))
@@ -1485,7 +1488,7 @@ confirmation before proceeding."
   (let ((entry (assq gptel--preset gptel-agent--header-presets)))
     (concat
      (propertize " " 'display '(space :align-to 0))
-     (gptel-backend-name gptel-backend)
+     (when gptel-backend (gptel-backend-name gptel-backend))
      (propertize
       (buttonize (format "[%s]" (or (nth 1 entry) gptel--preset "Select preset"))
                  #'gptel-agent--cycle-header-preset nil
@@ -1496,8 +1499,10 @@ confirmation before proceeding."
   "Install the agent preset selector in the native gptel header.
 Run before other `gptel-mode-hook' functions so optional display modes
 can save and compose the native header, including this selector."
-  (when (and gptel-mode gptel-use-header-line)
-    (setcar header-line-format '(:eval (gptel-agent--header-selector)))))
+  (when gptel-mode
+    (setq-local gptel-agent--dedicated-chat-p t)
+    (when gptel-use-header-line
+      (setcar header-line-format '(:eval (gptel-agent--header-selector))))))
 
 ;;;###autoload
 (defun gptel-agent (&optional project-dir agent-preset)
