@@ -222,17 +222,22 @@ Use `gptel-agent-toggle-agent' to manage this list interactively.")
   "Alist mapping known agent names to their source files.")
 
 (defvar gptel-agent--file-cache nil
-  "Cache for parsed agent and skill files.
-
-Each entry maps an expanded file name to a plist with the source
-modification time, parsed metadata, and optionally the full parsed file.")
+  "Agent file versions and their parsed definitions or discovery failures.")
 
 (defconst gptel-agent--metadata-read-chunk-size 8192
   "Number of bytes to read at a time when scanning file metadata.")
 
-(defun gptel-agent--file-mtime (file)
-  "Return FILE's modification time."
-  (file-attribute-modification-time (file-attributes file)))
+(defun gptel-agent--path-version (path)
+  "Return a filesystem signature for PATH, or nil when it cannot be inspected."
+  (condition-case nil
+      (let* ((target (file-truename path))
+             (attrs (file-attributes target)))
+        (when attrs
+          (list target (file-readable-p path) (file-attribute-inode-number attrs)
+                (file-attribute-size attrs) (file-attribute-modification-time attrs)
+                (file-attribute-status-change-time attrs))))
+    ;; `file-truename' also signals a plain error for a cyclic symlink.
+    (error nil)))
 
 (defun gptel-agent--plist-without-system (plist)
   "Return a copy of PLIST without its :system entry."
@@ -241,33 +246,39 @@ modification time, parsed metadata, and optionally the full parsed file.")
     metadata))
 
 (defun gptel-agent--cached-read-file (agent-file &optional full)
-  "Read AGENT-FILE through `gptel-agent--file-cache'.
-
-When FULL is nil, only metadata is read and cached.  When FULL is
-non-nil, the whole file is read only if the cached full parse is absent
-or AGENT-FILE has changed since it was cached."
+  "Return AGENT-FILE's cached metadata, or its complete definition if FULL.
+Warn once for each invalid file version and omit it from discovery."
   (let* ((file (expand-file-name agent-file))
-         (mtime (gptel-agent--file-mtime file))
+         (version (gptel-agent--path-version file))
          (entry (alist-get file gptel-agent--file-cache nil nil #'string-equal))
-         (same-mtime (and entry (equal mtime (plist-get entry :mtime))))
          (slot (if full :full :metadata)))
-    (if (and same-mtime (plist-member entry slot))
-        (cons (plist-get entry :name) (plist-get entry slot))
-      (let ((parsed (gptel-agent-read-file file nil (not full))))
-        (when parsed
-          (let* ((name (car parsed))
-                 (plist (cdr parsed))
-                 (new-entry (if same-mtime entry (list :mtime mtime :name name))))
-            (setq new-entry (plist-put new-entry :mtime mtime))
-            (setq new-entry (plist-put new-entry :name name))
-            (setq new-entry (plist-put new-entry slot plist))
+    (unless (and (plist-member entry :version) (equal version (plist-get entry :version)))
+      (setq entry (list :version version)))
+    (cond
+     ((plist-get entry :invalid) nil)
+     ((plist-member entry slot)
+      (cons (plist-get entry :name) (plist-get entry slot)))
+     (t
+      ;; A missing parser is an installation error affecting every Markdown file.
+      (when (equal (file-name-extension file) "md") (require 'yaml))
+      (condition-case err
+          (let* ((parsed (or (gptel-agent-read-file file nil (not full))
+                             (error "File could not be read")))
+                 (name (car parsed))
+                 (plist (cdr parsed)))
+            (unless (and (stringp name) (not (string-blank-p name)))
+              (error "Agent name must be a nonempty string"))
+            (setf (plist-get entry :name) name (plist-get entry slot) plist)
             (when full
-              (setq new-entry
-                    (plist-put new-entry :metadata
-                               (gptel-agent--plist-without-system plist))))
-            (setf (alist-get file gptel-agent--file-cache nil nil #'string-equal)
-                  new-entry)))
-        parsed))))
+              (setf (plist-get entry :metadata) (gptel-agent--plist-without-system plist)))
+            (setf (alist-get file gptel-agent--file-cache nil nil #'equal) entry)
+            parsed)
+        (error
+         (setf (alist-get file gptel-agent--file-cache nil nil #'equal)
+               (list :version version :invalid t))
+         (display-warning 'gptel-agent
+                          (format "Skipping agent file %s: %s" file (error-message-string err)))
+         nil))))))
 
 (defun gptel-agent--with-additional-subagents (name plist)
   "Return a copy of PLIST including NAME's Elisp allowlist additions.
@@ -288,10 +299,11 @@ An absent :agents key already allows all sub-agents and stays absent."
   (when-let* ((plist
               (or (alist-get agent-name gptel-agent--registered-agents
                              nil nil #'equal)
-                  (when-let* ((agent-file
-                               (alist-get agent-name gptel-agent--agent-files
-                                          nil nil #'equal)))
-                    (cdr (gptel-agent--cached-read-file agent-file t))))))
+                  (when-let* ((agent-file (alist-get agent-name gptel-agent--agent-files
+                                                     nil nil #'equal))
+                              (parsed (gptel-agent--cached-read-file agent-file t))
+                              ((equal agent-name (car parsed))))
+                    (cdr parsed)))))
     (gptel-agent--with-additional-subagents agent-name plist)))
 
 (defun gptel-agent--normalize-agent-name (name)
@@ -386,18 +398,6 @@ still apply, and requests already in flight retain their definitions."
 (defvar gptel-agent--skill-file-cache nil
   "Data-only skill parses, separate from agent definitions.")
 
-(defun gptel-agent--skill-path-version (path)
-  "Return a filesystem signature for PATH, or nil when it cannot be inspected."
-  (condition-case nil
-      (let* ((target (file-truename path))
-             (attrs (file-attributes target)))
-        (when attrs
-          (list target (file-readable-p path) (file-attribute-inode-number attrs)
-                (file-attribute-size attrs) (file-attribute-modification-time attrs)
-                (file-attribute-status-change-time attrs))))
-    ;; `file-truename' also signals a plain error for a cyclic symlink.
-    (error nil)))
-
 (defun gptel-agent--cached-read-skill-file (file &optional full)
   "Read FILE as skill data, including its body when FULL is non-nil.
 Only name, description and disable-model-invocation are retained during
@@ -406,7 +406,7 @@ discovery.  Agent preset keys such as pre and post are never evaluated."
   (unless (file-readable-p file)
     (signal 'file-error (list "Cannot read skill file" file)))
   (let* ((file (expand-file-name file))
-         (version (gptel-agent--skill-path-version file))
+         (version (gptel-agent--path-version file))
          (entry (alist-get file gptel-agent--skill-file-cache nil nil #'equal))
          (slot (if full :full :metadata)))
     (unless (and version (equal version (plist-get entry :version)))
@@ -550,7 +550,7 @@ registry inherited by other buffers."
         (and completion
              (not (equal gptel-agent--skill-discovery-roots (gptel-agent--skill-search-dirs))))
         (cl-some (lambda (entry)
-                   (not (equal (cdr entry) (gptel-agent--skill-path-version (car entry)))))
+                   (not (equal (cdr entry) (gptel-agent--path-version (car entry)))))
                  (if completion gptel-agent--skill-discovery-versions
                    gptel-agent--skill-failures)))
     (gptel-agent--update-skills))
@@ -583,12 +583,12 @@ With RETRY, try even previously failed files whose versions are unchanged."
         skills failures versions)
     (dolist (dir roots)
       (if (not (file-directory-p dir))
-          (push (cons dir (gptel-agent--skill-path-version dir)) versions)
+          (push (cons dir (gptel-agent--path-version dir)) versions)
         (dolist (file (gptel-agent--skill-files
                        dir nil (lambda (path)
-                                 (push (cons path (gptel-agent--skill-path-version path))
+                                 (push (cons path (gptel-agent--path-version path))
                                        versions))))
-          (let ((stamp (cons file (gptel-agent--skill-path-version file))))
+          (let ((stamp (cons file (gptel-agent--path-version file))))
             (push stamp versions)
             (if (and (not retry) (member stamp gptel-agent--skill-failures))
                 (push stamp failures)
@@ -1169,7 +1169,7 @@ opening delimiter '---' found but no closing delimiter" file-path))
           (let* ((frontmatter-end (match-beginning 0))
                  (frontmatter-str (buffer-substring-no-properties
                                    frontmatter-start frontmatter-end))
-                 (body-start (1+ (match-end 0)))
+                 (body-start (progn (forward-line 1) (point)))
                  (parsed-yaml
                   (gptel-agent--parse-yaml-frontmatter
                    frontmatter-str validator)))

@@ -75,6 +75,7 @@
 (declare-function gptel-agent--agents-tool-message "gptel-agent")
 
 (defvar gptel-agent--agents)
+(defvar gptel-agent--agent-files)
 (defvar gptel-agent-skill-dirs)
 (defvar gptel-agent--skills)
 (defvar gptel-agent--skill-tool-base-desc)
@@ -5392,13 +5393,12 @@ delegation unless a materially different source or strategy is available."
 
 (defun gptel-agent--full-agent-definitions ()
   "Return full definitions for the currently discovered agent registry."
-  (mapcar
-   (lambda (entry)
-     (cons (car entry)
-           (copy-tree
-            (or (gptel-agent--agent-plist (car entry))
-                (cdr entry)))))
-   gptel-agent--agents))
+  (cl-loop for (name . metadata) in gptel-agent--agents
+           for definition = (gptel-agent--agent-plist name)
+           ;; A file can become unreadable between discovery and this lookup.
+           ;; Only in-memory entries can use their registry plist directly.
+           unless (and (null definition) (assoc name gptel-agent--agent-files))
+           collect (cons name (copy-tree (or definition metadata)))))
 
 (defun gptel-agent--subagent-p (name &optional parent-agent)
   "Return non-nil if NAME can be delegated to by PARENT-AGENT.

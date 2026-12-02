@@ -62,5 +62,44 @@
             (should (equal gptel-agent-hook-discovery-test--events '((revised "Revised"))))))
       (delete-directory root t))))
 
+(ert-deftest gptel-agent-discovery-isolates-damaged-files-and-recovers-after-repair ()
+  (let* ((root (make-temp-file "gptel-agent-discovery-" t))
+         (ask (expand-file-name "ask.md" root))
+         (plan (expand-file-name "gptel-plan.org" root))
+         (gptel-agent-dirs (list root)) (gptel-agent-skill-dirs nil)
+         gptel-agent--agents gptel-agent--agent-files gptel-agent--file-cache
+         gptel-agent--registered-agents gptel-agent--additional-subagents
+         gptel--known-presets warnings)
+    (unwind-protect
+        (with-temp-buffer
+          (with-temp-file plan (insert ":PROPERTIES:\n:DESCRIPTION: Planner\n:END:\nPlan"))
+          (with-temp-file ask (insert "---\ndescription: Unfinished"))
+          (cl-letf (((symbol-function 'display-warning)
+                     (lambda (type message &rest _)
+                       (when (eq type 'gptel-agent) (push message warnings)))))
+            (gptel-agent-update)
+            (should (equal (plist-get (gptel-get-preset 'gptel-plan) :system) "Plan"))
+            (should-not (assoc "ask" gptel-agent--registry-snapshot))
+            (should-error (gptel--apply-preset 'ask) :type 'user-error)
+            (should (length= warnings 1))
+            (should (string-search ask (car warnings)))
+            (should (string-search "no closing delimiter" (car warnings)))
+            ;; A closing delimiter at end of file is valid without a prompt body.
+            (with-temp-file ask (insert "---\ndescription: Repaired\n---"))
+            (gptel-agent-update)
+            (should (equal (plist-get (gptel-get-preset 'ask) :description) "Repaired"))
+            ;; A later full read can encounter damage after metadata discovery.
+            ;; Neither the direct lookup nor a fresh project preset uses stale metadata.
+            (with-temp-file ask (insert "---\ndescription: Editing again"))
+            (should-not (assoc "ask" (gptel-agent--full-agent-definitions)))
+            (should-not (gptel-get-preset 'ask))
+            (should-error (gptel--apply-preset 'ask) :type 'user-error)
+            (gptel-agent-update)
+            (should (equal (plist-get (gptel-get-preset 'gptel-plan) :system) "Plan"))
+            (should (length= warnings 2))
+            (with-temp-file ask (insert "---\ndescription: Finished\n---\nAsk again"))
+            (should (equal (plist-get (gptel-get-preset 'ask) :system) "Ask again"))))
+      (delete-directory root t))))
+
 (provide 'gptel-agent-hook-discovery-test)
 ;;; gptel-agent-hook-discovery-test.el ends here
