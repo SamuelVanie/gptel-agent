@@ -98,6 +98,8 @@ only one message, that message alone supplies the context."
 (defvar-local gptel-agent-session--excluded nil
   "Non-nil when this live chat was explicitly removed from session saving.")
 (defvar-local gptel-agent-session--list-directory nil)
+(defvar-local gptel-agent-session--markdown-fallback nil
+  "Non-nil when a saved Markdown chat is temporarily displayed in Text mode.")
 (dolist (symbol '(gptel-agent-session--id gptel-agent-session--parent-id
                   gptel-agent-session--chat gptel-agent-session--last-save gptel-agent-session--last-attempt
                   gptel-agent-session--error gptel-agent-session--excluded
@@ -537,7 +539,8 @@ Resolve function-valued system prompts in the chat's current context."
               :sent-end (gptel-agent-session--history-end)
               :directory default-directory :source-file buffer-file-name
               :mode (cond ((derived-mode-p 'org-mode) 'org-mode)
-                          ((derived-mode-p 'markdown-mode) 'markdown-mode)
+                          ((or gptel-agent-session--markdown-fallback
+                               (derived-mode-p 'markdown-mode)) 'markdown-mode)
                           (t 'text-mode))
               :point position :narrow narrow :updated (float-time)
               :text (buffer-substring-no-properties (point-min) (point-max))
@@ -982,8 +985,11 @@ FAMILY-ID supplies the shared display identity for a native family restore."
           (let ((mode (plist-get record :mode)))
             (unless (memq mode '(text-mode org-mode markdown-mode))
               (error "Unsupported saved chat mode %S" mode))
-            (when (eq mode 'markdown-mode) (require 'markdown-mode))
-            (funcall mode))
+            (if (and (eq mode 'markdown-mode) (not (require 'markdown-mode nil t)))
+                (progn
+                  (text-mode)
+                  (setq-local gptel-agent-session--markdown-fallback t))
+              (funcall mode)))
           (insert (plist-get record :text))
           (dolist (entry (plist-get record :settings))
             (when (memq (car entry) gptel-agent-session--settings)

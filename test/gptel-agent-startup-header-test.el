@@ -117,6 +117,24 @@
       (should (equal header-line-format "Custom header"))
       (should (equal (substring-no-properties mode-line-process) " Waiting")))))
 
+(ert-deftest gptel-agent-startup-restore-markdown-without-markdown-mode ()
+  (gptel-agent-startup-header-test--with-chat
+    (insert "A saved Markdown draft.")
+    (let* ((gptel--known-backends (list (cons "Startup" gptel-backend)))
+           (record (gptel-agent-session-buffer-record chat))
+           (original-require (symbol-function 'require)))
+      (setf (plist-get record :mode) 'markdown-mode)
+      (cl-letf (((symbol-function 'require)
+                 (lambda (feature &optional file noerror)
+                   (if (and (eq feature 'markdown-mode) noerror) nil
+                     (funcall original-require feature file noerror)))))
+        (with-current-buffer (gptel-agent-session-buffer-from-record record)
+          (should (eq major-mode 'text-mode))
+          (should gptel-mode)
+          (should (equal (buffer-string) (plist-get record :text)))
+          (should (eq (plist-get (gptel-agent-session-buffer-record (current-buffer)) :mode)
+                      'markdown-mode)))))))
+
 (ert-deftest gptel-agent-startup-ui-composes-native-selector-and-approvals ()
   (skip-unless (require 'gptel-ui nil t))
   (dolist (details '(nil t))
