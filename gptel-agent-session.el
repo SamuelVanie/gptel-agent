@@ -493,10 +493,19 @@ DEPTH bounds malformed or cyclic input.  Never serialize executable closures."
   t)
 
 (defun gptel-agent-session--snapshot (&optional fsm)
-  "Capture this chat's durable state including an active FSM's policy ceiling."
+  "Capture this chat's durable state including an active FSM's policy ceiling.
+Resolve function-valued system prompts in the chat's current context."
   (save-restriction
     (let ((narrow (and (buffer-narrowed-p) (cons (point-min) (point-max))))
-          (position (point)) settings)
+          (position (point))
+          (gptel-system-prompt
+           (if (functionp gptel-system-prompt)
+               (let ((parts (save-excursion
+                              (save-restriction
+                                (gptel--parse-directive gptel-system-prompt 'raw)))))
+                 (if (cdr parts) parts (car parts)))
+             gptel-system-prompt))
+          settings)
       (widen)
       (gptel-agent-session--check-instruction-paths gptel-agent-instructions-context-paths)
       (dolist (symbol gptel-agent-session--settings)
@@ -1073,10 +1082,6 @@ survive restoration.  Saving works independently of `gptel-agent-session-mode'."
   (with-current-buffer buffer
     (let* ((record (gptel-agent-session--snapshot fsm))
            (settings (plist-get record :settings)))
-      (when (functionp gptel-system-prompt)
-        (let ((parts (gptel--parse-directive gptel-system-prompt 'raw)))
-          (setf (alist-get 'gptel-system-prompt settings)
-                (if (cdr parts) parts (car parts)))))
       ;; A host-specific executable path must stay local.
       (when (stringp (alist-get 'gptel-use-curl settings))
         (setq settings (assq-delete-all 'gptel-use-curl settings)))

@@ -174,6 +174,29 @@
             (should (eq 'session-directive (buffer-local-value 'gptel--preset copy))))))
       (should (= activations 1)))))
 
+(ert-deftest gptel-agent-session-native-captures-effective-directive ()
+  (dolist (expected '(nil "Custom instructions" ("Custom" "Example" "Response")))
+    (gptel-agent-session-test--with-store
+      (let* ((source (gptel-agent-session-test--buffer "*directive chat*" "Prompt"))
+             (calls 0))
+        (with-current-buffer source
+          (narrow-to-region 2 5)
+          (goto-char 3)
+          (setq-local gptel-system-prompt
+                      (lambda ()
+                        (should (eq (current-buffer) source))
+                        (should (equal (list (point-min) (point) (point-max)) '(2 3 5)))
+                        (cl-incf calls)
+                        expected)))
+        (should (= (gptel-agent-session-save) 1))
+        (should (= calls 1))
+        (let ((id (buffer-local-value 'gptel-agent-session--id source)))
+          (gptel-agent-session-test--forget source)
+          (with-current-buffer (gptel-agent-session-restore id)
+            (should (local-variable-p 'gptel-system-prompt))
+            (should (equal gptel-system-prompt expected))
+            (should (equal (list (point-min) (point) (point-max)) '(2 3 5)))))))))
+
 (ert-deftest gptel-agent-session-standalone-rejects-invalid-records ()
   (gptel-agent-session-test--with-store
     (let* ((source (gptel-agent-session-test--buffer "*source chat*" "Prompt"))
