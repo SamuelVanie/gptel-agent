@@ -730,13 +730,44 @@ caller applies the returned settings with its own scope and setter."
   (let ((gptel-agent--comparing-preset t))
     (funcall original name)))
 
+(defun gptel-agent--read-project-preset (original &rest args)
+  "Read ORIGINAL's interactive arguments with project-specific descriptions."
+  (interactive
+   (lambda (spec)
+     (let ((gptel--known-presets (gptel-agent--project-preset-menu)))
+       (advice-eval-interactive-spec spec))))
+  (apply original args))
+
 (with-eval-after-load 'gptel-transient
+  (advice-add 'gptel-preset :around #'gptel-agent--read-project-preset)
   (advice-add 'gptel--preset-mismatch-p :around #'gptel-agent--preset-mismatch))
 
-(defun gptel-agent--make-project-preset (name)
+(defun gptel-agent--project-preset-completion (completion)
+  "Use the originating project's preset descriptions in COMPLETION."
+  (when completion
+    (let ((menu (gptel-agent--project-preset-menu))
+          (annotate (plist-get (nthcdr 3 completion) :annotation-function)))
+      (setf (nth 2 completion) menu)
+      ;; Completion frontends can request annotations later in another buffer.
+      (when annotate
+        (setf (plist-get (nthcdr 3 completion) :annotation-function)
+              (lambda (candidate)
+                (let ((gptel--known-presets menu))
+                  (funcall annotate candidate))))))
+    completion))
+
+(advice-add 'gptel-preset-capf :filter-return #'gptel-agent--project-preset-completion)
+
+(defun gptel-agent--preset-description (name description)
+  "Return DESCRIPTION for NAME, with a fallback for missing descriptions."
+  (if (and (stringp description) (not (string-blank-p description)))
+      description
+    (format "Use the %s definition from this directory." name)))
+
+(defun gptel-agent--make-project-preset (name &optional description)
   "Register NAME as a native preset resolved in the requesting project."
   (gptel-make-preset name
-    :description (format "Use the %s definition from this directory." name)
+    :description (gptel-agent--preset-description name description)
     :gptel-agent-project-preset (symbol-name name)))
 
 (defun gptel-agent--migrate-project-presets ()
@@ -746,7 +777,7 @@ caller applies the returned settings with its own scope and setter."
                       '(:eval (gptel-agent--refresh-registry)))
                (symbolp name)
                (equal (plist-get spec :agent--current-agent) (symbol-name name)))
-      (gptel-agent--make-project-preset name))))
+      (gptel-agent--make-project-preset name (plist-get spec :description)))))
 
 (defconst gptel-agent--header-presets
   '((gptel-agent "Agent" font-lock-keyword-face)
@@ -772,19 +803,41 @@ when its last set of agent directories stops publishing that name."
         (main-presets (gptel-agent--ordered-main-presets registry)))
     (dolist (name main-presets)
       (unless (assq name gptel--known-presets)
-        (gptel-agent--make-project-preset name))
-      (let ((entry (assq name gptel--known-presets)))
-        (when (plist-get (cdr entry) :gptel-agent-project-preset)
-          (cl-pushnew directories (plist-get (cdr entry) :gptel-agent-directories)
-                      :test #'equal))))
+        (gptel-agent--make-project-preset name)))
     (dolist (entry gptel--known-presets)
-      (when (and (plist-get (cdr entry) :gptel-agent-project-preset)
-                 (not (memq (car entry) main-presets)))
-        (let ((remaining (remove directories
-                                 (plist-get (cdr entry) :gptel-agent-directories))))
-          (if remaining
-              (setf (plist-get (cdr entry) :gptel-agent-directories) remaining)
-            (setq gptel--known-presets (delq entry gptel--known-presets))))))))
+      (when-let* ((agent (plist-get (cdr entry) :gptel-agent-project-preset)))
+        (let* ((spec (cdr entry))
+               ;; Older markers recorded the publishing directories alone.
+               (sources (or (plist-get spec :gptel-agent-descriptions)
+                            (mapcar #'list (plist-get spec :gptel-agent-directories)))))
+          (cl-remf spec :gptel-agent-directories)
+          (if (memq (car entry) main-presets)
+              (setf (alist-get directories sources nil nil #'equal)
+                    (plist-get (cdr (assoc agent registry)) :description))
+            (setq sources (assoc-delete-all directories sources)))
+          (if (null sources)
+              (setq gptel--known-presets (delq entry gptel--known-presets))
+            (let ((descriptions (delete-dups (mapcar #'cdr sources))))
+              (setf (plist-get spec :gptel-agent-descriptions) sources
+                    ;; The global list can advertise a shared description.
+                    ;; Project-aware menus select their directory's value below.
+                    (plist-get spec :description)
+                    (gptel-agent--preset-description
+                     agent (and (null (cdr descriptions)) (car descriptions)))
+                    (cdr entry) spec))))))))
+
+(defun gptel-agent--project-preset-menu ()
+  "Return the native preset list annotated for this buffer's agent directories."
+  (let ((directories (mapcar #'expand-file-name gptel-agent-dirs)))
+    (mapcar
+     (lambda (entry)
+       (if-let* ((source (assoc directories
+                                (plist-get (cdr entry) :gptel-agent-descriptions))))
+           (cons (car entry)
+                 (plist-put (copy-sequence (cdr entry)) :description
+                            (gptel-agent--preset-description (car entry) (cdr source))))
+         entry))
+     gptel--known-presets)))
 
 ;; Existing chats and runner nodes can apply a preset immediately after
 ;; reloading, before any conversation refreshes its registry.

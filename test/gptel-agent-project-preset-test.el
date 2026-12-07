@@ -199,6 +199,28 @@
         (should (string-match-p (regexp-quote "Review code.") (car (pop requests))))
         (should (equal (gptel-agent-project-preset-test--agent-enum fsm) ["code-auditor"]))))))
 
+(ert-deftest gptel-agent-project-preset-completion-shows-local-description ()
+  (gptel-agent-project-preset-test--with-projects
+    (let ((projects (list (cons alpha "Review Alpha") (cons bravo "Review Bravo"))))
+      (pcase-dolist (`(,project . ,description) projects)
+        (with-temp-file (expand-file-name "agents/reviewer.md" project)
+          (insert "---\nuser-invocable: true\ndescription: " description "\n---\nReview."))
+        (gptel-agent-project-preset-test--refresh project))
+      (pcase-dolist (`(,project . ,description) projects)
+        (with-temp-buffer
+          (setq default-directory project)
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (&rest _)
+                       (let ((annotate (plist-get completion-extra-properties :annotation-function)))
+                         (should (equal (string-trim (funcall annotate "reviewer")) description)))
+                       "reviewer")))
+            (call-interactively #'gptel-preset))
+          (insert "@rev")
+          (let ((annotate (plist-get (nthcdr 3 (gptel-preset-capf)) :annotation-function)))
+            (with-temp-buffer
+              (setq default-directory root)
+              (should (equal (funcall annotate "reviewer") description)))))))))
+
 (ert-deftest gptel-agent-project-preset-custom-main-refresh-preserves-native-presets ()
   (gptel-agent-project-preset-test--with-projects
     (with-temp-buffer
@@ -208,6 +230,18 @@
           (insert "---\ndescription: Reviewer\nuser-invocable: true\n---\nFirst review."))
         (gptel-agent-update)
         (should (equal (plist-get (gptel-get-preset 'reviewer) :system) "First review."))
+        (should (equal (plist-get (alist-get 'reviewer gptel--known-presets) :description)
+                       "Reviewer"))
+        (with-temp-file file
+          (insert "---\ndescription: Updated reviewer\nuser-invocable: true\n---\nFirst review."))
+        (gptel-agent-update)
+        (should (equal (plist-get (alist-get 'reviewer gptel--known-presets) :description)
+                       "Updated reviewer"))
+        (with-temp-file file
+          (insert "---\nuser-invocable: true\n---\nFirst review."))
+        (gptel-agent-update)
+        (should (equal (plist-get (alist-get 'reviewer gptel--known-presets) :description)
+                       "Use the reviewer definition from this directory."))
         ;; Demotion removes the preset and makes this name available for delegation.
         (with-temp-file file
           (insert "---\ndescription: Reviewer\nuser-invocable: false\n---\nDelegated review."))
@@ -222,11 +256,12 @@
         (gptel-agent-update)
         (should-not (gptel-get-preset 'reviewer))
         ;; A user's native gptel preset wins over a same-named file on refresh.
-        (gptel-make-preset 'reviewer :system "My own preset")
+        (gptel-make-preset 'reviewer :system "My own preset" :description "Personal reviewer")
         (with-temp-file file
           (insert "---\ndescription: Reviewer\nuser-invocable: true\n---\nFile review."))
         (gptel-agent-update)
-        (should (equal (gptel-get-preset 'reviewer) '(:system "My own preset")))))))
+        (should (equal (gptel-get-preset 'reviewer)
+                       '(:system "My own preset" :description "Personal reviewer")))))))
 
 (ert-deftest gptel-agent-project-preset-reload-upgrades-active-chats-before-refresh ()
   (gptel-agent-project-preset-test--with-projects

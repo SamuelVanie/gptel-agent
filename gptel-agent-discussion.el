@@ -15,6 +15,8 @@
 (require 'gptel-agent-tools)
 (require 'tabulated-list)
 
+(declare-function gptel-agent--project-preset-menu "gptel-agent")
+
 (defcustom gptel-agent-discussion-report-limit 16000
   "Maximum characters in a discussion report or transcript page."
   :type 'natnum
@@ -462,17 +464,20 @@ Inspect the full buffer, including text hidden by narrowing."
                      (model (cl-find "model" args
                                      :key (lambda (arg) (plist-get arg :name))
                                      :test #'equal))
-                     (models (gptel-agent-discussion--models)))
+                     (models (gptel-agent-discussion--models))
+                     (presets (if (and (featurep 'gptel-agent) (buffer-live-p buffer))
+                                  (with-current-buffer buffer (gptel-agent--project-preset-menu))
+                                gptel--known-presets)))
                 (setf (plist-get preset :description)
                       (concat
                        (plist-get preset :description)
                        "\nAvailable gptel presets (name: description):\n"
-                       (if gptel--known-presets
+                       (if presets
                            (mapconcat
                             (lambda (entry)
                               (format "- %s: %s" (car entry)
                                       (or (plist-get (cdr entry) :description) "")))
-                            gptel--known-presets "\n")
+                            presets "\n")
                          "None registered; omit preset to inherit."))
                       (plist-get model :description)
                       (concat
