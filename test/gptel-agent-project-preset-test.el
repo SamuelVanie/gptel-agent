@@ -23,6 +23,15 @@
     (setq default-directory directory)
     (gptel-agent-update)))
 
+(defun gptel-agent-project-preset-test--agent-enum (fsm)
+  "Return the worker names advertised in FSM's outgoing Agent tool schema."
+  (let* ((data (plist-get (gptel-fsm-info fsm) :data))
+         (tools (json-parse-string (gptel--json-encode (plist-get data :tools))
+                                   :object-type 'plist))
+         (agent (seq-find (lambda (tool) (equal (map-nested-elt tool '(:function :name)) "Agent"))
+                          tools)))
+    (map-nested-elt agent '(:function :parameters :properties :subagent_type :enum))))
+
 (defmacro gptel-agent-project-preset-test--with-projects (&rest body)
   "Run BODY with Alpha and Bravo projects and collect outgoing request settings."
   (declare (indent 0) (debug t))
@@ -70,6 +79,21 @@
                     (should (eq gptel--preset 'gptel-agent))
                     (should (equal gptel-system-prompt "Alpha gptel-agent"))))
               (when (buffer-live-p chat) (kill-buffer chat)))))))))
+
+(ert-deftest gptel-agent-startup-default-can-be-a-file-defined-main ()
+  (gptel-agent-project-preset-test--with-projects
+    (let ((gptel-display-buffer-action '(display-buffer-same-window)))
+      (with-temp-file (expand-file-name "agents/gptel-agent.md" alpha)
+        (insert "---\nuser-invocable: false\n---\nWorker"))
+      (delete-file (expand-file-name "agents/gptel-plan.md" alpha))
+      (with-temp-file (expand-file-name "agents/reviewer.md" alpha)
+        (insert "---\nuser-invocable: true\n---\nReview"))
+      (save-window-excursion
+        (should (equal (gptel-agent alpha) "reviewer"))
+        (with-current-buffer (window-buffer)
+          (unwind-protect
+              (should (equal gptel-system-prompt "Review"))
+            (kill-buffer (current-buffer))))))))
 
 (ert-deftest gptel-agent-startup-failed-preset-keeps-original-window ()
   (gptel-agent-project-preset-test--with-projects
@@ -129,15 +153,55 @@
     (with-temp-buffer
       (setq-local default-directory alpha gptel-agent-dirs '("local-agents")
                   gptel-use-tools t gptel-tools (list (gptel-get-tool "Agent")))
-      (let* ((fsm (gptel-request "@gptel-plan Delegate the investigation"
-                    :transforms '(gptel--transform-apply-preset gptel-agent--localize-agent-tool)))
-             (data (plist-get (gptel-fsm-info fsm) :data))
-             (tools (json-parse-string (gptel--json-encode (plist-get data :tools))
-                                       :object-type 'plist))
-             (agent (seq-find (lambda (tool) (equal (map-nested-elt tool '(:function :name)) "Agent"))
-                              tools)))
-        (should (equal (map-nested-elt agent '(:function :parameters :properties :subagent_type :enum))
-                       ["Alpha-worker"]))))))
+      (let ((fsm (gptel-request "@gptel-plan Delegate the investigation"
+                   :transforms '(gptel--transform-apply-preset gptel-agent--localize-agent-tool))))
+        (should (equal (gptel-agent-project-preset-test--agent-enum fsm) ["Alpha-worker"]))))))
+
+(ert-deftest gptel-agent-project-preset-custom-main-delegates-to-declared-worker ()
+  (gptel-agent-project-preset-test--with-projects
+    (with-temp-buffer
+      (setq default-directory alpha)
+      (with-temp-file (expand-file-name "agents/reviewer.agent.md" alpha)
+        (insert "---\ndescription: Reviewer\nuser-invocable: true\n"
+                "tools: [Agent]\nuse-tools: true\nagents: [code-auditor]\n---\nReview code."))
+      (with-temp-file (expand-file-name "agents/code-auditor.org" alpha)
+        (insert ":PROPERTIES:\n:description: Audit code\n:user-invocable: false\n:END:\nAudit code."))
+      (gptel-agent-update)
+      (should-not (gptel-get-preset 'code-auditor))
+      (gptel-preset 'reviewer)
+      (should (equal gptel-agent--current-agent "reviewer"))
+      (let ((fsm (gptel-request "Review the changes." :transforms gptel-prompt-transform-functions)))
+        (should (string-match-p (regexp-quote "Review code.") (car (pop requests))))
+        (should (equal (gptel-agent-project-preset-test--agent-enum fsm) ["code-auditor"]))))))
+
+(ert-deftest gptel-agent-project-preset-custom-main-refresh-preserves-native-presets ()
+  (gptel-agent-project-preset-test--with-projects
+    (with-temp-buffer
+      (setq default-directory alpha)
+      (let ((file (expand-file-name "agents/reviewer.md" alpha)))
+        (with-temp-file file
+          (insert "---\ndescription: Reviewer\nuser-invocable: true\n---\nFirst review."))
+        (gptel-agent-update)
+        (should (equal (plist-get (gptel-get-preset 'reviewer) :system) "First review."))
+        ;; Demotion removes the preset and makes this name available for delegation.
+        (with-temp-file file
+          (insert "---\ndescription: Reviewer\nuser-invocable: false\n---\nDelegated review."))
+        (gptel-agent-update)
+        (should-not (gptel-get-preset 'reviewer))
+        (should (assoc "reviewer" (gptel-agent--snapshot-agent-definitions)))
+        (with-temp-file file
+          (insert "---\ndescription: Reviewer\nuser-invocable: true\n---\nAnother review."))
+        (gptel-agent-update)
+        (should (equal (plist-get (gptel-get-preset 'reviewer) :system) "Another review."))
+        (delete-file file)
+        (gptel-agent-update)
+        (should-not (gptel-get-preset 'reviewer))
+        ;; A user's native gptel preset wins over a same-named file on refresh.
+        (gptel-make-preset 'reviewer :system "My own preset")
+        (with-temp-file file
+          (insert "---\ndescription: Reviewer\nuser-invocable: true\n---\nFile review."))
+        (gptel-agent-update)
+        (should (equal (gptel-get-preset 'reviewer) '(:system "My own preset")))))))
 
 (ert-deftest gptel-agent-project-preset-reload-upgrades-active-chats-before-refresh ()
   (gptel-agent-project-preset-test--with-projects
@@ -184,6 +248,27 @@
     (with-temp-buffer
       (setq default-directory (file-name-as-directory root))
       (should-error (gptel-preset 'gptel-plan) :type 'user-error))))
+
+(ert-deftest gptel-agent-project-preset-same-name-can-have-different-roles ()
+  (gptel-agent-project-preset-test--with-projects
+    (dolist (project (list alpha bravo))
+      (with-temp-file (expand-file-name "agents/reviewer.md" project)
+        (insert "---\nuser-invocable: true\n---\nReview this project."))
+      (gptel-agent-project-preset-test--refresh project))
+    (with-temp-buffer
+      (setq default-directory bravo)
+      (with-temp-file (expand-file-name "agents/reviewer.md" bravo)
+        (insert "---\nuser-invocable: false\n---\nReview for the parent."))
+      (gptel-agent-update)
+      (should-not (gptel-get-preset 'reviewer))
+      (should (assoc "reviewer" (gptel-agent--snapshot-agent-definitions))))
+    (with-temp-buffer
+      (setq default-directory alpha)
+      (gptel-preset 'reviewer)
+      (should (equal gptel-system-prompt "Review this project."))
+      (delete-file (expand-file-name "agents/reviewer.md" alpha))
+      (gptel-agent-update)
+      (should-not (assq 'reviewer gptel--known-presets)))))
 
 (defvar gptel-runner--agents)
 (defvar gptel-runner--runs)

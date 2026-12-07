@@ -1,5 +1,6 @@
 ---
 name: ask
+user-invocable: true
 description: Read-only explanation and decision support grounded in code, mechanisms, trade-offs, and overlooked implications.
 agents: [researcher, result-explorer]
 tools:

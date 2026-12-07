@@ -35,10 +35,9 @@ Each parent's definition controls its sub-agents through an =agents= list.
 The default =gptel-agent= and the read-only =gptel-plan= and =ask= definitions
 offer =researcher= and =result-explorer=.  The default agent handles
 implementation and verification directly.
-Worker availability has no package-level exclusion list.
-The interactive =gptel-agent=, =gptel-plan= and
-=ask= presets are main agents, never sub-agents; an agent also cannot delegate
-to itself.  These guards apply even if those names appear in an =agents= list.
+Only workers can appear in =M-x gptel-agent-toggle-agent= and be called by
+another agent. A parent can delegate to workers in its active selection and
+cannot delegate to itself.
 Add custom sub-agent names to the parent's =agents= list to
 make them available there, then run =M-x gptel-agent-update= in the chat to
 refresh it.  Activating or reapplying a main preset also refreshes its
@@ -186,6 +185,49 @@ inconclusive report only if the model still produces no usable answer.
 
 ** Defining agents
 
+*** A main agent that uses existing workers
+
+Save this as =reviewer.md= in a directory listed in =gptel-agent-dirs=.
+
+#+begin_src markdown
+---
+name: reviewer
+description: Reviews changes and cites evidence from the codebase
+user-invocable: true
+tools: [Agent, Read, Grep]
+agents: [researcher, result-explorer]
+---
+Review the change. Ask the researcher for background when needed.
+#+end_src
+
+Run =M-x gptel-agent-update= in the chat and select =reviewer= from gptel's
+preset menu. Its =agents= list refers to the two existing workers by name.
+They can live in any directory in =gptel-agent-dirs=. To discover Copilot
+profiles in a project's =.github/agents/= directory, append that directory
+to the search path.
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'gptel-agent
+  (add-to-list 'gptel-agent-dirs ".github/agents/" t))
+#+end_src
+
+Use tool names or categories registered with gptel in the profile's =tools= list.
+
+=user-invocable: true= makes the definition a main preset and excludes it
+from delegation and the worker toggle. Set =user-invocable: false= to make a
+definition a worker. In Org, write =:user-invocable: true= or
+=:user-invocable: false= in the properties drawer. If you omit the field,
+=gptel-agent=, =gptel-plan= and =ask= keep their historical role as main
+presets. Other definitions default to workers.
+
+GitHub Copilot uses the same field name, defaults it to true, and controls
+automatic invocation separately with =disable-model-invocation=.
+[[https://docs.github.com/en/copilot/reference/custom-agents-configuration#yaml-frontmatter-properties][GitHub Copilot custom agent reference]].
+Codex defines custom agents in TOML and has no documented =user-invocable=
+field. [[https://developers.openai.com/codex/subagents#custom-agents][Codex custom agent reference]].
+
+*** Preset hooks
+
 In Markdown and Org agent files, =pre= and =post= are Lisp expressions.
 Discovery, registry refresh and preset lookup leave these expressions
 unevaluated.  When gptel applies the preset or starts a delegated agent,
@@ -259,7 +301,9 @@ search for and gather information efficiently.
 ...
 #+end_src
 
-=name= defaults to the file name, so only the =description= is mandatory.
+=name= defaults to the filename without =.md= or =.agent.md=. For example,
+=reviewer.agent.md= is named =reviewer=. To retain the older inferred name
+=reviewer.agent=, specify it in the front matter.
 =tools= is a list of tool names or categories.  The optional =task-timeout= and
 =max-request-rounds= keys set this agent's supervision limits; leave them out
 to inherit the global defaults, which are unlimited.

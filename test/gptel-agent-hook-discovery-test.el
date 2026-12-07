@@ -6,6 +6,31 @@
 
 (defvar gptel-agent-hook-discovery-test--events nil)
 
+(ert-deftest gptel-agent-user-invocable-file-metadata ()
+  (let ((root (make-temp-file "gptel-agent-visibility-" t)))
+    (unwind-protect
+        (dolist (filename '("reviewer.agent.md" "reviewer.org"))
+          (let ((file (expand-file-name filename root))
+                (markdown (string-suffix-p ".md" filename)))
+            (dolist (value '(nil "true" "false" "invalid"))
+              (with-temp-file file
+                (insert (if markdown "---\ndescription: Review\n"
+                          ":PROPERTIES:\n:description: Review\n"))
+                (when value
+                  (insert (if markdown "user-invocable: " ":user-invocable: ") value "\n"))
+                (insert (if markdown "---\n" ":END:\n") "Review code."))
+              (dolist (metadata-only '(t nil))
+                (if (equal value "invalid")
+                    (should-error (gptel-agent-read-file file nil metadata-only))
+                  (pcase-let ((`(,name . ,definition)
+                               (gptel-agent-read-file file nil metadata-only)))
+                    (should (equal name "reviewer"))
+                    (should (eq (null (plist-member definition :user-invocable))
+                                (null value)))
+                    (should (eq (plist-get definition :user-invocable)
+                                (equal value "true")))))))))
+      (delete-directory root t))))
+
 (defun gptel-agent-hook-discovery-test--hook (id)
   "Record evaluation of ID's expression and return a hook recording its call."
   (push (list id 'evaluated) gptel-agent-hook-discovery-test--events)

@@ -3866,7 +3866,8 @@ precedence."
       (gptel--apply-preset preset setter))
     (gptel--apply-preset
      (gptel-agent--plist-without-keys
-      (copy-tree agent-plist) '(:task-timeout :max-request-rounds :agents))
+      (copy-tree agent-plist)
+      '(:task-timeout :max-request-rounds :agents :user-invocable))
      setter)))
 
 (defun gptel-agent--supervision-value (agent-plist key fallback)
@@ -4031,7 +4032,7 @@ category names after preset hooks.  They apply only to new conversations."
                          agent-id agent-type))))
      ((or (not agent-plist)
           (not (gptel-agent--subagent-p
-                agent-type
+                agent-type agent-plist
                 (buffer-local-value 'gptel-agent--current-agent parent-buffer))))
       (with-current-buffer parent-buffer
         (funcall main-cb
@@ -5614,12 +5615,17 @@ delegation unless a materially different source or strategy is available."
            unless (and (null definition) (assoc name gptel-agent--agent-files))
            collect (cons name (copy-tree (or definition metadata)))))
 
-(defun gptel-agent--subagent-p (name &optional parent-agent)
-  "Return non-nil if NAME can be delegated to by PARENT-AGENT.
-The interactive main presets are never sub-agents, and an agent cannot
-delegate to itself.  These constraints also apply to explicit declarations."
+(defun gptel-agent--user-invocable-p (name definition)
+  "Return whether NAME's DEFINITION describes a main agent.
+An explicit :user-invocable takes precedence over legacy main agent names."
+  (if (plist-member definition :user-invocable)
+      (plist-get definition :user-invocable)
+    (member (downcase name) '("gptel-agent" "gptel-plan" "ask"))))
+
+(defun gptel-agent--subagent-p (name definition parent-agent)
+  "Return whether PARENT-AGENT can delegate to NAME with DEFINITION."
   (and (stringp name)
-       (not (member (downcase name) '("gptel-agent" "gptel-plan" "ask")))
+       (not (gptel-agent--user-invocable-p name definition))
        (not (and parent-agent
                  (equal (downcase name) (downcase parent-agent))))))
 
@@ -5644,7 +5650,7 @@ REQUEST-REGISTRY supplies definitions from an inline preset for this turn."
          (declared (plist-member definition :agents))
          (allowed (plist-get definition :agents)))
     (cl-loop for (name . plist) in source
-             unless (or (not (gptel-agent--subagent-p name current))
+             unless (or (not (gptel-agent--subagent-p name plist current))
                         (and declared (not (member name allowed)))
                         (and (not ignore-selection)
                              (not (gptel-agent--agent-enabled-p name))))

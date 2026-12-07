@@ -4,6 +4,12 @@
 
 ** Delegation configuration
 
+- Set =user-invocable: true= in a Markdown agent definition or
+  =:user-invocable: true= in an Org properties drawer to create a main
+  preset. Select it from gptel's preset menu or the agent chat header.
+  Its =agents= list can name existing workers. Main agents are excluded
+  from the worker toggle and delegation. Use =false= to define a worker.
+  Omitting the field preserves the definition's previous role.
 - Agent accepts a creation-time =model= override using an advertised
   =Backend:model= choice, applied after shared and per-agent preset hooks.
 - Agent and Discussion accept =extra_tools= containing registered tool names

@@ -1,5 +1,6 @@
 ---
 name: gptel-plan
+user-invocable: true
 description: Read-only planning partner that compares alternatives and settles exact file layout, interfaces, and behavior with the user before implementation.
 agents: [researcher, result-explorer]
 tools:

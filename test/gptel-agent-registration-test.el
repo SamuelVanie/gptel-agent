@@ -52,6 +52,16 @@
       (should (equal (plist-get (gptel-agent--agent-plist "ask") :agents)
                      '("researcher" "result-explorer"))))))
 
+(ert-deftest gptel-agent-registration-allowlist-respects-effective-agent-role ()
+  (gptel-agent-test--with-main-presets
+    (gptel-agent-register 'reviewer :description "Main" :user-invocable t)
+    (should-error (gptel-agent-add-subagent 'gptel-agent 'reviewer) :type 'user-error)
+    (gptel-agent-register 'ask :description "Worker" :user-invocable nil)
+    (should (equal (gptel-agent-add-subagent 'gptel-agent 'ask) "ask"))
+    (setq-local gptel-agent--current-agent "gptel-agent")
+    (gptel-agent-update)
+    (should (assoc "ask" (gptel-agent--snapshot-agent-definitions)))))
+
 (ert-deftest gptel-agent-registration-preserves-unrestricted-and-empty-allowlists ()
   (gptel-agent-test--with-main-presets
     (gptel-agent-register 'custom-parent :description "Parent")

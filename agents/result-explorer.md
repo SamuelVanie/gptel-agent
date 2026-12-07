@@ -1,5 +1,6 @@
 ---
 name: result-explorer
+user-invocable: false
 description: Answers the registered query for one saved tool result with line citations.
 tools:
   - ResultGrep

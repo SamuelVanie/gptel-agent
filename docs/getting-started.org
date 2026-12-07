@@ -59,8 +59,9 @@ There are two ways to use gptel-agent:
   from gptel's menu.
 
 - The header shows the preset applied to this chat, including changes made
-  from gptel's menu. Click the preset name to cycle through Agent, Plan,
-  and Ask. From a custom preset, the first click switches to Agent.
+  from gptel's menu. Click the preset name to cycle through the available
+  built-ins (Agent, Plan, Ask), then the project's custom main agents.
+  See [[file:agents-and-skills.org::*A main agent that uses existing workers][how to define a main agent]].
 
   The planning preset has read-only access to the filesystem and works with you
   to settle a concrete implementation design. The implementation preset makes

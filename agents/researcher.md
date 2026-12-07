@@ -1,5 +1,6 @@
 ---
 name: researcher
+user-invocable: false
 description: Read-only codebase or web research for causes, comparisons, and inventories that need multiple lookups.
 tools:
   - Glob

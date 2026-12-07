@@ -946,8 +946,10 @@
     (dolist (inherited '(nil t))
       (with-temp-buffer
         (let* ((names '("gptel-agent" "gptel-plan" "ask" "test-worker"
-                        "researcher" "custom-worker"))
+                        "researcher" "custom-worker" "custom-main"))
                (registry (mapcar (lambda (name) (list name :description name)) names)))
+          (setcdr (assoc "custom-main" registry) '(:user-invocable t))
+          (setcdr (assoc "custom-worker" registry) '(:user-invocable nil))
           (when declared
             (setcdr (assoc "test-worker" registry) (list :agents names)))
           (setq-local gptel-agent--current-agent "test-worker"
@@ -977,11 +979,13 @@
 (ert-deftest gptel-agent-dispatch-rejects-main-presets-and-self ()
   (with-temp-buffer
     (setq-local gptel-agent--current-agent "test-worker")
-    (let* ((names '("gptel-agent" "gptel-plan" "ask" "test-worker" "TEST-WORKER"))
+    (let* ((names '("gptel-agent" "gptel-plan" "ask" "test-worker" "TEST-WORKER"
+                    "custom-main"))
            ;; Simulate a stale or externally supplied snapshot containing
            ;; invalid targets.  Dispatch must guard these independently.
            (snapshot (mapcar (lambda (name) (list name :description name)) names))
            (fsm (gptel-make-fsm :info (list :buffer (current-buffer)))))
+      (setcdr (assoc "custom-main" snapshot) '(:user-invocable t))
       (cl-letf (((symbol-function 'gptel-request)
                  (lambda (&rest _) (ert-fail "Invalid sub-agent was started"))))
         (dolist (name names)

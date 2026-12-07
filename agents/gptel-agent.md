@@ -1,5 +1,6 @@
 ---
 name: gptel-agent
+user-invocable: true
 description: Implements and verifies changes using project conventions and settled plans; resolves consequential gaps with the user.
 agents: [researcher, result-explorer]
 tools:

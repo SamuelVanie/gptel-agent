@@ -88,6 +88,32 @@
                  "\\[Agent\\]"
                  (gptel-agent-startup-header-test--selector header-line-format)))))))
 
+(ert-deftest gptel-agent-startup-selector-cycles-project-main-agents ()
+  (let* ((root (make-temp-file "gptel-agent-header-" t))
+         (gptel-agent-dirs (list root))
+         (gptel-use-header-line t)
+         (gptel-mode-hook nil))
+    (unwind-protect
+        (progn
+          (dolist (entry '(("gptel-agent" . "true") ("gptel-plan" . "false")
+                           ("zeta" . "true") ("alpha" . "true") ("worker" . "false")))
+            (with-temp-file (expand-file-name (concat (car entry) ".md") root)
+              (insert "---\ndescription: Test agent\nuser-invocable: " (cdr entry)
+                      "\n---\n" (car entry))))
+          (gptel-agent-startup-header-test--with-chat
+            (dolist (expected '(alpha zeta gptel-agent))
+              (cl-letf (((symbol-function 'gptel-agent--directory-registry)
+                         (lambda () (ert-fail "Header redisplay read project files"))))
+                (should (gptel-agent-startup-header-test--selector header-line-format)))
+              (gptel-agent-startup-header-test--click-selector header-line-format)
+              (should (eq gptel--preset expected))
+              (should (equal gptel-system-prompt (symbol-name expected))))
+            (let ((gptel-agent-dirs nil))
+              (should-error (gptel-agent-startup-header-test--click-selector header-line-format)
+                            :type 'user-error)
+              (should (eq gptel--preset 'gptel-agent)))))
+      (delete-directory root t))))
+
 (ert-deftest gptel-agent-startup-selector-follows-native-preset-changes ()
   (require 'gptel-transient)
   (let ((gptel-mode-hook nil)

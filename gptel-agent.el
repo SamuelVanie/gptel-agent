@@ -105,8 +105,8 @@
                       (or load-file-name (buffer-file-name)))))
   "Agent definition directories for `gptel-agent'.
 
-Markdown (.md) and Org (.org) files in these directories will be scanned
-for gptel sub-agent definitions by `gptel-agent'."
+Markdown (.md) and Org (.org) files here define main presets and workers.
+Use the user-invocable field to select the role."
   :type '(repeat directory)
   :group 'gptel-agent)
 
@@ -323,7 +323,8 @@ as in `gptel-make-preset', with a required nonempty :description string.
 Use :system for the system prompt, :tools for tool names or categories,
 and optionally :agents for a list of allowed sub-agent names (strings or
 symbols).  An absent :agents allows all sub-agents; :agents nil allows
-none.  The agent-specific :task-timeout and :max-request-rounds keys are
+none.  Set :user-invocable to t for a main preset or nil for a worker.
+The agent-specific :task-timeout and :max-request-rounds keys are
 also supported.  Values are Elisp values, including functions for :pre
 and :post; they are not parsed as file metadata.
 
@@ -344,6 +345,8 @@ a main preset.  Requests already in flight retain their definitions."
   (let ((description (plist-get properties :description)))
     (unless (and (stringp description) (not (string-blank-p description)))
       (user-error "gptel-agent: Agent %s needs a nonempty :description" name)))
+  (unless (booleanp (plist-get properties :user-invocable))
+    (user-error "gptel-agent: :user-invocable must be t or nil"))
   (setq properties (copy-tree properties))
   (when (plist-member properties :agents)
     (unless (proper-list-p (plist-get properties :agents))
@@ -379,12 +382,13 @@ preset.  Interactive selections and inherited delegation restrictions
 still apply, and requests already in flight retain their definitions."
   (setq parent (gptel-agent--normalize-agent-name parent)
         subagent (gptel-agent--normalize-agent-name subagent))
-  (unless (gptel-agent--subagent-p subagent parent)
-    (user-error "gptel-agent: %s cannot delegate to %s" parent subagent))
   (gptel-agent--update-agents)
   (dolist (name (list parent subagent))
     (unless (assoc name gptel-agent--agents)
       (user-error "gptel-agent: Unknown agent %s" name)))
+  (unless (gptel-agent--subagent-p
+           subagent (cdr (assoc subagent gptel-agent--agents)) parent)
+    (user-error "gptel-agent: %s cannot delegate to %s" parent subagent))
   (let ((additional (alist-get parent gptel-agent--additional-subagents
                                nil nil #'equal)))
     (unless (member subagent additional)
@@ -448,6 +452,8 @@ discovery.  Agent preset keys such as pre and post are never evaluated."
 ;;;###autoload
 (defun gptel-agent-read-file (agent-file &optional templates metadata-only)
   "Read a preset/agent from AGENT-FILE.
+Return (NAME . PROPERTIES).  Without an explicit name, strip the
+.md, .agent.md or .org suffix from the filename.
 
 Returned :pre and :post functions evaluate their file expressions on
 first invocation, when gptel applies the preset.
@@ -471,7 +477,10 @@ both non-nil, TEMPLATES will be ignored."
               ("md" (gptel-agent-parse-markdown-frontmatter
                      agent-file nil templates metadata-only))))
            (name (or (plist-get agent-plist :name)
-                     (let ((filename (file-name-base agent-file)))
+                     (let ((filename (if (string-suffix-p ".agent.md" agent-file)
+                                         (string-remove-suffix
+                                          ".agent.md" (file-name-nondirectory agent-file))
+                                       (file-name-base agent-file))))
                        (replace-regexp-in-string " " "-" filename)))))
       (cl-remf agent-plist :name)
       (cons name agent-plist))))
@@ -706,8 +715,9 @@ caller applies the returned settings with its own scope and setter."
                                   gptel-agent--registry-snapshot)
                              (gptel-agent--directory-registry)))
                (entry (assoc agent registry)))
-          (when entry
-            (append (gptel-agent--plist-without-keys (cdr entry) '(:agents))
+          (when (and entry (gptel-agent--user-invocable-p agent (cdr entry)))
+            (append (gptel-agent--plist-without-keys
+                     (cdr entry) '(:agents :user-invocable :task-timeout :max-request-rounds))
                     (list :agent--current-agent agent)
                     (unless gptel-agent--comparing-preset
                       (list :agent--registry-snapshot registry))))))
@@ -723,24 +733,65 @@ caller applies the returned settings with its own scope and setter."
 (with-eval-after-load 'gptel-transient
   (advice-add 'gptel--preset-mismatch-p :around #'gptel-agent--preset-mismatch))
 
-(defun gptel-agent--register-project-presets (&optional registry)
-  "Migrate legacy agent presets and register project names found in REGISTRY.
-With no REGISTRY, only replace entries previously generated by this package."
+(defun gptel-agent--make-project-preset (name)
+  "Register NAME as a native preset resolved in the requesting project."
+  (gptel-make-preset name
+    :description (format "Use the %s definition from this directory." name)
+    :gptel-agent-project-preset (symbol-name name)))
+
+(defun gptel-agent--migrate-project-presets ()
+  "Replace presets generated by earlier versions with project-aware entries."
   (dolist (name '(gptel-agent gptel-plan ask))
     (let* ((agent (symbol-name name))
            (entry (assq name gptel--known-presets))
            (spec (cdr entry)))
-      (when (or (and (not entry) (assoc agent registry))
-                (and (equal (plist-get spec :agent--current-agent) agent)
-                     (equal (plist-get spec :agent--registry-snapshot)
-                            '(:eval (gptel-agent--refresh-registry)))))
-        (gptel-make-preset name
-          :description (format "Use the %s definition from this directory." name)
-          :gptel-agent-project-preset agent)))))
+      (when (and (equal (plist-get spec :agent--current-agent) agent)
+                 (equal (plist-get spec :agent--registry-snapshot)
+                        '(:eval (gptel-agent--refresh-registry))))
+        (gptel-agent--make-project-preset name)))))
+
+(defconst gptel-agent--header-presets
+  '((gptel-agent "Agent" font-lock-keyword-face)
+    (gptel-plan "Plan" font-lock-doc-face)
+    (ask "Ask" font-lock-string-face))
+  "Default presets in selector order, with their display names and faces.")
+
+(defun gptel-agent--ordered-main-presets (registry)
+  "Return main preset names from REGISTRY in header selector order."
+  (let* ((available (cl-loop for (name . definition) in registry
+                             when (gptel-agent--user-invocable-p name definition)
+                             collect (intern name)))
+         (builtins (mapcar #'car gptel-agent--header-presets)))
+    (append (seq-intersection builtins available)
+            (sort (seq-difference available builtins) #'string<))))
+
+(defun gptel-agent--register-project-presets (registry)
+  "Publish main presets from REGISTRY, preserving user-defined gptel presets.
+A generated name can belong to several projects.  Drop its global menu entry
+when its last set of agent directories stops publishing that name."
+  (gptel-agent--migrate-project-presets)
+  (let ((directories (mapcar #'expand-file-name gptel-agent-dirs)))
+    (dolist (name (gptel-agent--ordered-main-presets registry))
+      (unless (assq name gptel--known-presets)
+        (gptel-agent--make-project-preset name))
+      (let ((entry (assq name gptel--known-presets)))
+        (when (plist-get (cdr entry) :gptel-agent-project-preset)
+          (cl-pushnew directories (plist-get (cdr entry) :gptel-agent-directories)
+                      :test #'equal))))
+    (dolist (entry gptel--known-presets)
+      (when-let* ((agent (plist-get (cdr entry) :gptel-agent-project-preset)))
+        ;; Keep legacy names resolvable after a temporarily missing or
+        ;; malformed file is repaired, as before.  Explicit false demotes them.
+        (unless (gptel-agent--user-invocable-p agent (cdr (assoc agent registry)))
+          (let ((remaining (remove directories
+                                   (plist-get (cdr entry) :gptel-agent-directories))))
+            (if remaining
+                (setf (plist-get (cdr entry) :gptel-agent-directories) remaining)
+              (setq gptel--known-presets (delq entry gptel--known-presets)))))))))
 
 ;; Existing chats and runner nodes can apply a preset immediately after
 ;; reloading, before any conversation refreshes its registry.
-(gptel-agent--register-project-presets)
+(gptel-agent--migrate-project-presets)
 
 ;;;###autoload
 (defun gptel-agent-update ()
@@ -951,6 +1002,12 @@ Keep the resulting function so a stateful hook retains its closure."
                                          (string-equal (downcase val) "nil")))
                           val)))
             ;; Boolean properties: YAML true -> t, YAML false -> :false.
+            (:user-invocable
+             (plist-put parsed-yaml key
+                        (pcase val
+                          ('t t)
+                          (:false nil)
+                          (_ (error "user-invocable must be a YAML boolean")))))
             ((or :stream :track-media :track-response
                  :org-convert-response)
              (plist-put parsed-yaml key (unless (eq val :false) val)))
@@ -1041,6 +1098,11 @@ opening delimiter '---' found but no closing delimiter" file-path))))))
                                             ("ignore" 'ignore)
                                             (_ value))))
           ;; Boolean properties
+          (:user-invocable
+           (setq value (pcase (downcase (string-trim value))
+                         ((or "true" "t") t)
+                         ((or "false" "nil") nil)
+                         (_ (error "user-invocable must be true or false")))))
           ((or :stream :track-media :track-response :org-convert-response)
            (setq value (pcase value
                          ("nil" nil)
@@ -1460,24 +1522,15 @@ confirmation before proceeding."
           (plist-put info :post (cons post-func (plist-get info :post)))))
       fsm)))
 
-(defconst gptel-agent--header-presets
-  '((gptel-agent "Agent" font-lock-keyword-face)
-    (gptel-plan "Plan" font-lock-doc-face)
-    (ask "Ask" font-lock-string-face))
-  "Presets in selector order, with their display names and faces.")
-
-(defun gptel-agent--next-header-preset ()
-  "Return the selector entry following the current gptel preset."
-  (let ((current (assq gptel--preset gptel-agent--header-presets)))
-    (or (cadr (memq current gptel-agent--header-presets))
-        (car gptel-agent--header-presets))))
-
 (defun gptel-agent--cycle-header-preset (&rest _)
   "Apply the next selector preset in this chat."
-  (let ((next (car (gptel-agent--next-header-preset))))
-    ;; A restored chat can be the first agent command after a restart.
-    (unless (assq next gptel--known-presets)
-      (gptel-agent--register-project-presets (gptel-agent--directory-registry)))
+  ;; Discover on click so restored chats can resolve local definitions without
+  ;; touching the filesystem during header redisplay.
+  (let* ((registry (gptel-agent--directory-registry))
+         (ordered (gptel-agent--ordered-main-presets registry))
+         (next (or (cadr (memq gptel--preset ordered)) (car ordered))))
+    (unless next (user-error "No user-invocable agents in this project"))
+    (gptel-agent--register-project-presets registry)
     (gptel--apply-preset
      next (lambda (sym val) (set (make-local-variable sym) val)))
     (setq-local gptel-agent--current-agent (symbol-name next))
@@ -1492,7 +1545,7 @@ confirmation before proceeding."
      (propertize
       (buttonize (format "[%s]" (or (nth 1 entry) gptel--preset "Select preset"))
                  #'gptel-agent--cycle-header-preset nil
-                 (format "Switch to %s preset" (nth 1 (gptel-agent--next-header-preset))))
+                 "Switch to the next user-invocable agent in this project")
       'face (or (nth 2 entry) 'mode-line-emphasis)))))
 
 (defun gptel-agent--setup-header ()
@@ -1510,14 +1563,14 @@ can save and compose the native header, including this selector."
 
 PROJECT-DIR defaults to the project root, or to `default-directory'
 outside a project.  With a prefix argument, prompt for PROJECT-DIR.
-AGENT-PRESET defaults to `gptel-agent'."
+AGENT-PRESET defaults to `gptel-agent' when available, otherwise to the
+first user-invocable agent in header selector order."
   (interactive (list (when current-prefix-arg (funcall project-prompter))))
   (let* ((directory (file-name-as-directory
                      (expand-file-name
                       (or project-dir
                           (when-let* ((project (project-current))) (project-root project))
                           default-directory))))
-         (preset (or agent-preset 'gptel-agent))
          (initial (and (use-region-p) (buffer-substring (region-beginning) (region-end))))
          (chat (gptel-agent--new-chat-buffer
                 (format "*gptel-agent:%s*"
@@ -1530,8 +1583,12 @@ AGENT-PRESET defaults to `gptel-agent'."
                      (cons #'gptel-agent--setup-header (default-value 'gptel-mode-hook))))
             (gptel (buffer-name) nil initial))
           (gptel-agent-update)
-          (gptel--apply-preset preset (lambda (sym val) (set (make-local-variable sym) val)))
-          (setq-local gptel-agent--current-agent (symbol-name preset)))
+          (let ((preset (or agent-preset
+                            (and (gptel-get-preset 'gptel-agent) 'gptel-agent)
+                            (car (gptel-agent--ordered-main-presets gptel-agent--registry-snapshot))
+                            (user-error "No user-invocable agents in this project"))))
+            (gptel--apply-preset preset (lambda (sym val) (set (make-local-variable sym) val)))
+            (setq-local gptel-agent--current-agent (symbol-name preset))))
       ((error quit)
        (when (buffer-live-p chat)
          (with-current-buffer chat

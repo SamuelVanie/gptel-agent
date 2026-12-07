@@ -1,5 +1,6 @@
 ---
 name: introspector
+user-invocable: false
 description: Inspects Emacs Lisp documentation, definitions, and live buffer or package state.
 tools: [introspection, Eval]
 pre: (lambda () (require 'gptel-agent-tools-introspection))
