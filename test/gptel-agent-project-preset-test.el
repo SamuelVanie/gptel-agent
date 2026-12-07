@@ -13,7 +13,7 @@
     (make-directory dir t)
     (dolist (preset '("gptel-agent" "gptel-plan"))
       (with-temp-file (expand-file-name (concat preset ".md") dir)
-        (insert (format "---\nmax-tokens: %d\n---\n%s %s" tokens name preset))))
+        (insert (format "---\nuser-invocable: true\nmax-tokens: %d\n---\n%s %s" tokens name preset))))
     (with-temp-file (expand-file-name (concat name "-worker.md") dir)
       (insert "---\ndescription: Project worker\n---\nWork on this project."))
     project))
@@ -84,16 +84,41 @@
   (gptel-agent-project-preset-test--with-projects
     (let ((gptel-display-buffer-action '(display-buffer-same-window)))
       (with-temp-file (expand-file-name "agents/gptel-agent.md" alpha)
-        (insert "---\nuser-invocable: false\n---\nWorker"))
+        (insert "---\ndescription: A worker\n---\nWorker"))
+      (gptel-make-preset 'gptel-agent :system "Explicit native preset")
       (delete-file (expand-file-name "agents/gptel-plan.md" alpha))
       (with-temp-file (expand-file-name "agents/reviewer.md" alpha)
         (insert "---\nuser-invocable: true\n---\nReview"))
-      (save-window-excursion
-        (should (equal (gptel-agent alpha) "reviewer"))
-        (with-current-buffer (window-buffer)
-          (unwind-protect
-              (should (equal gptel-system-prompt "Review"))
-            (kill-buffer (current-buffer))))))))
+      (dolist (case '((nil "reviewer" "Review")
+                      (gptel-agent "gptel-agent" "Explicit native preset")))
+        (save-window-excursion
+          (should (equal (gptel-agent alpha (car case)) (nth 1 case)))
+          (with-current-buffer (window-buffer)
+            (unwind-protect
+                (should (equal gptel-system-prompt (nth 2 case)))
+              (kill-buffer (current-buffer)))))))))
+
+(ert-deftest gptel-agent-project-preset-omitted-role-makes-any-name-a-worker ()
+  (gptel-agent-project-preset-test--with-projects
+    (with-temp-buffer
+      (setq default-directory alpha)
+      (let ((names '("ask" "gptel-agent" "gptel-plan")))
+        (with-temp-file (expand-file-name "agents/reviewer.md" alpha)
+          (insert "---\nuser-invocable: true\ntools: [Agent]\n"
+                  "agents: [ask, gptel-agent, gptel-plan]\n---\nReview."))
+        ;; Demote two previously published main presets and discover a third
+        ;; historical name as an ordinary worker from its first appearance.
+        (dolist (name names)
+          (with-temp-file (expand-file-name (concat "agents/" name ".md") alpha)
+            (insert "---\ndescription: Worker\n---\nWork.")))
+        (gptel-agent-update)
+        (dolist (name names)
+          (should-not (gptel-get-preset (intern name))))
+        (gptel-preset 'reviewer)
+        (let ((fsm (gptel-request "Delegate" :transforms gptel-prompt-transform-functions)))
+          (should (equal (sort (append (gptel-agent-project-preset-test--agent-enum fsm) nil)
+                               #'string<)
+                         names)))))))
 
 (ert-deftest gptel-agent-startup-failed-preset-keeps-original-window ()
   (gptel-agent-project-preset-test--with-projects
@@ -212,9 +237,15 @@
         (gptel-make-preset 'gptel-plan
           :system "Bravo gptel-plan" :agent--current-agent "gptel-plan"
           :agent--registry-snapshot '(:eval (gptel-agent--refresh-registry)))
+        (with-temp-file (expand-file-name "agents/gptel-agent.md" alpha)
+          (insert "---\ndescription: A worker\n---\nWorker"))
+        (gptel-make-preset 'gptel-agent
+          :system "Stale main" :agent--current-agent "gptel-agent"
+          :agent--registry-snapshot '(:eval (gptel-agent--refresh-registry)))
         (gptel-make-preset 'ask :system "User instructions")
         (load "gptel-agent" nil t)
-        (should-not (assq 'gptel-agent gptel--known-presets))
+        (should-not (gptel-get-preset 'gptel-agent))
+        (should-error (gptel-preset 'gptel-agent) :type 'user-error)
         (should (equal (gptel-get-preset 'ask) '(:system "User instructions")))
         (gptel-preset 'gptel-plan)
         (gptel-request "Use the current project")

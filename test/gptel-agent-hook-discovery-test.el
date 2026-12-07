@@ -48,9 +48,9 @@
         (with-temp-buffer
           (setq default-directory (file-name-as-directory root))
           (with-temp-file md
-            (insert "---\npre: \"(gptel-agent-hook-discovery-test--hook 'plan)\"\n---\nPlan"))
+            (insert "---\nuser-invocable: true\npre: \"(gptel-agent-hook-discovery-test--hook 'plan)\"\n---\nPlan"))
           (with-temp-file org
-            (insert ":PROPERTIES:\n:POST: (gptel-agent-hook-discovery-test--hook 'ask)"
+            (insert ":PROPERTIES:\n:user-invocable: true\n:POST: (gptel-agent-hook-discovery-test--hook 'ask)"
                     "\n:END:\nAsk"))
           ;; Exercise cold reads, the metadata/full cache filled by refresh,
           ;; registration of project presets and subsequent display lookups.
@@ -71,7 +71,7 @@
                            '((plan "Initial") (plan evaluated))))
             ;; An edited hook invalidates the cache without running at refresh.
             (with-temp-file org
-              (insert ":PROPERTIES:\n:POST: (gptel-agent-hook-discovery-test--hook 'revised)"
+              (insert ":PROPERTIES:\n:user-invocable: true\n:POST: (gptel-agent-hook-discovery-test--hook 'revised)"
                       "\n:END:\nRevised"))
             (set-file-times org (time-add (current-time) 2))
             (setq gptel-agent-hook-discovery-test--events nil)
@@ -97,7 +97,7 @@
          gptel--known-presets warnings)
     (unwind-protect
         (with-temp-buffer
-          (with-temp-file plan (insert ":PROPERTIES:\n:DESCRIPTION: Planner\n:END:\nPlan"))
+          (with-temp-file plan (insert ":PROPERTIES:\n:user-invocable: true\n:DESCRIPTION: Planner\n:END:\nPlan"))
           (with-temp-file ask (insert "---\ndescription: Unfinished"))
           (cl-letf (((symbol-function 'display-warning)
                      (lambda (type message &rest _)
@@ -110,7 +110,7 @@
             (should (string-search ask (car warnings)))
             (should (string-search "no closing delimiter" (car warnings)))
             ;; A closing delimiter at end of file is valid without a prompt body.
-            (with-temp-file ask (insert "---\ndescription: Repaired\n---"))
+            (with-temp-file ask (insert "---\nuser-invocable: true\ndescription: Repaired\n---"))
             (gptel-agent-update)
             (should (equal (plist-get (gptel-get-preset 'ask) :description) "Repaired"))
             ;; A later full read can encounter damage after metadata discovery.
@@ -121,8 +121,10 @@
             (should-error (gptel--apply-preset 'ask) :type 'user-error)
             (gptel-agent-update)
             (should (equal (plist-get (gptel-get-preset 'gptel-plan) :system) "Plan"))
+            (should-not (assq 'ask gptel--known-presets))
             (should (length= warnings 2))
-            (with-temp-file ask (insert "---\ndescription: Finished\n---\nAsk again"))
+            (with-temp-file ask (insert "---\nuser-invocable: true\ndescription: Finished\n---\nAsk again"))
+            (gptel-agent-update)
             (should (equal (plist-get (gptel-get-preset 'ask) :system) "Ask again"))))
       (delete-directory root t))))
 

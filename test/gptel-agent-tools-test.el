@@ -830,7 +830,7 @@
                  (file (expand-file-name "ask.md" directory))
                  (setter (lambda (sym val) (set (make-local-variable sym) val))))
             (with-temp-file file
-              (insert "---\nname: ask\nagents: [researcher, introspector]\n---\nAsk."))
+              (insert "---\nname: ask\nuser-invocable: true\nagents: [researcher, introspector]\n---\nAsk."))
             (dolist (name '("researcher" "introspector"))
               (with-temp-file (expand-file-name (concat name ".md") directory)
                 (insert (format "---\nname: %s\ndescription: Worker\n---\nWork." name))))
@@ -844,7 +844,7 @@
                                  (plist-get (car (gptel-tool-args old-tool)) :enum))))
                 (should (member "introspector" (append old-names nil)))
                 (with-temp-file file
-                  (insert "---\nname: ask\nagents: [researcher]\n---\nAsk."))
+                  (insert "---\nname: ask\nuser-invocable: true\nagents: [researcher]\n---\nAsk."))
                 (set-file-times file (time-add (current-time) 2))
                 (gptel--apply-preset 'ask setter)
                 (should (equal (mapcar #'car (gptel-agent--snapshot-agent-definitions))
@@ -930,7 +930,7 @@
                 gptel-agent--registry-snapshot
                 '(("parent" :description "Parent")
                   ("test-worker" :description "Executes")
-                  ("ask" :description "Explains")))
+                  ("ask" :description "Explains" :user-invocable t)))
     ;; No declaration: allow workers, but never main presets or self-calls.
     (should (equal (mapcar #'car (gptel-agent--snapshot-agent-definitions))
                    '("test-worker")))
@@ -945,10 +945,9 @@
   (dolist (declared '(nil t))
     (dolist (inherited '(nil t))
       (with-temp-buffer
-        (let* ((names '("gptel-agent" "gptel-plan" "ask" "test-worker"
-                        "researcher" "custom-worker" "custom-main"))
+        (let* ((names '("main-agent" "test-worker" "researcher" "custom-worker"))
                (registry (mapcar (lambda (name) (list name :description name)) names)))
-          (setcdr (assoc "custom-main" registry) '(:user-invocable t))
+          (setcdr (assoc "main-agent" registry) '(:user-invocable t))
           (setcdr (assoc "custom-worker" registry) '(:user-invocable nil))
           (when declared
             (setcdr (assoc "test-worker" registry) (list :agents names)))
@@ -979,8 +978,7 @@
 (ert-deftest gptel-agent-dispatch-rejects-main-presets-and-self ()
   (with-temp-buffer
     (setq-local gptel-agent--current-agent "test-worker")
-    (let* ((names '("gptel-agent" "gptel-plan" "ask" "test-worker" "TEST-WORKER"
-                    "custom-main"))
+    (let* ((names '("custom-main" "test-worker" "TEST-WORKER"))
            ;; Simulate a stale or externally supplied snapshot containing
            ;; invalid targets.  Dispatch must guard these independently.
            (snapshot (mapcar (lambda (name) (list name :description name)) names))

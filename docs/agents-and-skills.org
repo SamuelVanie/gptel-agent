@@ -214,11 +214,11 @@ to the search path.
 Use tool names or categories registered with gptel in the profile's =tools= list.
 
 =user-invocable: true= makes the definition a main preset and excludes it
-from delegation and the worker toggle. Set =user-invocable: false= to make a
-definition a worker. In Org, write =:user-invocable: true= or
-=:user-invocable: false= in the properties drawer. If you omit the field,
-=gptel-agent=, =gptel-plan= and =ask= keep their historical role as main
-presets. Other definitions default to workers.
+from delegation and the worker toggle. A false or omitted field makes the
+agent a worker, regardless of its name. In Org, write =:user-invocable: true=
+in the properties drawer to define a main preset. If your project overrides
+the bundled =gptel-agent=, =gptel-plan= or =ask=, set the field to true in
+your override to keep using it as a main preset.
 
 GitHub Copilot uses the same field name, defaults it to true, and controls
 automatic invocation separately with =disable-model-invocation=.
@@ -254,8 +254,9 @@ then =gptel-agent-add-subagent= to allow a parent to delegate to it:
 #+end_src
 
 Names may be strings or symbols.  Registration accepts the same keyword/value
-pairs as =gptel-make-preset=, plus =:agents=, =:task-timeout= and
-=:max-request-rounds=.  Supply a nonempty =:description= and use =:system= for
+pairs as =gptel-make-preset=, plus =:user-invocable=, =:agents=,
+=:task-timeout= and =:max-request-rounds=. Set =:user-invocable t= for a
+main preset. Supply a nonempty =:description= and use =:system= for
 the prompt.  Values are ordinary Elisp values: for example, =:model= takes a
 symbol and =:pre= / =:post= take functions.  An omitted =:agents= permits all
 otherwise available sub-agents; =:agents nil= disables delegation.

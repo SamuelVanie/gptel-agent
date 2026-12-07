@@ -5615,17 +5615,14 @@ delegation unless a materially different source or strategy is available."
            unless (and (null definition) (assoc name gptel-agent--agent-files))
            collect (cons name (copy-tree (or definition metadata)))))
 
-(defun gptel-agent--user-invocable-p (name definition)
-  "Return whether NAME's DEFINITION describes a main agent.
-An explicit :user-invocable takes precedence over legacy main agent names."
-  (if (plist-member definition :user-invocable)
-      (plist-get definition :user-invocable)
-    (member (downcase name) '("gptel-agent" "gptel-plan" "ask"))))
+(defun gptel-agent--user-invocable-p (definition)
+  "Return whether DEFINITION explicitly enables user invocation."
+  (eq (plist-get definition :user-invocable) t))
 
 (defun gptel-agent--subagent-p (name definition parent-agent)
   "Return whether PARENT-AGENT can delegate to NAME with DEFINITION."
   (and (stringp name)
-       (not (gptel-agent--user-invocable-p name definition))
+       (not (gptel-agent--user-invocable-p definition))
        (not (and parent-agent
                  (equal (downcase name) (downcase parent-agent))))))
 

@@ -159,11 +159,12 @@
 (ert-deftest gptel-agent-registration-starts-worker-with-elisp-configuration ()
   (gptel-agent-test--with-main-presets
     (let (hook-ran)
-      (gptel-agent-register 'reviewer
+      ;; An Elisp worker can replace a bundled main with the same name.
+      (gptel-agent-register 'ask
         :description "Reviews code" :system "Review carefully."
         :tools '("Read") :temperature 0.3 :agents nil
         :pre (lambda () (setq hook-ran t)))
-      (gptel-agent-add-subagent 'gptel-agent 'reviewer)
+      (gptel-agent-add-subagent 'gptel-agent 'ask)
       (should-not hook-ran)
       (gptel-agent-workers-test--with-chat
         (with-current-buffer parent
@@ -172,13 +173,13 @@
           (gptel-agent-update)
           (let (result)
             (gptel-agent--task (lambda (value) (setq result value))
-                               "reviewer" "Review code" "Check the patch" fsm
+                               "ask" "Review code" "Check the patch" fsm
                                (gptel-agent--snapshot-agent-definitions)
                                nil nil nil t)
             (should (string-match-p "run_id:" result))))
         (should hook-ran)
         (let ((run (car (hash-table-values gptel-agent--runs))))
-          (should (equal (gptel-agent--run-agent run) "reviewer"))
+          (should (equal (gptel-agent--run-agent run) "ask"))
           (with-current-buffer (gptel-agent--run-child-buffer run)
             (should (string-match-p "Review carefully" gptel--system-message))
             (should (= gptel-temperature 0.3))

@@ -224,10 +224,10 @@
           gptel-agent--registered-agents gptel-agent--file-cache
           (file (expand-file-name "agents/gptel-plan.md" repo)))
       (make-directory (file-name-directory file))
-      (with-temp-file file (insert "---\ndescription: Plan\n---\nCommitted Plan"))
+      (with-temp-file file (insert "---\nuser-invocable: true\ndescription: Plan\n---\nCommitted Plan"))
       (gptel-agent-worktree-test--git repo "add" "agents")
       (gptel-agent-worktree-test--git repo "commit" "--quiet" "-m" "Add plan")
-      (with-temp-file file (insert "---\ndescription: Plan\n---\nUncommitted Plan"))
+      (with-temp-file file (insert "---\nuser-invocable: true\ndescription: Plan\n---\nUncommitted Plan"))
       (gptel-agent-discussion-test--with-chat
         (with-current-buffer parent
           (setq default-directory repo)
