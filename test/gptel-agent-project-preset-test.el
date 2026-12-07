@@ -80,6 +80,35 @@
                     (should (equal gptel-system-prompt "Alpha gptel-agent"))))
               (when (buffer-live-p chat) (kill-buffer chat)))))))))
 
+(ert-deftest gptel-agent-startup-skips-unreadable-project-skill-directory ()
+  (gptel-agent-project-preset-test--with-projects
+    (let* ((gptel-agent-skill-dirs '(".agents/skills"))
+           (skills-dir (expand-file-name ".agents/skills" alpha))
+           (blocked (expand-file-name "blocked" skills-dir))
+           (list-files (symbol-function 'directory-files))
+           (gptel-display-buffer-action '(display-buffer-same-window)))
+      (dolist (name '("blocked" "healthy"))
+        (let ((dir (expand-file-name name skills-dir)))
+          (make-directory dir t)
+          (with-temp-file (expand-file-name "SKILL.md" dir)
+            (insert "---\nname: " name "\ndescription: Project skill\n---\nReady"))))
+      (save-window-excursion
+        (cl-letf (((symbol-function 'directory-files)
+                   (lambda (dir &rest args)
+                     (if (equal dir blocked)
+                         (signal 'file-error (list "Opening directory" "Permission denied" dir))
+                       (apply list-files dir args)))))
+          (gptel-agent alpha)
+          (with-current-buffer (window-buffer)
+            (unwind-protect
+                (progn
+                  (should gptel-mode)
+                  (should (equal gptel-agent--current-agent "gptel-agent"))
+                  (should (assoc "managed-discussions" gptel-agent--skills))
+                  (should (assoc "healthy" gptel-agent--skills))
+                  (should-not (assoc "blocked" gptel-agent--skills)))
+              (kill-buffer (current-buffer)))))))))
+
 (ert-deftest gptel-agent-startup-default-can-be-a-file-defined-main ()
   (gptel-agent-project-preset-test--with-projects
     (let ((gptel-display-buffer-action '(display-buffer-same-window)))

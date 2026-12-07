@@ -519,6 +519,7 @@ Return an alist of file-discovered (agent-name . file-path) entries."
 
 (defun gptel-agent--skill-files (dir &optional ancestors record-path)
   "Return SKILL.md files below DIR, following directory symlinks.
+Skip directories that cannot be listed.
 ANCESTORS contains the true names of parent directories, to avoid cycles.
 Call RECORD-PATH on directories before listing them, and on dangling links."
   (when record-path (funcall record-path dir))
@@ -528,7 +529,8 @@ Call RECORD-PATH on directories before listing them, and on dangling links."
             files sub-files)
         ;; Completion-based traversal can mistake symlinked files for
         ;; directories on some Emacs builds (including Straight skill files).
-        (dolist (file (directory-files dir t directory-files-no-dot-files-regexp))
+        (dolist (file (ignore-error file-error
+                        (directory-files dir t directory-files-no-dot-files-regexp)))
           (cond
            ((file-directory-p file)
             (setq sub-files
