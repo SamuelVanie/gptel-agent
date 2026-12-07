@@ -41,6 +41,7 @@
           (gptel-agent-dirs '("agents")) (gptel-agent-skill-dirs nil)
           (gptel-agent--agents nil) (gptel-agent--agent-files nil)
           (gptel-agent--registered-agents nil) (gptel-agent--file-cache nil)
+          (gptel-agent--withdrawn-project-presets nil)
           (gptel--known-presets nil) (gptel--known-backends nil)
           (gptel-backend (gptel-make-openai "presets-test" :host "presets.invalid"
                                             :key "unused" :models '(test)))
@@ -250,6 +251,79 @@
               (setq default-directory root)
               (should (equal (funcall annotate "reviewer") description)))))))))
 
+(ert-deftest gptel-agent-project-preset-selects-only-available-names ()
+  (let ((builtin (copy-tree (assq 'gptel-default gptel--known-presets))))
+    (gptel-agent-project-preset-test--with-projects
+      (push builtin gptel--known-presets)
+      (gptel-make-preset 'personal :system "Personal prompt")
+      (gptel-make-preset 'derived :parents '(personal alpha-only))
+      (with-temp-file (expand-file-name "agents/alpha-only.md" alpha)
+        (insert "---\nuser-invocable: true\n---\nAlpha only"))
+      (gptel-agent-project-preset-test--refresh alpha)
+      (dolist (project (list alpha bravo))
+        (with-temp-buffer
+          (setq default-directory project)
+          (cl-flet ((check-choices (choices)
+                      (dolist (name '(gptel-default personal derived gptel-agent gptel-plan))
+                        (should (assq name choices)))
+                      (if (equal project alpha)
+                          (should (assq 'alpha-only choices))
+                        (should-not (assq 'alpha-only choices)))))
+            (insert "@")
+            (check-choices (nth 2 (gptel-preset-capf)))
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (_prompt choices &rest _)
+                         (check-choices choices)
+                         "gptel-plan")))
+              (call-interactively #'gptel-preset)))
+          (should (equal gptel-system-prompt
+                         (if (equal project alpha) "Alpha gptel-plan" "Bravo gptel-plan")))
+          (when (equal project bravo)
+            ;; A stale choice can still arrive from Lisp or a completion frontend.
+            (let ((header (gptel-agent--header-selector))
+                  (global-preset (default-value 'gptel--preset))
+                  (global-prompt (default-value 'gptel-system-prompt))
+                  (request-hooks gptel-post-request-hook))
+              (dolist (gptel--set-buffer-locally '(t nil 1))
+                (dolist (name '(alpha-only derived))
+                  (should-error (gptel-preset name) :type 'user-error)
+                  (should (eq gptel--preset 'gptel-plan))
+                  (should (equal (gptel-agent--header-selector) header))
+                  (should (equal gptel-agent--current-agent "gptel-plan"))
+                  (should (equal gptel-system-prompt "Bravo gptel-plan"))
+                  (should (eq (default-value 'gptel--preset) global-preset))
+                  (should (equal (default-value 'gptel-system-prompt) global-prompt))
+                  (should (equal gptel-post-request-hook request-hooks)))))))))))
+
+(ert-deftest gptel-agent-project-preset-preserves-native-application ()
+  (let* ((gptel--known-presets nil)
+         (gptel-agent--withdrawn-project-presets nil)
+         (gptel-agent-dirs nil) (gptel-agent--registered-agents nil)
+         (setter (lambda (symbol value) (set (make-local-variable symbol) value)))
+         calls
+         (observe (lambda (&rest args) (push args calls))))
+    (gptel-make-preset 'prepare
+      :post (lambda ()
+              (gptel-make-preset 'late-parent
+                :pre (lambda () (should (eq gptel--preset 'ordinary)))
+                :system "From hook")))
+    (gptel-make-preset 'ordinary
+      :parents '(prepare late-parent)
+      :post (lambda () (list gptel--preset gptel-system-prompt)))
+    ;; Observe the arguments reaching native gptel, inside the package advice.
+    (advice-add 'gptel--apply-preset :before observe '((depth . 90)))
+    (unwind-protect
+        (dolist (args (list '(ordinary) (list 'ordinary setter)))
+          (with-temp-buffer
+            (setq-local gptel--preset nil gptel-system-prompt "Initial")
+            ;; The first parent's hook replaces an unavailable project marker
+            ;; before gptel looks up the second parent.
+            (gptel-agent--make-project-preset 'late-parent)
+            (setq calls nil)
+            (should (equal (apply #'gptel--apply-preset args) '(ordinary "From hook")))
+            (should (equal (car (last calls)) args))))
+      (advice-remove 'gptel--apply-preset observe))))
+
 (ert-deftest gptel-agent-project-preset-custom-main-refresh-preserves-native-presets ()
   (gptel-agent-project-preset-test--with-projects
     (with-temp-buffer
@@ -284,13 +358,19 @@
         (delete-file file)
         (gptel-agent-update)
         (should-not (gptel-get-preset 'reviewer))
+        (gptel-preset 'gptel-plan)
+        (should-error (gptel-preset 'reviewer) :type 'user-error)
+        (should (eq gptel--preset 'gptel-plan))
+        (should (equal gptel-system-prompt "Alpha gptel-plan"))
         ;; A user's native gptel preset wins over a same-named file on refresh.
         (gptel-make-preset 'reviewer :system "My own preset" :description "Personal reviewer")
         (with-temp-file file
           (insert "---\ndescription: Reviewer\nuser-invocable: true\n---\nFile review."))
         (gptel-agent-update)
         (should (equal (gptel-get-preset 'reviewer)
-                       '(:system "My own preset" :description "Personal reviewer")))))))
+                       '(:system "My own preset" :description "Personal reviewer")))
+        (gptel-preset 'reviewer)
+        (should (equal gptel-system-prompt "My own preset"))))))
 
 (ert-deftest gptel-agent-project-preset-reload-upgrades-active-chats-before-refresh ()
   (gptel-agent-project-preset-test--with-projects

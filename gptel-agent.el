@@ -681,16 +681,18 @@ AGENTS is an alist of agent names and associated plist as value
     (gptel-agent--agent-snapshot-message
      (gptel-agent--snapshot-agent-definitions))))
 
-(defun gptel-agent--refresh-registry ()
-  "Read file and Elisp definitions and return a fresh full registry snapshot."
+(defun gptel-agent--refresh-registry (&optional metadata-only)
+  "Return a fresh registry of file and Elisp definitions.
+If METADATA-ONLY is non-nil, omit prompt bodies."
   (gptel-agent--update-agents)
-  (gptel-agent--full-agent-definitions))
+  (if metadata-only gptel-agent--agents (gptel-agent--full-agent-definitions)))
 
-(defun gptel-agent--directory-registry ()
-  "Discover full definitions in the current directory without publishing them."
+(defun gptel-agent--directory-registry (&optional metadata-only)
+  "Discover definitions in the current directory without publishing them.
+If METADATA-ONLY is non-nil, omit prompt bodies."
   (let (gptel-agent--agents gptel-agent--agent-files)
     ;; Native @preset lookup runs between matching and deleting the mention.
-    (save-match-data (gptel-agent--refresh-registry))))
+    (save-match-data (gptel-agent--refresh-registry metadata-only))))
 
 (defvar-local gptel-agent--prompt-source nil
   "Source chat for project preset lookups in a temporary gptel prompt.")
@@ -726,6 +728,36 @@ caller applies the returned settings with its own scope and setter."
     spec))
 
 (advice-add 'gptel-get-preset :filter-return #'gptel-agent--resolve-project-preset)
+
+(defvar gptel-agent--withdrawn-project-presets nil
+  "Names removed from the preset registry when their last project withdrew them.")
+
+(defun gptel-agent--check-project-preset (preset ancestors)
+  "Reject unavailable project markers in PRESET and its parents.
+Return non-nil when checking can continue to later siblings.  Leave cycles,
+native lookup errors and parent resolution following hooks to gptel."
+  (unless (member preset ancestors)
+    (let* ((named (or (symbolp preset) (stringp preset)))
+           (entry (and named (assoc preset gptel--known-presets)))
+           (raw (if named (cdr entry) preset))
+           (marker (plist-get (cdr entry) :gptel-agent-project-preset))
+           (spec (if marker (gptel-agent--resolve-project-preset raw) raw)))
+      (when (or (and marker (null spec))
+                (and (null entry) (memq preset gptel-agent--withdrawn-project-presets)))
+        (user-error "gptel preset \"%s\": Cannot find preset" preset))
+      ;; A hook can install a parent or change the project before lookup.
+      (and spec (not (plist-get spec :pre))
+           (cl-every (lambda (parent)
+                       (gptel-agent--check-project-preset parent (cons preset ancestors)))
+                     (ensure-list (plist-get spec :parents)))
+           (not (plist-get spec :post))))))
+
+(defun gptel-agent--apply-named-preset (preset &optional _setter)
+  "Check project markers before gptel records the name of PRESET."
+  (when (or (symbolp preset) (stringp preset))
+    (gptel-agent--check-project-preset preset nil)))
+
+(advice-add 'gptel--apply-preset :before #'gptel-agent--apply-named-preset)
 
 (defun gptel-agent--preset-mismatch (original name)
   "Compare NAME's settings, reusing the chat's snapshot when available."
@@ -768,6 +800,8 @@ caller applies the returned settings with its own scope and setter."
 
 (defun gptel-agent--make-project-preset (name &optional description)
   "Register NAME as a native preset resolved in the requesting project."
+  (setq gptel-agent--withdrawn-project-presets
+        (delq name gptel-agent--withdrawn-project-presets))
   (gptel-make-preset name
     :description (gptel-agent--preset-description name description)
     :gptel-agent-project-preset (symbol-name name)))
@@ -818,7 +852,9 @@ when its last set of agent directories stops publishing that name."
                     (plist-get (cdr (assoc agent registry)) :description))
             (setq sources (assoc-delete-all directories sources)))
           (if (null sources)
-              (setq gptel--known-presets (delq entry gptel--known-presets))
+              (progn
+                (cl-pushnew (car entry) gptel-agent--withdrawn-project-presets)
+                (setq gptel--known-presets (delq entry gptel--known-presets)))
             (let ((descriptions (delete-dups (mapcar #'cdr sources))))
               (setf (plist-get spec :gptel-agent-descriptions) sources
                     ;; The global list can advertise a shared description.
@@ -829,17 +865,18 @@ when its last set of agent directories stops publishing that name."
                     (cdr entry) spec))))))))
 
 (defun gptel-agent--project-preset-menu ()
-  "Return the native preset list annotated for this buffer's agent directories."
-  (let ((directories (mapcar #'expand-file-name gptel-agent-dirs)))
-    (mapcar
-     (lambda (entry)
-       (if-let* ((source (assoc directories
-                                (plist-get (cdr entry) :gptel-agent-descriptions))))
-           (cons (car entry)
-                 (plist-put (copy-sequence (cdr entry)) :description
-                            (gptel-agent--preset-description (car entry) (cdr source))))
-         entry))
-     gptel--known-presets)))
+  "Return native presets and the main agents available in this buffer."
+  (thunk-let ((registry (gptel-agent--directory-registry t)))
+    (cl-loop for entry in gptel--known-presets
+             for spec = (cdr entry)
+             for agent = (plist-get spec :gptel-agent-project-preset)
+             for definition = (and agent (cdr (assoc agent registry)))
+             if (null agent) collect entry
+             else if (gptel-agent--user-invocable-p definition)
+             collect (cons (car entry)
+                           (plist-put (copy-sequence spec) :description
+                                      (gptel-agent--preset-description
+                                       agent (plist-get definition :description)))))))
 
 ;; Existing chats and runner nodes can apply a preset immediately after
 ;; reloading, before any conversation refreshes its registry.
