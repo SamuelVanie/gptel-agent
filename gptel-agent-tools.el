@@ -1848,12 +1848,23 @@ Pre-approvals are not inherited by children or saved across Emacs restarts.")
           additions))
 
 (defun gptel-agent--localize-skill-tool (fsm)
+  "Localize skill settings for FSM when it uses agent tools or prior grants."
+  (let* ((source (plist-get (gptel-fsm-info fsm) :buffer))
+         (grants (and (buffer-live-p source)
+                      (buffer-local-value 'gptel-agent--skill-tools source))))
+    (when (or grants (cl-some #'gptel-agent--builtin-tool-name gptel-tools))
+      ;; Session commands can install this transform before the skill
+      ;; configuration and discovery functions have been loaded.
+      (require 'gptel-agent)
+      (gptel-agent--snapshot-skill-tools fsm source grants))))
+
+(defun gptel-agent--snapshot-skill-tools (fsm source grants)
   "Snapshot Skill discovery, registered tools and conversation grants for FSM.
+SOURCE owns the conversation and GRANTS are its previously activated tools.
 Run before the Agent and Discussion transforms, which bind dispatchers to
 the new request.  Keep ordinary conversation tools and registry defaults
 separate from grants so discussions can inherit tools without pre-approvals."
   (let* ((info (gptel-fsm-info fsm))
-         (source (plist-get info :buffer))
          ;; Prompt buffers copy only gptel's own settings.  Resolve discovery
          ;; and selection from the owner unless a request preset overrides it.
          (directories (copy-sequence
@@ -1868,9 +1879,7 @@ separate from grants so discussions can inherit tools without pre-approvals."
                             append (mapcar (lambda (entry)
                                              (gptel-agent--skill-copy-tool (cdr entry)))
                                            entries)))
-         (active (and (buffer-live-p source)
-                      (mapcar #'gptel-agent--skill-copy-tool
-                              (buffer-local-value 'gptel-agent--skill-tools source))))
+         (active (mapcar #'gptel-agent--skill-copy-tool grants))
          (skills (when (gptel-agent--find-builtin-tool "Skill" (append gptel-tools active))
                    (with-current-buffer source
                      (let ((gptel-agent-skill-dirs directories))
