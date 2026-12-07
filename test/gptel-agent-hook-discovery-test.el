@@ -6,6 +6,21 @@
 
 (defvar gptel-agent-hook-discovery-test--events nil)
 
+(ert-deftest gptel-agent-read-org-parents-as-symbols ()
+  (let ((file (make-temp-file "gptel-agent-parents-" nil ".org")))
+    (unwind-protect
+        (dolist (case '(("(base)" (base))
+                        ("base" (base))
+                        ("\"base\"" (base))
+                        ("(\"base\" \"extra\")" (base extra))
+                        ("(base extra \"last\")" (base extra last))))
+          (with-temp-file file
+            (insert ":PROPERTIES:\n:PARENTS: " (car case) "\n:END:\nReview code."))
+          (dolist (metadata-only '(t nil))
+            (let ((definition (cdr (gptel-agent-read-file file nil metadata-only))))
+              (should (equal (plist-get definition :parents) (cadr case))))))
+      (delete-file file))))
+
 (ert-deftest gptel-agent-user-invocable-file-metadata ()
   (let ((root (make-temp-file "gptel-agent-visibility-" t)))
     (unwind-protect

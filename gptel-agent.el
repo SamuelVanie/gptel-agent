@@ -1178,9 +1178,11 @@ opening delimiter '---' found but no closing delimiter" file-path))))))
           (pcase key
             ((or :pre :post)
              (plist-put props-plist key (gptel-agent--deferred-file-hook val)))
-            (:parents (plist-put props-plist key
-                                 (mapcar #'intern
-                                         (ensure-list (read val)))))))))
+            (:parents
+             (plist-put props-plist key
+                        (mapcar (lambda (parent)
+                                  (if (symbolp parent) parent (intern parent)))
+                                (ensure-list (read val)))))))))
     props-plist))
 
 (defun gptel-agent--read-org-properties-metadata (file-path validator)
