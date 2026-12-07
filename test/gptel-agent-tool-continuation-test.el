@@ -9,8 +9,9 @@
   (concat (when name (concat "event: " name "\n"))
           "data: " (gptel--json-encode data) "\n\n"))
 
-(defun gptel-agent-tool-continuation-test--stream (backend text id)
-  "Return separate text and tool stream chunks for BACKEND, TEXT and ID."
+(defun gptel-agent-tool-continuation-test--stream (backend text id &optional incomplete)
+  "Return separate text and tool stream chunks for BACKEND, TEXT and ID.
+With INCOMPLETE, end a Responses stream after its completed tool item."
   (let ((event #'gptel-agent-tool-continuation-test--event))
     (cond
      ((gptel-openai-responses-p backend)
@@ -20,7 +21,8 @@
         (funcall event "response.output_item.done"
                  `(:item (:type "function_call" :call_id ,id
                                :name "WorkerTestTool" :arguments "{}")))
-        (funcall event "response.completed" '(:response (:status "completed"))))))
+        (unless incomplete
+          (funcall event "response.completed" '(:response (:status "completed")))))))
      ((gptel-anthropic-p backend)
       (list
        (concat
@@ -74,15 +76,19 @@
                                                   :function (:name "WorkerTestTool" :arguments "{}"))])
                           :finish_reason "tool_calls")]))))
 
-(defun gptel-agent-tool-continuation-test--deliver (fsm text id stream split)
+(defun gptel-agent-tool-continuation-test--deliver (fsm text id stream split &optional incomplete)
   "Deliver TEXT and a tool call through FSM's real backend parser.
 Use the streaming parser when STREAM is non-nil, with separate network
-chunks when SPLIT is non-nil.  Network transport alone is mocked."
+chunks when SPLIT is non-nil.  INCOMPLETE omits the final Responses event.
+Network transport alone is mocked."
+  ;; The transport can exit successfully even with the final SSE event absent.
+  (setf (plist-get (gptel-fsm-info fsm) :http-status) "200"
+        (plist-get (gptel-fsm-info fsm) :status) "HTTP/2 200")
   (let* ((info (gptel-fsm-info fsm))
          (backend (plist-get info :backend)))
     (gptel--fsm-transition fsm 'TYPE)
     (if stream
-        (let* ((chunks (gptel-agent-tool-continuation-test--stream backend text id))
+        (let* ((chunks (gptel-agent-tool-continuation-test--stream backend text id incomplete))
                (chunks (if split chunks (list (apply #'concat chunks)))))
           (dolist (chunk chunks)
             (let ((response (with-temp-buffer
@@ -182,6 +188,219 @@ chunks when SPLIT is non-nil.  Network transport alone is mocked."
 (ert-deftest gptel-agent-tool-continuation-responses-nonstream ()
   (gptel-agent-tool-continuation-test--check
    (gptel-make-openai-responses "continuation-responses" :key "unused" :models '(test) :stream t) nil))
+
+(defun gptel-agent-tool-continuation-test--fire-retry (run)
+  "Run the scheduled retry for RUN without waiting for its backoff."
+  (let ((timer (gptel-agent--run-retry-timer run)))
+    (should (timerp timer))
+    (cancel-timer timer)
+    (apply (timer--function timer) (timer--args timer))))
+
+(ert-deftest gptel-agent-tool-continuation-responses-parallel-call-ids ()
+  (let ((input [(:role "user" :content "Task")
+                (:type "function_call" :call_id "a")
+                (:type "function_call" :call_id "b")]))
+    (should (gptel-agent--responses-tool-batch-p input 1 '((:id "b") (:id "a"))))
+    (should-not (gptel-agent--responses-tool-batch-p input 1 '((:id "a") (:id "a"))))
+    (should-not (gptel-agent--responses-tool-batch-p input 1 '((:id "a") (:id "c"))))))
+
+(ert-deftest gptel-agent-tool-continuation-incomplete-responses-worker-retries-same-round ()
+  (let ((gptel-agent-workers-test--backend
+         (gptel-make-openai-responses "incomplete-worker" :key "unused" :models '(test) :stream t))
+        (gptel-agent-workers-test--stream t)
+        (gptel-agent-max-request-retries 1)
+        (gptel-agent-retry-delay 3600))
+    (gptel-agent-workers-test--with-chat
+      (let* ((run (gptel-agent-workers-test--launch fsm "test-worker"))
+             (child (gptel-agent--run-fsm run))
+             (hook-calls 0))
+        (with-current-buffer (gptel-agent--run-child-buffer run)
+          (add-hook 'gptel-pre-tool-call-functions
+                    (lambda (_) (cl-incf hook-calls) nil) nil t))
+        (gptel-agent-tool-continuation-test--deliver child "Stored answer" "earlier-id" t t)
+        (should (= hook-calls 1))
+        (funcall tool-callback "Stored result")
+        (setq tool-callback nil)
+        (let ((before (cdar requests))
+              (count (length requests))
+              (round (gptel-agent--run-rounds run)))
+          ;; An older round with the same ID cannot justify this tool output.
+          (gptel-agent-tool-continuation-test--deliver
+           child "Interrupted narration" "earlier-id" t t 'incomplete)
+          (should (eq (gptel-agent--run-state run) 'retry-wait))
+          (should (= hook-calls 1))
+          (should-not tool-callback)
+          (should (= count (length requests)))
+          (gptel-agent-tool-continuation-test--fire-retry run)
+          (should (eq (caar requests) child))
+          (should (= (1+ count) (length requests)))
+          (should (equal before (cdar requests)))
+          (should (= round (gptel-agent--run-rounds run))))
+        (gptel-agent-tool-continuation-test--deliver child "Fresh answer" "fresh-id" t t)
+        (should (= hook-calls 2))
+        (funcall tool-callback "Fresh result")
+        (let* ((input (plist-get (cdar requests) :input))
+               (calls (seq-filter (lambda (item) (equal (plist-get item :type) "function_call")) input))
+               (outputs (seq-filter (lambda (item) (equal (plist-get item :type) "function_call_output")) input)))
+          (should (equal (mapcar (lambda (call) (plist-get call :call_id)) calls)
+                         '("earlier-id" "fresh-id")))
+          (should (equal (mapcar (lambda (output) (plist-get output :call_id)) outputs)
+                         '("earlier-id" "fresh-id")))
+          (should (equal (mapcar (lambda (output) (plist-get output :output)) outputs)
+                         '("Stored result" "Fresh result"))))
+        (gptel-agent-workers-test--answer child "Final answer" t)
+        (should (eq (gptel-agent--run-state run) 'completed))
+        (should-not (string-match-p "Interrupted narration" (gptel-agent--run-result run)))))))
+
+(ert-deftest gptel-agent-tool-continuation-native-chat-retries-silent-incomplete-batch ()
+  (let ((gptel-agent-workers-test--backend
+         (gptel-make-openai-responses "incomplete-chat" :key "unused" :models '(test) :stream t))
+        (gptel-agent-workers-test--stream t))
+    (gptel-agent-workers-test--with-chat
+      (let ((worker (gptel-agent-workers-test--launch fsm "test-worker"))
+            (hook-count 0))
+        (with-current-buffer parent
+          (add-hook 'gptel-pre-tool-call-functions
+                    (lambda (_) (cl-incf hook-count) nil) nil t))
+        (gptel-agent-tool-continuation-test--deliver fsm "Earlier round" "earlier" t t)
+        (funcall tool-callback "Completed result")
+        (setq tool-callback nil)
+        (let ((sent (cdar requests)) (count (length requests)))
+          (gptel-agent-tool-continuation-test--deliver fsm "" "interrupted" t t 'incomplete)
+          (should (= hook-count 1))
+          (should-not tool-callback)
+          (should (= (1+ count) (length requests)))
+          (should (eq fsm (caar requests)))
+          (should (equal sent (cdar requests)))
+          (should (eq (gptel-fsm-state fsm) 'WAIT))
+          (should (gptel-agent--run-active-p worker)))
+        (gptel-agent-tool-continuation-test--deliver fsm "Retry" "fresh" t t)
+        (should (= hook-count 2))
+        (funcall tool-callback "Fresh result")
+        (gptel-agent-workers-test--answer (gptel-agent--run-fsm worker) "Worker done" t)
+        (gptel-agent-workers-test--answer fsm "Wait" t)
+        (gptel-agent-workers-test--wake fsm)
+        (gptel-agent-workers-test--answer fsm "All done" t)
+        (should (eq (gptel-fsm-state fsm) 'DONE))))))
+
+(ert-deftest gptel-agent-tool-continuation-native-chat-stops-repeated-or-visible-incomplete-batch ()
+  (dolist (text '("" "Displayed narration"))
+    (let ((gptel-agent-workers-test--backend
+           (gptel-make-openai-responses "chat-limit" :key "unused" :models '(test) :stream t))
+          (gptel-agent-workers-test--stream t))
+      (gptel-agent-workers-test--with-chat
+        (gptel-agent-tool-continuation-test--deliver fsm text "interrupted" t t 'incomplete)
+        (when (string-empty-p text)
+          (should (eq (gptel-fsm-state fsm) 'WAIT))
+          (gptel-agent-tool-continuation-test--deliver fsm "" "interrupted" t t 'incomplete))
+        (should (eq (gptel-fsm-state fsm) 'ERRS))
+        (should-not tool-callback)
+        (should (= (length requests) (if (string-empty-p text) 2 1)))
+        (should (string-match-p "Send again" (plist-get (gptel-fsm-info fsm) :error)))
+        (unless (string-empty-p text)
+          (with-current-buffer parent
+            (should (= 1 (gptel-agent-workers-test--count text (buffer-string))))))))))
+
+(ert-deftest gptel-agent-tool-continuation-incomplete-responses-worker-obeys-retry-limit ()
+  (let ((gptel-agent-workers-test--backend
+         (gptel-make-openai-responses "incomplete-limit" :key "unused" :models '(test) :stream t))
+        (gptel-agent-workers-test--stream t)
+        (gptel-agent-retry-delay 3600))
+    (dolist (gptel-agent-max-request-retries '(0 1))
+      (gptel-agent-workers-test--with-chat
+        (let* ((run (gptel-agent-workers-test--launch fsm "test-worker"))
+               (child (gptel-agent--run-fsm run))
+               (count (length requests)))
+          (dotimes (attempt (1+ gptel-agent-max-request-retries))
+            (gptel-agent-tool-continuation-test--deliver child "" "incomplete-id" t t 'incomplete)
+            (should-not tool-callback)
+            (when (< attempt gptel-agent-max-request-retries)
+              (should (eq (gptel-agent--run-state run) 'retry-wait))
+              (gptel-agent-tool-continuation-test--fire-retry run)))
+          (should (eq (gptel-agent--run-state run) 'failed))
+          (should-not (gptel-agent--run-retry-timer run))
+          (should (= gptel-agent-max-request-retries (gptel-agent--run-retries run)))
+          (should (= (+ count gptel-agent-max-request-retries) (length requests))))))))
+
+(ert-deftest gptel-agent-tool-continuation-responses-transport-retry-discards-unexecuted-call ()
+  (let ((gptel-agent-workers-test--backend
+         (gptel-make-openai-responses "retry-worker" :key "unused" :models '(test) :stream t))
+        (gptel-agent-workers-test--stream t)
+        (gptel-agent-max-request-retries 1)
+        (gptel-agent-retry-delay 3600))
+    (gptel-agent-workers-test--with-chat
+      (let* ((run (gptel-agent-workers-test--launch fsm "test-worker"))
+             (child (gptel-agent--run-fsm run)))
+        (gptel-agent-tool-continuation-test--deliver child "Earlier narration" "earlier-id" t t)
+        (funcall tool-callback "Earlier result")
+        (setq tool-callback nil)
+        (let* ((sent (cdar requests))
+               (info (gptel-fsm-info child))
+               (backend (plist-get info :backend)))
+          (gptel--fsm-transition child 'TYPE)
+          (with-temp-buffer
+            (insert (apply #'concat (gptel-agent-tool-continuation-test--stream
+                                     backend "Unfinished turn" "unexecuted-id")))
+            (goto-char (point-min))
+            (funcall (plist-get info :callback) (gptel-curl--parse-stream backend info) info))
+          ;; The parser has already extended the sent input when transport fails.
+          (let ((input (plist-get (plist-get info :data) :input)))
+            (should (equal (plist-get (aref input (1- (length input))) :call_id)
+                           "unexecuted-id")))
+          (setf (plist-get (gptel-fsm-info child) :error) "Curl failed with exit code 56"
+                (plist-get (gptel-fsm-info child) :status) "Curl failure")
+          (gptel--fsm-transition child)
+          (should (eq (gptel-agent--run-state run) 'retry-wait))
+          (should-not tool-callback)
+          (gptel-agent-tool-continuation-test--fire-retry run)
+          (should (eq (caar requests) child))
+          (should (equal sent (cdar requests))))
+        (gptel-agent-workers-test--answer child "Recovered" t)
+        (should (eq (gptel-agent--run-state run) 'completed))))))
+
+(ert-deftest gptel-agent-tool-continuation-copilot-uses-request-model ()
+  (skip-unless (and (require 'gptel-gh nil t) (fboundp 'gptel--gh-responses-backend)))
+  (let* ((responses-model (make-symbol "responses-model"))
+         (chat-model (make-symbol "chat-model"))
+         (responses (gptel--make-openai-responses))
+         (copilot (gptel--make-gh :responses-backend responses)))
+    (put responses-model :capabilities '(responses-api))
+    (dolist (model (list responses-model chat-model))
+      (dolist (stream '(t nil))
+        (let* ((use-responses (eq model responses-model))
+               (format-backend (if use-responses responses (gptel--make-openai)))
+               (data (list (if use-responses :input :messages) []))
+               (info (list :model model :backend copilot :data data
+                           :agent-workers (gptel-agent--make-workers))))
+          ;; Transport parsing runs outside the worker chat.
+          (with-temp-buffer
+            (setq-local gptel-model (if use-responses chat-model responses-model))
+            (if stream
+                (progn
+                  (apply #'insert (gptel-agent-tool-continuation-test--stream
+                                   format-backend "Calling" "call_1"))
+                  (goto-char (point-min))
+                  (gptel-curl--parse-stream copilot info))
+              (gptel--parse-response
+               copilot (gptel-agent-tool-continuation-test--response
+                        format-backend "Calling" "call_1") info)))
+          (let ((gptel-model model)
+                (calls (plist-get info :tool-use)))
+            (should (equal (plist-get (car calls) :id) "call_1"))
+            (setf (plist-get (car calls) :result) "executed once")
+            (gptel--inject-prompt copilot data (gptel--parse-tool-results copilot calls)))
+          (if use-responses
+              (progn
+                (should-not (plist-member data :messages))
+                (should (equal (mapcar (lambda (item) (plist-get item :type))
+                                       (plist-get data :input))
+                               '("function_call" "function_call_output")))
+                (should (equal (mapcar (lambda (item) (plist-get item :call_id))
+                                       (plist-get data :input))
+                               '("call_1" "call_1"))))
+            (should-not (plist-member data :input))
+            (should (equal (map-nested-elt data '(:messages 0 :tool_calls 0 :id)) "call_1"))
+            (should (equal (map-nested-elt data '(:messages 1 :tool_call_id)) "call_1"))))))))
 
 (ert-deftest gptel-agent-tool-continuation-openai-oauth ()
   (skip-unless (require 'gptel-openai-oauth nil t))

@@ -133,9 +133,12 @@ the result explorer uses 1800 seconds and 60 rounds.  The introspector is
 unlimited.  The global fallback options are
 =gptel-agent-task-timeout= and =gptel-agent-max-request-rounds=; an omitted
 per-agent value inherits its global fallback, and both fallbacks default to nil.
-Transient transport retries remain bounded by
-=gptel-agent-max-request-retries= and =gptel-agent-retry-delay=.  Authentication
-and malformed-request errors are not retried.
+If a Responses stream ends with tool calls missing from the current round's
+transcript, the worker retries that round before running any of its tools.
+Earlier tool results stay in the conversation.  These retries and transient
+transport retries share =gptel-agent-max-request-retries= and use
+=gptel-agent-retry-delay= for backoff.  Authentication and malformed-request
+errors from the provider remain terminal.
 
 =gptel-agent-preset= may be a named gptel preset or a preset plist and can be
 set globally or buffer-locally on the parent request buffer.  Child request

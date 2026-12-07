@@ -14,6 +14,12 @@
 
 ** Compatibility fixes
 
+- Parallel calls to the same tool keep their own IDs in the chat transcript.
+  Sending an older chat to a stateless Responses backend gives duplicate
+  completed pairs distinct IDs and omits outputs with no matching call.
+  The repair applies to the outgoing request, including after restoring a
+  saved chat. Both results of a duplicated pair stay available to the model.
+
 - Grep and other agent tools can now return matches containing malformed
   UTF-8. Recoverable UTF-8 is decoded and unrepresentable characters appear
   as � in the text sent to the model. Saved tool results can be sent again.

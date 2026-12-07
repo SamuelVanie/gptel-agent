@@ -244,11 +244,10 @@ override this with the `task-timeout' frontmatter/property key."
   :group 'gptel-agent)
 
 (defcustom gptel-agent-max-request-retries 2
-  "Maximum transient transport retries for one sub-agent run.
+  "Maximum retries for transient failures during one sub-agent run.
 
-Retries reuse the request FSM and payload, so completed tool calls are not
-repeated.  Authentication, malformed-request and unsupported-parameter
-errors are never retried."
+This includes an incomplete Responses tool-call batch detected before
+dispatch.  Retries reuse the same run and its completed tool results."
   :type 'natnum
   :group 'gptel-agent)
 
@@ -429,6 +428,41 @@ undelivered result.  WAITERS and automatic delivery consume the same inbox."
 
 (advice-add 'gptel--process-tool-call :around #'gptel-agent--process-tool-call)
 
+(defun gptel-agent--display-tool-results (display results info)
+  "Render RESULTS with DISPLAY, recording their individual call IDs from INFO."
+  (let* ((calls (plist-get info :tool-use))
+         (names (mapcar (lambda (call) (plist-get call :name)) calls)))
+    (if (= (length calls) (length (delete-dups names)))
+        (funcall display results info)
+      ;; Native display looks up the call by tool name.  Multiple reads or
+      ;; searches in one batch would all leave the first ID in the buffer.
+      (let ((remaining (copy-sequence calls))
+            (callback (lambda (response _display-info &rest args)
+                        (apply (plist-get info :callback) response info args))))
+        (dolist (result results)
+          (let* ((name (and (car result) (gptel-tool-name (car result))))
+                 (args (nth 1 result))
+                 (output (nth 2 result))
+                 (matches (cl-remove-if-not
+                           (lambda (call) (and (equal (plist-get call :name) name)
+                                               (equal (plist-get call :args) args)))
+                           remaining))
+                 (call (or (cl-find-if (lambda (c) (and (eq args (plist-get c :args))
+                                                        (eq output (plist-get c :result))))
+                                       matches)
+                           (cl-find output matches :key (lambda (c) (plist-get c :result))
+                                     :test #'equal)
+                           (car matches))))
+            (setq remaining (delq call remaining))
+            ;; Shadow only the lookup for this rendered block.  The native
+            ;; display shares marker updates through INFO's tail and its
+            ;; callback gets the original INFO and the complete tool batch.
+            (funcall display (list result)
+                     (if call (cl-list* :tool-use (list call) :callback callback info)
+                       info))))))))
+
+(advice-add 'gptel--display-tool-results :around #'gptel-agent--display-tool-results)
+
 (defun gptel-agent--parse-tool-results (parse backend calls)
   "Pass JSON-encodable result text from CALLS to BACKEND's PARSE function.
 gptel uses this boundary for both live calls and tools read from a chat."
@@ -441,6 +475,19 @@ gptel uses this boundary for both live calls and tools read from a chat."
                    calls)))
 
 (advice-add 'gptel--parse-tool-results :around #'gptel-agent--parse-tool-results)
+
+(with-eval-after-load 'gptel-gh
+  ;; Copilot dispatches its parser using INFO's model, but its nested
+  ;; prompt injection uses the current buffer's model.  A transport buffer
+  ;; can therefore record the call in :messages and its result in :input.
+  (cl-defmethod gptel--parse-response :around ((_backend gptel--gh) _response info)
+    (let ((gptel-model (or (and (plist-get info :agent-workers) (plist-get info :model))
+                           gptel-model)))
+      (cl-call-next-method)))
+  (cl-defmethod gptel-curl--parse-stream :around ((_backend gptel--gh) info)
+    (let ((gptel-model (or (and (plist-get info :agent-workers) (plist-get info :model))
+                           gptel-model)))
+      (cl-call-next-method))))
 
 (defun gptel-agent--prepare-tool-text (fsm)
   "Repair embedded tool text in FSM's outgoing request.
@@ -469,6 +516,77 @@ reconstructs old tool results directly from the buffer, bypassing
             (repair item :arguments)))))))
 
 (advice-add 'gptel--handle-wait :before #'gptel-agent--prepare-tool-text)
+
+(defun gptel-agent--responses-replay-id (id index reserved)
+  "Reserve a stable replacement for ID at INDEX in the hash table RESERVED."
+  (cl-loop for salt from index
+           for candidate = (concat "call_" (md5 (format "%s/%d" id salt)))
+           unless (gethash candidate reserved)
+           return (progn (puthash candidate t reserved) candidate)))
+
+(defun gptel-agent--replayed-call-pair-p (input index)
+  "Whether INDEX begins a saved call/result pair with no provider item IDs."
+  (when (< (1+ index) (length input))
+    (let ((call (aref input index))
+          (output (aref input (1+ index))))
+      (and (not (plist-get call :id)) (not (plist-get output :id))
+           (equal (plist-get output :type) "function_call_output")
+           (equal (plist-get output :call_id) (plist-get call :call_id))))))
+
+(defun gptel-agent--repair-responses-input (input)
+  "Return corrected stateless Responses INPUT, or nil if it needs no repair.
+Older chats can encode distinct completed calls with the same ID.  The
+buffer parser emits each saved call immediately followed by its result."
+  (let ((pending (make-hash-table :test #'equal))
+        (reserved (make-hash-table :test #'equal))
+        repaired omitted)
+    ;; Reserve original IDs, including those belonging to later calls.
+    (seq-doseq (item input)
+      (when-let* ((id (plist-get item :call_id)))
+        (puthash id t reserved)))
+    (cl-loop for item across input for i from 0
+             for id = (plist-get item :call_id)
+             when (and (stringp id) (not (string-empty-p id)))
+             do
+             (let ((count (gethash id pending)))
+               (pcase (plist-get item :type)
+                 ("function_call"
+                  (when (and (eql count 0) (gptel-agent--replayed-call-pair-p input i))
+                    (let ((new-id (gptel-agent--responses-replay-id id i reserved)))
+                      (unless repaired (setq repaired (copy-sequence input)))
+                      (dolist (pos (list i (1+ i)))
+                        (aset repaired pos (plist-put (copy-sequence (aref input pos)) :call_id new-id)))))
+                  (puthash id (1+ (or count 0)) pending))
+                 ("function_call_output"
+                  (if (and count (> count 0))
+                      (puthash id (1- count) pending)
+                    (unless repaired (setq repaired (copy-sequence input)))
+                    (aset repaired i :orphan-output)
+                    (setq omitted t))))))
+    (if omitted (cl-remove :orphan-output repaired) repaired)))
+
+(defun gptel-agent--prepare-responses-history (fsm)
+  "Repair replayed tool history on FSM's first send, preserving the chat buffer."
+  (let* ((info (gptel-fsm-info fsm))
+         (data (plist-get info :data))
+         (input (plist-get data :input)))
+    ;; Later WAITs carry live tool results.  A stateful request or an opaque
+    ;; input item can reference calls absent from the local conversation.
+    (when (and (vectorp input) (not (memq 'WAIT (plist-get info :history)))
+               (not (or (plist-get data :previous_response_id) (plist-get data :conversation)))
+               (seq-every-p (lambda (item)
+                              (if-let* ((type (plist-get item :type)))
+                                  (member type '("message" "reasoning" "function_call" "function_call_output"))
+                                (plist-get item :role)))
+                            input))
+      (when-let* ((repaired (gptel-agent--repair-responses-input input)))
+        (setf (plist-get data :input) repaired)
+        (when (plist-get info :agent-workers)
+          ;; The gate inserts narration relative to the input actually sent.
+          (setf (gptel-fsm-info fsm) (plist-put info :agent-tool-prompt-count (length repaired))))))))
+
+;; Run after request transforms but before taking the retry checkpoint.
+(advice-add 'gptel--handle-wait :before #'gptel-agent--prepare-responses-history '((depth . 85)))
 
 ;;; Tool call repetition detection
 (defvar-local gptel-agent--last-tool-call-key nil
@@ -2534,6 +2652,9 @@ Set the owning worker's STATE, defaulting to `waiting-for-agents'."
           (with-current-buffer (plist-get info :buffer)
             (pcase state
               ((or 'DONE 'AGCK) (gptel-agent--workers-done gate))
+              ((and 'TPRE (guard (and (plist-get info :agent-responses-chat)
+                                      (gptel-agent--incomplete-responses-batch-p info))))
+               (gptel-agent--recover-chat-tool-response gate info))
               (_
                (when (eq state 'WAIT)
                  (when (plist-get info :agent-discussion-wait)
@@ -2594,6 +2715,9 @@ Set the owning worker's STATE, defaulting to `waiting-for-agents'."
             (plist-get (gptel-fsm-info (gptel-agent--workers-fsm gate)) :callback)
             (lambda (response info &rest args)
               (unless (gptel-agent--workers-closed gate)
+                (when (and (eq (plist-get info :agent-responses-chat) 'silent)
+                           (or (stringp response) (eq (car-safe response) 'reasoning)))
+                  (plist-put info :agent-responses-chat 'streamed))
                 (when (and (stringp response) (not (car args)))
                   (setf (gptel-agent--workers-answer gate)
                         (concat (gptel-agent--workers-answer gate) response)))
@@ -3119,6 +3243,35 @@ leaving the same sub-agent, system prompt and complete evidence context intact."
        (gptel-agent--run-finalization-reason run))
       t)))
 
+(defconst gptel-agent--incomplete-tool-response
+  '(:message "Incomplete Responses tool-call batch. No tools from this batch were run."
+    :code incomplete-tool-response)
+  "Local error raised before dispatching an incomplete Responses batch.")
+
+(defun gptel-agent--checkpoint-responses-input (fsm)
+  "Remember the outgoing Responses input for a worker or native chat attempt."
+  (let* ((info (gptel-fsm-info fsm))
+         (data (plist-get info :data))
+         (gate (gptel-agent--workers-for fsm))
+         (native (and gate (not (plist-get info :agent-supervision))
+                      (memq #'gptel--handle-error
+                            (alist-get 'ERRS (gptel-agent--workers-handlers gate))))))
+    (when (or native (gptel-agent--run-p (plist-get info :context)))
+      ;; The parser appends items by replacing the vector.  Keeping a
+      ;; reference gives us the turn boundary and original input for retries.
+      (let* ((input (plist-get data :input))
+             (sent (and (plist-get info :stream) (vectorp input) input)))
+        (setq info (plist-put info :agent-responses-input sent))
+        (when native
+          (setq info (plist-put info :agent-responses-chat
+                                (and sent (not (or (plist-get data :previous_response_id)
+                                                   (plist-get data :conversation)))
+                                     'silent))))
+        (setf (gptel-fsm-info fsm) info)))))
+
+;; Record the payload after managed instructions have rebuilt it.
+(advice-add 'gptel--handle-wait :before #'gptel-agent--checkpoint-responses-input '((depth . 90)))
+
 (defun gptel-agent--transient-request-error-p (info)
   "Return non-nil when failed request INFO is safe to retry."
   (let* ((text (gptel-agent--error-text info))
@@ -3144,8 +3297,17 @@ leaving the same sub-agent, system prompt and complete evidence context intact."
 
 (defun gptel-agent--retry-request (run fsm)
   "Retry RUN's current request payload through FSM after backoff."
-  (let* ((retry (1+ (gptel-agent--run-retries run)))
+  (let* ((info (gptel-fsm-info fsm))
+         (sent (plist-get info :agent-responses-input))
+         (retry (1+ (gptel-agent--run-retries run)))
          (delay (* gptel-agent-retry-delay (expt 2 (1- retry)))))
+    ;; A parser can append calls before the transport reports failure.
+    ;; Roll back only while receiving, or at our check before tool hooks.
+    (when (and sent (or (eq (car (plist-get info :history)) 'TYPE)
+                        (eq (plist-get info :error) gptel-agent--incomplete-tool-response)))
+      (setf (plist-get (plist-get info :data) :input) sent)
+      (dolist (key '(:partial_json :reasoning-block :stop-reason))
+        (plist-put info key nil)))
     ;; Streaming failures may have delivered a partial response.  Replaying
     ;; the same payload must replace those chunks, not duplicate them.
     (setf (gptel-agent--run-response run)
@@ -3179,7 +3341,8 @@ leaving the same sub-agent, system prompt and complete evidence context intact."
        (or (plist-get info :status) "unknown") (plist-get info :error))
       (if (and (< (gptel-agent--run-retries run)
                   gptel-agent-max-request-retries)
-               (gptel-agent--transient-request-error-p info))
+               (or (eq (plist-get info :error) gptel-agent--incomplete-tool-response)
+                   (gptel-agent--transient-request-error-p info)))
           (progn
             (gptel-agent--run-log
              run "RETRY %d/%d scheduled"
@@ -3319,6 +3482,57 @@ leaving the same sub-agent, system prompt and complete evidence context intact."
         (with-current-buffer (gptel-agent--run-child-buffer run)
           (gptel--handle-wait fsm))))))
 
+(defun gptel-agent--responses-tool-batch-p (input start calls)
+  "Whether INPUT from START contains one function call per ID in CALLS."
+  (when (vectorp input)
+    (let ((ids (cl-loop for i from start below (length input)
+                        for item = (aref input i)
+                        when (equal (plist-get item :type) "function_call")
+                        collect (plist-get item :call_id))))
+      (and (= (length ids) (length calls))
+           (cl-every (lambda (call)
+                       (let ((id (plist-get call :id)))
+                         (when (and (stringp id) (not (string-empty-p id)) (member id ids))
+                           (setq ids (delete id ids))
+                           t)))
+                     calls)))))
+
+(defun gptel-agent--incomplete-responses-batch-p (info)
+  "Whether INFO's streamed tool proposals lack their matching input items."
+  ;; An item.done event makes a tool executable in gptel, but its call
+  ;; is only committed to the transcript on response.completed.
+  (when-let* ((sent (plist-get info :agent-responses-input)))
+    (not (gptel-agent--responses-tool-batch-p
+          (plist-get (plist-get info :data) :input) (length sent) (plist-get info :tool-use)))))
+
+(defun gptel-agent--recover-chat-tool-response (gate info)
+  "Retry one silent incomplete native chat response, or end GATE with a diagnostic."
+  (let ((fsm (gptel-agent--workers-fsm gate)))
+    (setf (plist-get (plist-get info :data) :input) (plist-get info :agent-responses-input))
+    (if (and (eq (plist-get info :agent-responses-chat) 'silent)
+             (eq (gptel-agent--workers-callback gate) #'gptel-curl--stream-insert-response)
+             (not (plist-get info :agent-responses-chat-retried)))
+        (progn
+          (setf (gptel-fsm-info fsm) (plist-put info :agent-responses-chat-retried t))
+          (dolist (key '(:status :partial_json :reasoning-block :stop-reason))
+            (plist-put info key nil))
+          (gptel--fsm-transition fsm 'WAIT))
+      (setq info (plist-put info :status "Incomplete tool response"))
+      (setf (gptel-fsm-info fsm) (plist-put info :error
+                                           "No tools from this batch ran. Send again to continue this chat."))
+      (gptel--fsm-transition fsm 'ERRS))))
+
+(defun gptel-agent--handle-task-pre-tool (fsm)
+  "Verify streamed Responses calls before any pre-tool hook runs for FSM."
+  (let ((info (gptel-fsm-info fsm)))
+    (if (gptel-agent--incomplete-responses-batch-p info)
+        (progn
+          (setf (gptel-fsm-info fsm)
+                (plist-put info :error gptel-agent--incomplete-tool-response))
+          (gptel--fsm-transition fsm 'ERRS))
+      (gptel--handle-pre-tool fsm)
+      (gptel--fsm-transition fsm))))
+
 (defun gptel-agent--handle-task-tool (fsm)
   "Run tools for FSM and record that its supervisor is waiting on them."
   (when-let* ((run (gptel-agent--run-from-fsm fsm))
@@ -3349,7 +3563,7 @@ leaving the same sub-agent, system prompt and complete evidence context intact."
 (defvar gptel-agent-request--handlers
   `((WAIT ,#'gptel-agent--indicate-wait
           ,#'gptel-agent--handle-task-wait)
-    (TPRE ,#'gptel--handle-pre-tool ,#'gptel--fsm-transition)
+    (TPRE ,#'gptel-agent--handle-task-pre-tool)
     (TOOL ,#'gptel-agent--handle-task-tool)
     (TRET ,#'gptel-agent--handle-task-tool-result)
     (TSTR ,#'gptel--handle-tool-steer)

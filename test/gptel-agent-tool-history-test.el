@@ -1,0 +1,161 @@
+;;; gptel-agent-tool-history-test.el --- Tool IDs in replayed chats -*- lexical-binding: t; -*-
+
+(require 'gptel-agent-workers-test)
+(require 'gptel-agent-session)
+
+(ert-deftest gptel-agent-tool-history-parallel-results-keep-their-own-ids ()
+  (dolist (mode '(fundamental-mode org-mode))
+    (with-temp-buffer
+      (funcall mode)
+      (let* ((gptel-mode t)
+             (gptel-include-tool-results t)
+             (backend (gptel--make-openai-responses :name "history-test" :models '(test)))
+             (tool (gptel--make-tool-internal :name "HistoryTool" :function #'ignore))
+             (calls '((:name "HistoryTool" :id "call_A" :args (:path "one") :result "First")
+                      (:name "HistoryTool" :id "call_B" :args (:path "one") :result "Second")
+                      (:name "HistoryTool" :id "call_C" :args (:path "two") :result "Third")))
+             (info (list :buffer (current-buffer) :position (point-marker) :tools (list tool)
+                         :tool-use calls :callback nil)))
+        (setf (plist-get info :callback)
+              (lambda (response state &optional raw)
+                (should (eq info state))
+                (should (eq calls (plist-get state :tool-use)))
+                (gptel--insert-response response state raw)))
+        ;; The asynchronous results can arrive in a different order.  Two
+        ;; invocations even have identical arguments and different output.
+        (gptel--display-tool-results
+         (mapcar (lambda (call) (list tool (plist-get call :args) (plist-get call :result)))
+                 (reverse calls))
+         info)
+        (should (markerp (plist-get info :tool-marker)))
+        (dotimes (_ 2)
+          (goto-char (point-max))
+          (insert "\nContinue")
+          (let* ((items (gptel--parse-buffer backend))
+                 (outputs (seq-filter (lambda (item) (equal (plist-get item :type) "function_call_output"))
+                                      items)))
+            (should (equal (mapcar (lambda (item)
+                                     (cons (plist-get item :call_id) (plist-get item :output)))
+                                   outputs)
+                           '(("call_C" . "Third") ("call_B" . "Second") ("call_A" . "First"))))))))))
+
+(ert-deftest gptel-agent-responses-history-restored-chat-sends-both-results ()
+  (let* ((gptel--known-backends (copy-sequence gptel--known-backends))
+         (backend (gptel-make-openai-responses "restored-tool-history"
+                                              :key "unused" :models '(test)))
+         (record
+          (with-temp-buffer
+            (text-mode)
+            (setq-local gptel-backend backend gptel-model 'test gptel-use-curl t gptel-stream nil)
+            (gptel-mode 1)
+            ;; Simulate a saved chat whose parallel calls were given the
+            ;; same text property when their results were displayed.
+            (gptel--parse-list-and-insert
+             '((prompt . "Read both résumés.")
+               (tool . (:id "call_old" :name "Read" :args (:path "a") :result "First résumé"))
+               (tool . (:id "call_old" :name "Read" :args (:path "b") :result "Second résumé"))))
+            (gptel-agent-session-buffer-record (current-buffer))))
+         (chat (gptel-agent-session-buffer-from-record record t))
+         (gptel-post-request-hook nil)
+         (gptel-post-response-functions nil)
+         previous-ids request input)
+    (unwind-protect
+        (with-current-buffer chat
+          (let ((bounds (copy-tree (alist-get 'tool (gptel--get-buffer-bounds)))))
+            (should (equal (mapcar #'caddr bounds) '("call_old" "call_old")))
+            (cl-letf (((symbol-function 'gptel-curl-get-response)
+                       (lambda (fsm)
+                         ;; Curl normally installs the default chat callback.
+                         (unless (plist-get (gptel-fsm-info fsm) :callback)
+                           (setf (plist-get (gptel-fsm-info fsm) :callback) #'gptel--insert-response))
+                         (setq request fsm
+                               input (plist-get (gptel--json-read-string
+                                                 (gptel--json-encode (plist-get (gptel-fsm-info fsm) :data)))
+                                                :input))))
+                      ((symbol-function 'gptel--url-get-response)
+                       (lambda (&rest _) (ert-fail "Unexpected URL transport"))))
+              (dolist (prompt '("Compare them." "Which is longer?"))
+                (goto-char (point-max))
+                (insert "\n\n" prompt)
+                (gptel-send)
+                (let* ((items (seq-filter (lambda (item) (plist-get item :call_id)) input))
+                       (ids (mapcar (lambda (item) (plist-get item :call_id)) items)))
+                  (should (equal (mapcar (lambda (item) (plist-get item :type)) items)
+                                 '("function_call" "function_call_output" "function_call" "function_call_output")))
+                  (should (equal (car ids) "call_old"))
+                  (should (equal (car ids) (nth 1 ids)))
+                  (should (stringp (nth 2 ids)))
+                  (should-not (equal (car ids) (nth 2 ids)))
+                  (should (equal (nth 2 ids) (nth 3 ids)))
+                  (should (equal (mapcar (lambda (item)
+                                           (if-let* ((args (plist-get item :arguments)))
+                                               (plist-get (gptel--json-read-string args) :path)
+                                             (plist-get item :output)))
+                                         items)
+                                 '("a" "First résumé" "b" "Second résumé")))
+                  (when previous-ids (should (equal previous-ids ids)))
+                  (setq previous-ids ids))
+                (gptel-agent-workers-test--answer request "Done.")
+                (should (eq (gptel-fsm-state request) 'DONE)))))
+          (should (equal (alist-get 'tool (gptel--get-buffer-bounds))
+                         (alist-get 'tool (plist-get record :bounds)))))
+      (when (buffer-live-p chat) (kill-buffer chat)))))
+
+(defun gptel-agent-responses-history-test--send (data &optional history)
+  "Send DATA through a WAIT handler with FSM HISTORY and return its outgoing input."
+  (with-temp-buffer
+    (let* ((gptel-use-curl t)
+           (gptel-post-request-hook nil)
+           (gptel-agent-use-project-instructions nil)
+           (backend (gptel--make-openai-responses :name "history" :models '(test)))
+           (fsm (gptel-make-fsm :state 'WAIT :info (list :data data :backend backend :model 'test
+                                                        :buffer (current-buffer) :history history)))
+           sent)
+      (cl-letf (((symbol-function 'gptel-curl-get-response)
+                 (lambda (request)
+                   (setq sent (copy-tree (plist-get (plist-get (gptel-fsm-info request) :data) :input) t)))))
+        (gptel--handle-wait fsm))
+      sent)))
+
+(ert-deftest gptel-agent-responses-history-removes-orphan-and-keeps-parallel-results ()
+  (let* ((valid [(:role "user" :content "Read both")
+                 (:type "function_call" :call_id "call_a" :name "Read" :arguments "{}")
+                 (:type "function_call" :call_id "call_b" :name "Read" :arguments "{}")
+                 (:type "function_call_output" :call_id "call_b" :output "second")
+                 (:type "function_call_output" :call_id "call_a" :output "first")])
+         (orphan '(:type "function_call_output" :call_id "call_missing" :output "unmatched"))
+         ;; A second output for an already answered call is also unmatched.
+         (input (vconcat (seq-take valid 1) (list orphan) (seq-drop valid 1)
+                         (list (aref valid 3))))
+         (original (copy-tree input t)))
+    (should (equal valid (gptel-agent-responses-history-test--send (list :input input))))
+    (should (equal input original))))
+
+(ert-deftest gptel-agent-responses-history-keeps-externally-referenced-results ()
+  (let ((output '(:type "function_call_output" :call_id "call_external" :output "earlier result")))
+    (dolist (data (list (list :input (vector output) :previous_response_id "resp_previous")
+                        (list :input (vector output) :conversation "conv_external")
+                        (list :input (vector '(:type "item_reference" :id "fc_external") output))))
+      (let ((expected (copy-tree (plist-get data :input) t)))
+        (should (equal expected (gptel-agent-responses-history-test--send data)))))))
+
+(ert-deftest gptel-agent-responses-history-reserves-ids-from-later-items ()
+  (let* ((pair [(:type "function_call" :call_id "call_old" :name "Read" :arguments "{}")
+                (:type "function_call_output" :call_id "call_old" :output "result")])
+         (old (vconcat pair pair))
+         (repaired (gptel-agent-responses-history-test--send (list :input old)))
+         (candidate (plist-get (aref repaired 2) :call_id))
+         (last-pair (mapcar (lambda (item) (plist-put (copy-sequence item) :call_id candidate)) pair))
+         (full (vconcat old last-pair))
+         (sent (gptel-agent-responses-history-test--send (list :input full))))
+    ;; The previously chosen replacement now collides with a real later call.
+    (should-not (equal candidate "call_old"))
+    (should-not (member (plist-get (aref sent 2) :call_id) (list candidate "call_old")))
+    (should (equal (plist-get (aref sent 2) :call_id) (plist-get (aref sent 3) :call_id)))
+    (should (equal (seq-subseq sent 4) (vconcat last-pair)))
+    ;; This repair applies when replaying history, before any live tool callbacks.
+    (should (equal old (gptel-agent-responses-history-test--send (list :input old)
+                                                               '(TRET TOOL TYPE WAIT INIT))))))
+
+(provide 'gptel-agent-tool-history-test)
+;;; gptel-agent-tool-history-test.el ends here
