@@ -80,7 +80,7 @@
       (let ((id (buffer-local-value 'gptel-agent--family-id aside)))
         (should (and id (equal id gptel-agent--family-id)))
         (when existing-id (should (equal id existing-id)))
-        (should (equal (buffer-name owner) (format "*gptel:[%s] Patch review*" id)))
+        (should (equal (buffer-name owner) (format "*gptel:[%s][main] Patch review*" id)))
         (should (equal (buffer-name aside)
                        (format "*Review aside: [%s] one — *gptel:Patch review**" id)))))))
 

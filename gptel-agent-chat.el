@@ -96,9 +96,7 @@ Keep this value when reloading the module, just like the counter.")
 (defun gptel-agent-chat--clone-family ()
   "Give an independent clone its own family, preserving an explicit new name."
   (when gptel-agent--family-id
-    (if (string-match-p (concat gptel-agent--chat-name-prefix
-                                (regexp-quote (concat "[" gptel-agent--family-id "] ")))
-                        (buffer-name))
+    (if (string-match-p (gptel-agent--family-tag-regexp gptel-agent--family-id) (buffer-name))
         (gptel-agent--show-family-id (gptel-agent--new-family-id))
       (setq gptel-agent--family-id nil))))
 

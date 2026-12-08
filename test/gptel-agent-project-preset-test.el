@@ -174,7 +174,7 @@
               (gptel-agent alpha)
               (setq chat (window-buffer))
               (should (equal (buffer-name chat)
-                             (format "*gptel-agent:%s Alpha*"
+                             (format "*gptel-agent:%s[main] Alpha*"
                                      (gptel-agent-discussion-test--family-tag chat))))
               (gptel-agent-project-preset-test--refresh bravo)
               (with-current-buffer chat

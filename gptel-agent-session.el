@@ -50,7 +50,7 @@ A single large transcript can exceed this budget; it is written atomically."
 Managed discussions keep the buffer names assigned by their parents.
 Unsent drafts do not trigger generation or contribute to the title.
 Titles use `gptel-agent-session-title-preset' and also rename the chat
-buffer using the *gptel:[FAMILY-ID] TITLE* convention.  Once generated,
+buffer using the *gptel:[FAMILY-ID][main] TITLE* convention.  Once generated,
 a title is never automatically updated.  Set to nil to generate titles only on
 demand with `gptel-agent-session-generate-title'."
   :type 'boolean :group 'gptel-agent)
@@ -266,7 +266,8 @@ Return (START ROLE TEXT), skipping tool, reasoning and ignored regions."
                       (rename-buffer
                        (gptel-agent--family-name
                         (format "*gptel:%s*" gptel-agent-session--title)
-                        (gptel-agent--family-id))
+                        (gptel-agent--family-id) nil
+                        (gptel-agent-chat--main-p source))
                        t)
                       (gptel-agent-session--mark-dirty))
                   (setq gptel-agent-session--title-context-hash nil)
@@ -972,22 +973,30 @@ Restore Markdown fence keymaps too, so TAB can reopen the blocks."
               (put-text-property (point) (line-end-position)
                                  'keymap gptel--markdown-block-map))))))))
 
+(defun gptel-agent-session--restored-name (name id previous child)
+  "Return NAME with its restored family ID and a main marker unless CHILD.
+Preserve an explicitly renamed buffer when its family ID stays the same."
+  (if (and id (or (not (equal id previous))
+                  (string-match-p (gptel-agent--family-tag-regexp id) name)))
+      (gptel-agent--family-name name id previous (not child))
+    name))
+
 (defun gptel-agent-session--restore-buffer (record &optional external family-id)
   "Restore RECORD into a buffer, with host-owned persistence if EXTERNAL.
 FAMILY-ID supplies the shared display identity for a native family restore."
   (let* ((name (or (plist-get record :buffer-name) (plist-get record :name)))
          (saved-id (plist-get record :family-id))
+         (child (or (eq external 'child) (plist-get record :discussion)
+                    (plist-get record :parent)))
          (id (or family-id
                  (if external saved-id
                    (when (or saved-id (plist-get record :title))
                      (gptel-agent--new-family-id)))))
-         (buffer (generate-new-buffer
-                  (if (and id (not (equal id saved-id)))
-                      (gptel-agent--family-name name id saved-id)
-                    name))))
+         (buffer (generate-new-buffer (gptel-agent-session--restored-name name id saved-id child))))
     (condition-case err
         (with-current-buffer buffer
           (setq-local gptel-agent--family-id id)
+          (when child (setq-local gptel-agent--child-chat-p t))
           (when external (setq-local gptel-agent-session-managed-externally t))
           (let ((mode (plist-get record :mode)))
             (unless (memq mode '(text-mode org-mode markdown-mode))
@@ -1061,7 +1070,7 @@ FAMILY-ID supplies the shared display identity for a native family restore."
                           :state (if (memq state '(idle closed failed cancelled)) state 'idle)
                           :result (plist-get data :result)
                           :worktree (plist-get data :worktree))))
-              (setq gptel-agent-session--chat chat gptel-agent--child-chat-p t
+              (setq gptel-agent-session--chat chat
                     gptel-agent-discussion--self (unless (eq state 'closed) chat))))
           (add-hook 'gptel-prompt-transform-functions #'gptel-agent-discussion--localize t t)
           (add-hook 'gptel-prompt-transform-functions #'gptel-agent-chat--localize t t)
@@ -1175,8 +1184,9 @@ survive restoration.  Saving works independently of `gptel-agent-session-mode'."
   "Restore one independent editable chat from native session RECORD.
 The returned buffer has its own identity.  Global session mode, when
 already enabled, tracks it as a new conversation unless EXTERNAL is
-non-nil, in which case persistence belongs to the caller.  Importing a chat
-leaves it undisplayed and sends no requests."
+non-nil, in which case persistence belongs to the caller.  Pass the
+symbol `child' when the host reopens a child in its original family.
+Importing a chat leaves it undisplayed and sends no requests."
   (setq record (gptel-agent-session--standalone-record record))
   (gptel-agent-session--check-standalone record)
   ;; Autoloaded imports need the agent registry used by prompt transforms,
@@ -1211,7 +1221,7 @@ session snapshot format.  Family autosaving is independent of this file."
 (defun gptel-agent-session-import-buffer (file &optional external)
   "Read local session snapshot FILE into a new ordinary gptel buffer.
 Return the editable buffer, preserving the archived chat and its draft.
-When EXTERNAL is non-nil, the caller owns the imported chat's persistence."
+EXTERNAL has the same meaning as in `gptel-agent-session-buffer-from-record'."
   (setq file (expand-file-name file))
   (when (file-remote-p file) (user-error "Session storage must be local"))
   (gptel-agent-session-buffer-from-record (gptel-agent-session--read-record file) external))
@@ -1273,12 +1283,15 @@ approval callbacks cannot survive a restart and are never replayed."
                                               :key #'gptel-agent-discussion--chat-id :test #'equal)))
                   (add-hook 'kill-buffer-hook #'gptel-agent-discussion--kill nil t)
                   (gptel-agent-discussion--refresh-list)))))
-          ;; A partial restore can reuse a live, previously untagged chat.
+          ;; Reused buffers may have an older family tag or no tag yet.
           (when family-id
             (dolist (record records)
               (with-current-buffer (gethash (plist-get record :id) gptel-agent-session--buffers)
-                (unless (equal gptel-agent--family-id family-id)
-                  (gptel-agent--show-family-id family-id)))))
+                (let ((name (gptel-agent-session--restored-name
+                             (buffer-name) family-id gptel-agent--family-id
+                             (or (plist-get record :discussion) (plist-get record :parent)))))
+                  (setq gptel-agent--family-id family-id)
+                  (unless (equal name (buffer-name)) (rename-buffer name t))))))
           (let ((buffer (gethash root gptel-agent-session--buffers)))
             (when (called-interactively-p 'interactive) (pop-to-buffer buffer))
             buffer))

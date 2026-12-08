@@ -56,7 +56,7 @@
 
 (defun gptel-agent-session-title-test--name (title)
   "Return the expected generated name for TITLE in this chat's family."
-  (format "*gptel:%s %s*" (gptel-agent-discussion-test--family-tag (current-buffer)) title))
+  (format "*gptel:%s[main] %s*" (gptel-agent-discussion-test--family-tag (current-buffer)) title))
 
 (ert-deftest gptel-agent-session-title-first-save-uses-one-message-and-never-retitles ()
   (gptel-agent-session-title-test--with-request
@@ -166,8 +166,11 @@
     (gptel-agent-session-title-test--reply (car requests) "Original session")
     (let* ((original-name (buffer-name))
            (tag (gptel-agent-discussion-test--family-tag buffer))
-           (clone (clone-buffer)))
-      (should-not (equal tag (gptel-agent-discussion-test--family-tag clone)))
+           (clone (clone-buffer))
+           (clone-tag (gptel-agent-discussion-test--family-tag clone)))
+      (should-not (equal tag clone-tag))
+      (should (string-prefix-p (format "*gptel:%s[main] Original session*" clone-tag)
+                               (buffer-name clone)))
       (should (equal original-name (buffer-name buffer))))))
 
 (ert-deftest gptel-agent-session-title-ignores-stale-and-reasoning-results ()
@@ -445,7 +448,13 @@
             (insert "Child follow-up")
             (gptel-agent-session-save))
           (should (= count (length requests)))
-          (should (equal name (buffer-name child))))))))
+          (should (equal name (buffer-name child))))
+        (with-current-buffer child
+          (gptel-agent-session-generate-title)
+          (gptel-agent-workers-test--answer (car requests) "Updated child title")
+          (should (equal (buffer-name)
+                         (format "*gptel:%s Updated child title*"
+                                 (gptel-agent-discussion-test--family-tag child)))))))))
 
 (ert-deftest gptel-agent-session-title-empty-http-success-releases-request ()
   (gptel-agent-session-test--with-store

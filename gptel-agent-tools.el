@@ -66,6 +66,7 @@
 (declare-function gptel-agent-discussion--cancel-descendants "gptel-agent-discussion")
 (declare-function gptel-agent-chat--localize "gptel-agent-chat")
 (autoload 'gptel-agent--directory-registry "gptel-agent")
+(autoload 'gptel-agent-chat--main-p "gptel-agent-chat")
 (declare-function gptel-agent--agent-plist "gptel-agent")
 (declare-function gptel-agent--agent-enabled-p "gptel-agent")
 (declare-function gptel-agent--skills-system-message "gptel-agent")
@@ -319,21 +320,30 @@ the buffer cannot become a main-chat messaging endpoint.")
   (rx string-start (* " ") (? "*") (? (or "gptel:" "gptel-agent:" "gptel-agent-run:" "Review aside: ")))
   "Part of a chat buffer name preceding its family tag.")
 
-(defun gptel-agent--family-name (name id &optional previous)
+(defun gptel-agent--family-tag-regexp (id)
+  "Match a chat name prefix followed by ID and its optional main marker."
+  (concat gptel-agent--chat-name-prefix (regexp-quote (concat "[" id "]"))
+          (rx (? "[main]") " ")))
+
+(defun gptel-agent--family-name (name id &optional previous main)
   "Insert ID in NAME, replacing PREVIOUS's tag when present.
+When MAIN is non-nil, mark the family's main chat next to its ID.
 A nil ID omits the tag so NAME can label the owner of another chat.
 Keep the role prefix, leading spaces of hidden buffers and Emacs suffixes."
   (save-match-data
     (string-match gptel-agent--chat-name-prefix name)
     (let* ((prefix (match-end 0))
-           (label (substring name prefix)))
-      (concat (substring name 0 prefix) (when id (concat "[" id "] "))
-              (if previous (string-remove-prefix (concat "[" previous "] ") label)
-                label)))))
+           (start (if (and previous
+                           (string-match (gptel-agent--family-tag-regexp previous) name))
+                      (match-end 0) prefix)))
+      (concat (substring name 0 prefix)
+              (when id (concat "[" id "]" (when main "[main]") " "))
+              (substring name start)))))
 
 (defun gptel-agent--show-family-id (id)
   "Set the current chat's family ID to ID and show it in the buffer name."
-  (let ((name (gptel-agent--family-name (buffer-name) id gptel-agent--family-id)))
+  (let ((name (gptel-agent--family-name (buffer-name) id gptel-agent--family-id
+                                        (gptel-agent-chat--main-p (current-buffer)))))
     (setq gptel-agent--family-id id)
     (unless (equal name (buffer-name)) (rename-buffer name t))
     id))
@@ -346,7 +356,7 @@ Keep the role prefix, leading spaces of hidden buffers and Emacs suffixes."
                        (gptel-agent--show-family-id (gptel-agent--family-id))
                      (gptel-agent--family-id)))
                (gptel-agent--new-family-id)))
-         (buffer (generate-new-buffer (gptel-agent--family-name name id))))
+         (buffer (generate-new-buffer (gptel-agent--family-name name id nil (null parent)))))
     (with-current-buffer buffer (setq gptel-agent--family-id id))
     buffer))
 
