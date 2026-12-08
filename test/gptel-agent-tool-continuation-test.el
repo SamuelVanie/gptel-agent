@@ -583,5 +583,35 @@ Network transport alone is mocked."
     (should (eq content (plist-get message :content)))
     (should (equal content original))))
 
+(ert-deftest gptel-agent-tool-continuation-narrowed-view-preserves-output-boundary ()
+  (dolist (stream '(nil t))
+    (let ((gptel-agent-workers-test--mode #'org-mode)
+          (gptel-agent-workers-test--stream stream))
+      (gptel-agent-workers-test--with-chat
+        (with-current-buffer parent
+          (setq-local gptel-prompt-prefix-alist '((org-mode . "@user\n")))
+          (insert "UNSENT-DRAFT"))
+        (gptel-agent-workers-test--tool fsm "WorkerTestTool" nil)
+        (funcall tool-callback "FIRST-RESULT")
+        (gptel-agent-workers-test--tool fsm "WorkerTestTool" nil)
+        (with-current-buffer parent
+          (goto-char (point-min))
+          (search-forward "#+begin_tool")
+          (let* ((cut (1+ (line-beginning-position)))
+                 (boundary (marker-position (plist-get (gptel-fsm-info fsm) :tracking-marker)))
+                 (history (buffer-substring-no-properties (point-min) boundary)))
+            (goto-char cut)
+            (save-restriction
+              (narrow-to-region (point-min) cut)
+              (funcall tool-callback "SECOND-RESULT")
+              (gptel-agent-workers-test--answer fsm "FINAL-ANSWER" stream)
+              (should (= (point) cut))
+              (should (= (point-max) cut)))
+            (should (equal history (buffer-substring-no-properties (point-min) boundary)))
+            (goto-char boundary)
+            (dolist (text '("#+begin_tool" "SECOND-RESULT" "#+end_tool"
+                            "FINAL-ANSWER" "@user\n" "UNSENT-DRAFT"))
+              (should (search-forward text nil t)))))))))
+
 (provide 'gptel-agent-tool-continuation-test)
 ;;; gptel-agent-tool-continuation-test.el ends here

@@ -2412,26 +2412,26 @@ request cannot consume another request's prompts or streamed output."
                        (plist-get info :position)))
          (buffer (and (markerp position) (marker-buffer position))))
     (if (or (not (plist-get info :agent-workers)) (car args)
-            (not (buffer-live-p buffer))
-            (with-current-buffer buffer
-              (or buffer-read-only
-                  (get-char-property (max (point-min) (1- position)) 'read-only)
-                  (get-char-property position 'read-only))))
+            (not (buffer-live-p buffer)))
         (apply original calls info args)
       (with-current-buffer buffer
         (save-excursion
           (save-restriction
-            (narrow-to-region position (point-max))
-            (let ((display-info (copy-sequence info)))
-              ;; Leave the request's response start untouched: subsequent
-              ;; chunks and post-response hooks still need the original span.
-              (plist-put display-info :position (copy-marker position))
-              (prog1 (apply original calls display-info args)
-                ;; Inspection and steering must operate on the live request,
-                ;; not on the short-lived plist used to place its preview.
-                (dolist (ov (overlays-in (point-min) (point-max)))
-                  (when (eq (overlay-get ov 'info) display-info)
-                    (overlay-put ov 'info info)))))))))))
+            (widen)
+            (if (or buffer-read-only
+                    (get-char-property (max (point-min) (1- position)) 'read-only)
+                    (get-char-property position 'read-only))
+                (apply original calls info args)
+              (narrow-to-region position (point-max))
+              (let ((display-info (copy-sequence info)))
+                ;; Leave the request's response start untouched: subsequent
+                ;; chunks and post-response hooks still need the original span.
+                (plist-put display-info :position (copy-marker position))
+                (prog1 (apply original calls display-info args)
+                  ;; Inspection and steering must use the live request.
+                  (dolist (ov (overlays-in (point-min) (point-max)))
+                    (when (eq (overlay-get ov 'info) display-info)
+                      (overlay-put ov 'info info))))))))))))
 
 ;; Run inside the approval guards so they retain the original INFO identity.
 (advice-add 'gptel--display-tool-calls :around
@@ -2604,6 +2604,21 @@ Set the owning worker's STATE, defaulting to `waiting-for-agents'."
         (gptel-agent--task-display
          ov (overlay-get ov 'msg) text "\n" gptel-agent--hrule)))))
 
+(defun gptel-agent--at-output-marker (info function &rest args)
+  "Call FUNCTION with ARGS while INFO's full output buffer is accessible.
+Otherwise a native renderer's `goto-char' can clip its marker to the
+edge of a narrowed view and insert the next result into an older block."
+  (let* ((position (plist-get info :position))
+         (buffer (and (markerp position) (marker-buffer position))))
+    (if (and buffer (with-current-buffer buffer (buffer-narrowed-p)))
+        (let ((caller (current-buffer)))
+          (with-current-buffer buffer
+            (save-excursion
+              (save-restriction
+                (widen)
+                (with-current-buffer caller (apply function args))))))
+      (apply function args))))
+
 (defun gptel-agent--workers-done (gate)
   "Gate finalization until GATE's questions, descendants and inbox are settled."
   (let ((fsm (gptel-agent--workers-fsm gate)))
@@ -2622,7 +2637,10 @@ Set the owning worker's STATE, defaulting to `waiting-for-agents'."
      (t
       (setf (gptel-fsm-state fsm) 'DONE)
       (gptel-agent--workers-close gate)
-      (mapc (lambda (handler) (funcall handler fsm))
+      (mapc (lambda (handler)
+              (if (eq handler #'gptel--handle-post-insert)
+                  (gptel-agent--at-output-marker (gptel-fsm-info fsm) handler fsm)
+                (funcall handler fsm)))
             (alist-get 'DONE (gptel-agent--workers-handlers gate)))))))
 
 (defun gptel-agent--workers-close (gate)
@@ -2697,7 +2715,7 @@ Set the owning worker's STATE, defaulting to `waiting-for-agents'."
                                  (progn
                                    (setf (plist-get info :callback)
                                          (gptel-agent--workers-callback gate))
-                                   (funcall handler fsm))
+                                   (gptel-agent--at-output-marker info handler fsm))
                                (setf (plist-get info :callback) callback)))
                          (funcall handler fsm)))
                      (alist-get state (gptel-agent--workers-handlers gate))))))
@@ -2730,7 +2748,9 @@ Set the owning worker's STATE, defaulting to `waiting-for-agents'."
                 (when (and (stringp response) (not (car args)))
                   (setf (gptel-agent--workers-answer gate)
                         (concat (gptel-agent--workers-answer gate) response)))
-                (apply callback response info args)))))))
+                (if (memq callback '(gptel--insert-response gptel-curl--stream-insert-response))
+                    (apply #'gptel-agent--at-output-marker info callback response info args)
+                  (apply callback response info args))))))))
 
 (defun gptel-agent--workers-install (fsm)
   "Install a completion gate on FSM without changing global gptel handlers."
@@ -3748,29 +3768,35 @@ button for its live diagnostic buffer."
 The parent continues after the slot, even if it has no response text yet.
 Use the output marker's buffer, including for nested worker approvals."
   (let* ((info (gptel-fsm-info fsm))
-         (where (gptel-agent--task-response-position fsm))
+         (position (or (plist-get info :tracking-marker) (plist-get info :position)))
          (worker (or (gptel-agent--run-p (plist-get info :context))
                      (gptel-agent--run-p
                       (buffer-local-value 'gptel-agent--supervised-run
                                           (plist-get info :buffer)))))
-         (buffer (if (markerp where) (marker-buffer where)
+         (buffer (if (markerp position) (marker-buffer position)
                    (plist-get info :buffer))))
     (with-current-buffer buffer
       (save-excursion
-        (goto-char where)
-        (let* ((beg (point))
-               (start (plist-get info :position))
-               (move-start (and (markerp start)
-                                (eq (marker-buffer start) buffer)
-                                (= start beg)))
-               (inhibit-read-only (or inhibit-read-only worker)))
-          ;; The first newline anchors the task card.  The second separates
-          ;; child previews from the parent's output and any unsent draft.
-          (insert "\n\n")
-          (when (and (markerp where) (eq (marker-buffer where) buffer))
-            (set-marker where (point)))
-          (when move-start (set-marker start (point)))
-          (copy-marker (1+ beg)))))))
+        (save-restriction
+          ;; An asynchronous launch can occur while an earlier block is
+          ;; narrowed.  Both the initial prefix and the slot belong at the
+          ;; request marker, which can lie outside that view.
+          (widen)
+          (let* ((where (gptel-agent--task-response-position fsm))
+                 (beg (if (markerp where) (marker-position where) where))
+                 (start (plist-get info :position))
+                 (move-start (and (markerp start)
+                                  (eq (marker-buffer start) buffer)
+                                  (= start beg)))
+                 (inhibit-read-only (or inhibit-read-only worker)))
+            ;; The first newline anchors the task card.  The second separates
+            ;; child previews from the parent's output and any unsent draft.
+            (goto-char beg)
+            (insert "\n\n")
+            (when (and (markerp where) (eq (marker-buffer where) buffer))
+              (set-marker where (point)))
+            (when move-start (set-marker start (point)))
+            (copy-marker (1+ beg))))))))
 
 (defun gptel-agent--copy-parent-request-config (parent-buffer child-buffer &optional fsm)
   "Copy owned settings from PARENT-BUFFER to CHILD-BUFFER.
@@ -4189,9 +4215,11 @@ category names after preset hooks.  They apply only to new conversations."
                 (gptel--update-status " Calling Agent..."
                                       'font-lock-escape-face))
               (with-current-buffer (marker-buffer parent-position)
-                (setf (gptel-agent--run-overlay run)
-                      (gptel-agent--task-overlay
-                       parent-position agent-type description run)))
+                (save-restriction
+                  (widen)
+                  (setf (gptel-agent--run-overlay run)
+                        (gptel-agent--task-overlay
+                         parent-position agent-type description run))))
               (puthash (gptel-agent--run-id run) run gptel-agent--runs)
               (when previous
                 (gptel-agent--task-cleanup-overlay
