@@ -415,6 +415,38 @@
           (gptel-agent-session-save)
           (should (= 2 (length requests))))))))
 
+(ert-deftest gptel-agent-session-title-saves-child-with-parent-assigned-name ()
+  (gptel-agent-session-test--with-store
+    (gptel-agent-discussion-test--with-chat
+      (gptel-agent-session-mode 1)
+      (setq chat (gptel-agent-discussion-test--spawn fsm parent))
+      (let* ((gptel-agent-session-auto-title t)
+             (child (gptel-agent-discussion--chat-buffer chat))
+             (id (buffer-local-value 'gptel-agent-session--id child))
+             (name (buffer-name child)))
+        (gptel-agent-workers-test--answer fsm "Parent answer")
+        (gptel-agent-workers-test--answer (gptel-agent-discussion--chat-fsm chat) "Child answer")
+        (let ((count (length requests)))
+          (gptel-agent-session-save)
+          (should-not (buffer-local-value 'gptel-agent-session--title-request child))
+          (should (= (1+ count) (length requests)))
+          (should (eq (buffer-local-value 'gptel-agent-session--title-request parent)
+                      (plist-get (gptel-fsm-info (car requests)) :buffer)))
+          (gptel-agent-workers-test--answer (car requests) "Parent title"))
+        (gptel-agent-session-save)
+        (should (equal name (buffer-name child)))
+        (should (equal name (plist-get (gptel-agent-session--read id) :buffer-name)))
+        (gptel-agent-session-test--forget child parent)
+        (setq parent (gptel-agent-session-restore id)
+              child (gethash id gptel-agent-session--buffers))
+        (let ((count (length requests)))
+          (with-current-buffer child
+            (goto-char (point-max))
+            (insert "Child follow-up")
+            (gptel-agent-session-save))
+          (should (= count (length requests)))
+          (should (equal name (buffer-name child))))))))
+
 (ert-deftest gptel-agent-session-title-empty-http-success-releases-request ()
   (gptel-agent-session-test--with-store
     (gptel-agent-discussion-test--with-chat

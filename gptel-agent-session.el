@@ -46,7 +46,8 @@ A single large transcript can exceed this budget; it is written atomically."
   :type 'number :group 'gptel-agent)
 
 (defcustom gptel-agent-session-auto-title t
-  "Generate a short title when saving a chat with sent message history.
+  "Generate a short title when saving a main chat with sent message history.
+Managed discussions keep the buffer names assigned by their parents.
 Unsent drafts do not trigger generation or contribute to the title.
 Titles use `gptel-agent-session-title-preset' and also rename the chat
 buffer using the *gptel:[FAMILY-ID] TITLE* convention.  Once generated,
@@ -330,6 +331,7 @@ Return (START ROLE TEXT), skipping tool, reasoning and ignored regions."
   "Generate the current saved chat's first title if needed."
   (when (and gptel-agent-session-mode gptel-agent-session-auto-title
              (not gptel-agent-session--restoring)
+             (not gptel-agent--child-chat-p)
              (not gptel-agent-session--title)
              (not gptel-agent-session--title-request)
              (gptel-agent-session--eligible-p (current-buffer)))

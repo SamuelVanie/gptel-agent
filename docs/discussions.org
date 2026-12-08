@@ -279,7 +279,8 @@ the command again retries publication using the snapshots already written.
 
 ** Generated titles
 
-The first save of a chat with at least one sent message automatically requests
+Saving a managed discussion preserves the buffer name assigned by its parent.
+The first save of a main chat with sent history automatically requests
 a short conversation title. By default, the title model sees the first and last
 nonempty user or assistant messages, shortened to 4000 characters each. If
 there is only one sent message, that message alone is used, even while its
