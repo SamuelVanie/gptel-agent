@@ -24,6 +24,7 @@
 (defvar gptel-agent--result-file-scope)
 (defvar gptel-context-string-function)
 (declare-function gptel-agent-access--check-paths "gptel-agent-access")
+(declare-function gptel-agent-access--check-confirmation "gptel-agent-access")
 
 (defcustom gptel-agent-use-project-instructions t
   "Whether local gptel conversations discover scoped AGENTS.md instructions.
@@ -68,7 +69,8 @@ Records contain :path, :scope, :text, :version, and optionally :error.")
                   :agent-instructions-directory :agent-instructions-sent-directory
                   :agent-instructions-started :agent-instructions-targets
                   :agent-instructions-sent :agent-instructions-rendering
-                  :agent-instructions-wrapped :agent-instructions-tool-batch))
+                  :agent-instructions-wrapped :agent-instructions-tool-batch
+                  :agent-instructions-batch-targets :agent-file-approval-directory))
       (unless (plist-member info key) (setq info (plist-put info key nil))))
     (setf (gptel-fsm-info fsm) info)))
 
@@ -165,7 +167,8 @@ fresh instructions and the old managed prompt block can be removed."
         (unless (equal directory (plist-get info :agent-instructions-directory))
           (setf (plist-get info :agent-instructions-directory) directory
                 (plist-get info :agent-instructions-started) nil
-                (plist-get info :agent-instructions-targets) nil))))
+                (plist-get info :agent-instructions-targets) nil
+                (plist-get info :agent-instructions-batch-targets) nil))))
     gptel-agent-instructions--boundary))
 
 (defun gptel-agent-instructions--directory (path &optional directory)
@@ -314,9 +317,11 @@ Used before every send and before saving a retained worker's conversation."
       (let ((gptel-model (plist-get info :model)))
         (when (gptel--model-capable-p 'nosystem)
           (error "Project instructions require a model that supports system messages")))
-      (let* ((key (cond ((plist-member data :input) :instructions)
+      (let* ((bedrock (and (fboundp 'gptel-bedrock-p) (gptel-bedrock-p backend)))
+             (key (cond ((plist-member data :input) :instructions)
                         ((plist-member data :contents) :systemInstruction)
-                        ((and (fboundp 'gptel-anthropic-p) (gptel-anthropic-p backend)) :system)
+                        ((or bedrock (and (fboundp 'gptel-anthropic-p) (gptel-anthropic-p backend)))
+                         :system)
                         ((plist-member data :messages) :messages)
                         (t (error "Unsupported project-instruction payload for %s" backend))))
              (base (plist-get data key)))
@@ -324,9 +329,12 @@ Used before every send and before saving a retained worker's conversation."
                               :base (unless (eq key :messages) (copy-tree base t))))
         (pcase key
           (:instructions (setf (plist-get data key) (if base (concat base "\n\n" text) text)))
-          (:system (setf (plist-get data key)
-                         (vconcat (if (stringp base) (list (list :type "text" :text base)) base)
-                                  (list (list :type "text" :text text)))))
+          (:system
+           (cl-flet ((block (value)
+                       (if bedrock (list :text value) (list :type "text" :text value))))
+             (setf (plist-get data key)
+                   (vconcat (if (stringp base) (list (block base)) base)
+                            (list (block text))))))
           (:systemInstruction
            (let ((value (copy-tree base t)))
              (setf (plist-get value :parts)
@@ -441,12 +449,16 @@ Used before every send and before saving a retained worker's conversation."
               (if records (mapconcat (lambda (r) (plist-get r :path)) records ", ")
                 "none (previous sources were removed)")))))
 
-(defun gptel-agent-instructions--select (fsm directories)
-  "Select DIRECTORIES for FSM's next call and its owner's next turn."
+(defun gptel-agent-instructions--extend (fsm directories)
+  "Add authorized DIRECTORIES to FSM's current batch and publish its scopes.
+Keep the previous selection until this batch has at least one target."
   (when directories
-    (setq gptel-agent-instructions--targets (copy-sequence directories))
-    (setf (plist-get (gptel-fsm-info fsm) :agent-instructions-targets)
-          (copy-sequence directories))))
+    (let* ((info (gptel-fsm-info fsm))
+           (targets (delete-dups (append (plist-get info :agent-instructions-batch-targets)
+                                         (copy-sequence directories)))))
+      (setf (plist-get info :agent-instructions-batch-targets) targets
+            (plist-get info :agent-instructions-targets) targets)
+      (setq gptel-agent-instructions--targets (copy-sequence targets)))))
 
 (defun gptel-agent-instructions--read-ack (args)
   "Return an acknowledgement for a managed Read of AGENTS.md in ARGS."
@@ -473,8 +485,11 @@ Used before every send and before saving a retained worker's conversation."
   "Discover all FSM targets and defer stale operations before ORIGINAL's hooks."
   (when (gptel-agent-instructions--live-p fsm)
     (let ((info (gptel-agent-instructions--info fsm)))
-      (setf (plist-get info :agent-instructions-tool-batch) (plist-get info :tool-use))
       (with-current-buffer (plist-get info :buffer)
+        (unless (eq (plist-get info :agent-instructions-tool-batch) (plist-get info :tool-use))
+          (setf (plist-get info :agent-instructions-tool-batch) (plist-get info :tool-use)
+                (plist-get info :agent-instructions-batch-targets) nil
+                (plist-get info :agent-file-approval-directory) nil))
         (when (gptel-agent-instructions--enabled-p fsm)
           (let (directories mutation-directories calls failures)
             (dolist (call (plist-get info :tool-use))
@@ -491,7 +506,7 @@ Used before every send and before saving a retained worker's conversation."
                         (setq mutation-directories (append mutation-directories dirs))))
                   (error (push (cons call (error-message-string err)) failures)))))
             (setq directories (delete-dups directories))
-            (gptel-agent-instructions--select fsm directories)
+            (gptel-agent-instructions--extend fsm directories)
             (gptel-agent-instructions--records directories)
             (let ((steering (gptel-agent-instructions--check fsm (delete-dups mutation-directories))))
               (dolist (call (nreverse calls))
@@ -511,6 +526,9 @@ Used before every send and before saving a retained worker's conversation."
 
 (defun gptel-agent-instructions--tool-use (original fsm)
   "Check FSM's tool batch before ORIGINAL if no TPRE handler checked it."
+  ;; A host can enter TOOL directly or replace a tool after WAIT.  Inspect
+  ;; also looks up edited calls in this table again before confirming.
+  (gptel-agent-instructions--wrap-tools fsm)
   (let ((info (gptel-fsm-info fsm)))
     (if (eq (plist-get info :tool-use) (plist-get info :agent-instructions-tool-batch))
         (funcall original fsm)
@@ -520,9 +538,7 @@ Used before every send and before saving a retained worker's conversation."
   "Recheck DIRECTORIES before staging/writing; signal when FSM must reconsider."
   (when (gptel-agent-instructions--enabled-p fsm)
     (gptel-agent-instructions--initialize fsm)
-    (gptel-agent-instructions--select
-     fsm (delete-dups (append (plist-get (gptel-fsm-info fsm) :agent-instructions-targets)
-                              directories)))
+    (gptel-agent-instructions--extend fsm directories)
     (when-let* ((reason (gptel-agent-instructions--check fsm directories)))
       (error "%s" reason))))
 
@@ -551,45 +567,52 @@ Used before every send and before saving a retained worker's conversation."
                                                (file-name-directory (plist-get c :path)) t))
                                   changes)))))))
 
-(defun gptel-agent-instructions--wrap-tools (fsm)
-  "Install execution guards owned by FSM, including after delayed approvals."
-  (let ((info (gptel-agent-instructions--info fsm)))
+(defun gptel-agent-instructions--file-check (fsm tool values)
+  "Return an early result for TOOL and VALUES in FSM's requesting buffer."
+  (let ((name (gptel-tool-name tool)) args)
+    (cl-mapc (lambda (spec value)
+               (setq args (plist-put args (intern (concat ":" (plist-get spec :name))) value)))
+             (gptel-tool-args tool) values)
+    (when (fboundp 'gptel-agent-access--check-confirmation)
+      (gptel-agent-access--check-confirmation fsm name args))
     (when (gptel-agent-instructions--enabled-p fsm)
-      (setf (plist-get info :tools)
-            (mapcar
-             (lambda (tool)
-               (if (or (not (member (gptel-agent--builtin-tool-name tool) gptel-agent-instructions--file-tools))
-                       (memq (gptel-tool-function tool) (plist-get info :agent-instructions-wrapped))) tool
-                 (let* ((copy (gptel--copy-tool tool))
-                        (function (gptel-tool-function tool)) (name (gptel-tool-name tool)))
-                   (setf (gptel-tool-function copy)
-                         (lambda (&rest values)
-                           (let ((callback (and (gptel-tool-async tool) (pop values))))
-                             (if (not (gptel-agent-instructions--live-p fsm))
-                                 (if callback (funcall callback "Cancelled: instruction request no longer has a live owner.")
-                                   "Cancelled: instruction request no longer has a live owner.")
-                               (with-current-buffer (plist-get (gptel-fsm-info fsm) :buffer)
-                                 (let ((gptel-agent-instructions--request fsm) args result)
-                                   (cl-mapc (lambda (spec value)
-                                              (setq args (plist-put args (intern (concat ":" (plist-get spec :name))) value)))
-                                            (gptel-tool-args tool) values)
-                                   (when (gptel-agent-instructions--enabled-p fsm)
-                                     (gptel-agent-instructions--initialize fsm)
-                                     (let ((dirs (gptel-agent-instructions--tool-targets name args)))
-                                       (gptel-agent-instructions--select
-                                        fsm (delete-dups
-                                             (append (plist-get (gptel-fsm-info fsm) :agent-instructions-targets) dirs)))
-                                       (setq result (gptel-agent-instructions--check fsm dirs))
-                                       (unless (member name gptel-agent-instructions--mutating-tools)
-                                         (setq result (and (equal name "Read")
-                                                           (gptel-agent-instructions--read-ack args))))))
-                                   (if callback
-                                       (if result (funcall callback result)
-                                         (apply function callback values))
-                                     (or result (apply function values)))))))))
-                   (push (gptel-tool-function copy) (plist-get info :agent-instructions-wrapped))
-                   copy)))
-             (plist-get info :tools))))))
+      (gptel-agent-instructions--initialize fsm)
+      (let ((dirs (gptel-agent-instructions--tool-targets name args)))
+        (gptel-agent-instructions--extend fsm dirs)
+        (let ((reason (gptel-agent-instructions--check fsm dirs)))
+          (if (member name gptel-agent-instructions--mutating-tools) reason
+            (and (equal name "Read") (gptel-agent-instructions--read-ack args))))))))
+
+(defun gptel-agent-instructions--call-file-tool (fsm tool function &rest values)
+  "Run TOOL's FUNCTION with VALUES in FSM's owner, even after Inspect closes."
+  (let ((callback (and (gptel-tool-async tool) (pop values))))
+    (if (not (gptel-agent-instructions--live-p fsm))
+        (let ((result "Error: Cancelled because the request or its owner is no longer active."))
+          (if callback (funcall callback result) result))
+      (with-current-buffer (plist-get (gptel-fsm-info fsm) :buffer)
+        (let* ((gptel-agent-instructions--request fsm)
+               (result (condition-case err
+                           (gptel-agent-instructions--file-check fsm tool values)
+                         (error (concat "Error: " (error-message-string err))))))
+          (cond (result (if callback (funcall callback result) result))
+                (callback (apply function callback values))
+                (t (apply function values))))))))
+
+(defun gptel-agent-instructions--wrap-tools (fsm)
+  "Run file tools in FSM's owner, even when instruction discovery is off."
+  (let ((info (gptel-agent-instructions--info fsm)))
+    (setf (plist-get info :tools)
+          (mapcar
+           (lambda (tool)
+             (if (or (not (member (gptel-agent--builtin-tool-name tool) gptel-agent-instructions--file-tools))
+                     (memq (gptel-tool-function tool) (plist-get info :agent-instructions-wrapped))) tool
+               (let ((copy (gptel--copy-tool tool)))
+                 (setf (gptel-tool-function copy)
+                       (apply-partially #'gptel-agent-instructions--call-file-tool
+                                        fsm tool (gptel-tool-function tool)))
+                 (push (gptel-tool-function copy) (plist-get info :agent-instructions-wrapped))
+                 copy)))
+           (plist-get info :tools)))))
 
 ;;;###autoload
 (defun gptel-agent-toggle-project-instructions (&optional arg)

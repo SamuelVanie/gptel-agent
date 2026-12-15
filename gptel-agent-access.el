@@ -244,6 +244,47 @@ GUARDED requests also resolve the final symlink of shared instruction files."
          (setq result (plist-get reply :result)))))
     result))
 
+(defun gptel-agent-access--pending-p (fsm call)
+  "Whether CALL is still awaiting a result in FSM's current tool batch."
+  (and (eq (gptel-fsm-state fsm) 'TOOL)
+       (memq call (plist-get (gptel-fsm-info fsm) :tool-use))
+       (not (plist-get call :result))
+       (not (plist-get call :agent-access-used))))
+
+(defun gptel-agent-access--check-directory (name directory)
+  "Require NAME's saved DIRECTORY and canonical target in the current chat."
+  (unless (and (equal default-directory (car directory))
+               (equal (file-truename default-directory) (cdr directory)))
+    (error "%s working directory changed since approval was requested. Submit a fresh call" name)))
+
+(defun gptel-agent-access--check-confirmation (fsm name args)
+  "Recheck NAME and ARGS in FSM's owner after a delayed confirmation."
+  (when-let* ((directory (plist-get (gptel-fsm-info fsm) :agent-file-approval-directory)))
+    (gptel-agent-access--check-directory name directory)
+    ;; Protected confirmations already check the exact named arguments.
+    ;; An unprotected local path can also change in Inspect or via a symlink.
+    (when (and (not gptel-agent-access--approved)
+               (not (gptel-agent-policy-request-ceiling fsm))
+               (gptel-agent-access--outside-p name args fsm))
+      (error "%s target now requires outside approval. Submit a fresh call" name))))
+
+(defun gptel-agent-access--async-approval (fsm call execute)
+  "Deliver errors from EXECUTE to FSM's pending asynchronous CALL once.
+Native gptel catches synchronous tool errors only.  Do not convert an
+error from the result callback itself into another tool result."
+  (lambda (callback &rest supplied)
+    (when (gptel-agent-access--pending-p fsm call)
+      (let* (finished
+             (done (lambda (result)
+                     (unless finished
+                       (setq finished t)
+                       (funcall callback result)))))
+        (condition-case err
+            (apply execute done supplied)
+          (error
+           (if finished (signal (car err) (cdr err))
+             (funcall done (concat "Error: " (error-message-string err))))))))))
+
 (defun gptel-agent-access--approval (fsm pending call)
   "Wrap PENDING's tool with a single-use approval for FSM's CALL."
   (let* ((tool (car pending)) (copy (gptel--copy-tool tool))
@@ -251,8 +292,7 @@ GUARDED requests also resolve the final symlink of shared instruction files."
          (args (copy-tree (cadr pending) t))
          (values (gptel--map-tool-args tool args))
          (owner (plist-get (gptel-fsm-info fsm) :buffer))
-         (directory (buffer-local-value 'default-directory owner))
-         (source (file-truename directory))
+         (directory (plist-get (gptel-fsm-info fsm) :agent-file-approval-directory))
          (guarded (gptel-agent-policy-request-ceiling fsm))
          (paths (with-current-buffer owner (gptel-agent-access--paths name args guarded)))
          (folders (with-current-buffer owner (gptel-agent-access--request-folders name paths)))
@@ -267,17 +307,14 @@ GUARDED requests also resolve the final symlink of shared instruction files."
                    (callback (and (gptel-tool-async tool) (pop supplied)))
                    (result
                     (progn
-                      (unless (and (not used) (not (plist-get call :agent-access-used))
-                                   (gptel-agent-instructions--live-p fsm)
-                                   (eq (gptel-fsm-state fsm) 'TOOL)
-                                   (memq call (plist-get (gptel-fsm-info fsm) :tool-use))
-                                   (not (plist-get call :result)))
+                      (unless (and (not used) (gptel-agent-access--pending-p fsm call)
+                                   (gptel-agent-instructions--live-p fsm))
                         (error "This file-operation approval is no longer pending"))
                       (setq used t)
                       (setf (plist-get call :agent-access-used) t)
                       (with-current-buffer owner
-                        (unless (and (equal supplied values) (equal default-directory directory)
-                                     (equal (file-truename directory) source)
+                        (gptel-agent-access--check-directory name directory)
+                        (unless (and (equal supplied values)
                                      (equal (gptel-agent-access--paths name args guarded) paths)
                                      (or (not links) (equal links (mapcar #'file-symlink-p paths))))
                           (error "Approved operation or target changed; submit a fresh call"))
@@ -285,7 +322,7 @@ GUARDED requests also resolve the final symlink of shared instruction files."
                         ;; but before instruction discovery can defer the call.
                         (cond
                          ((eq gptel-agent-access--remember t)
-                          (setq gptel-agent-access--grant (cons directory source)
+                          (setq gptel-agent-access--grant (copy-tree directory)
                                 gptel-agent-access--folders nil))
                          ((and (member gptel-agent-access--remember folders)
                                (or (not (gptel-agent-access--granted-p))
@@ -293,13 +330,13 @@ GUARDED requests also resolve the final symlink of shared instruction files."
                           (cl-pushnew gptel-agent-access--remember
                                       gptel-agent-access--folders :test #'equal)
                           (unless gptel-agent-access--grant
-                            (setq gptel-agent-access--grant (cons directory source)))))
+                            (setq gptel-agent-access--grant (copy-tree directory)))))
                         (let ((gptel-agent-access--remember nil)
                               (gptel-agent-access--approved paths)
                               (gptel-agent-instructions--request fsm))
                           (when (gptel-agent-instructions--enabled-p fsm)
                             (let ((dirs (gptel-agent-instructions--tool-targets name args)))
-                              (gptel-agent-instructions--select fsm dirs)
+                              (gptel-agent-instructions--extend fsm dirs)
                               (gptel-agent-instructions--records dirs)
                               (when (member name gptel-agent-instructions--mutating-tools)
                                 (gptel-agent-instructions--guard-directories fsm dirs))))
@@ -311,17 +348,32 @@ GUARDED requests also resolve the final symlink of shared instruction files."
               (if callback
                   (unless (eq result :agent-access-async) (funcall callback result))
                 result))))
+    (when (gptel-tool-async tool)
+      (setf (gptel-tool-function copy)
+            (gptel-agent-access--async-approval fsm call (gptel-tool-function copy))))
+    (gptel-agent-policy-request-keep-approval fsm call pending copy)
     (cons copy (cdr pending))))
 
 (defun gptel-agent-access--tool-use (original fsm)
   "Require per-call outside approval when ORIGINAL dispatches FSM."
   (gptel-agent-access--scan fsm)
-  (let* ((info (gptel-fsm-info fsm)) (callback (plist-get info :callback)))
+  (let* ((info (gptel-agent-instructions--info fsm)) (callback (plist-get info :callback)))
     (unwind-protect
         (progn
           (setf (plist-get info :callback)
                 (lambda (response state &rest extra)
                   (when (eq (car-safe response) 'tool-call)
+                    ;; Inspect can replace the pending tool with the request's
+                    ;; original.  Keep the directory on the batch in either case.
+                    (when (and (not (plist-get info :agent-file-approval-directory))
+                               (cl-some (lambda (tool)
+                                          (member (gptel-agent--builtin-tool-name tool)
+                                                  gptel-agent-instructions--file-tools))
+                                        (plist-get info :tools)))
+                      (with-current-buffer (plist-get info :buffer)
+                        (unless (file-remote-p default-directory)
+                          (setf (plist-get info :agent-file-approval-directory)
+                                (cons default-directory (file-truename default-directory))))))
                     (setq response
                           (cons 'tool-call
                                 (mapcar

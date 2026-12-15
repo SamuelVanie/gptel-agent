@@ -107,6 +107,14 @@ Changing this setting affects new review queues only."
 
 (add-hook 'gptel-agent-history-before-restore-hook #'gptel-agent-review--check-owners)
 
+(defun gptel-agent-review-apply (changes &optional owner return-snapshot)
+  "Check ownership of all CHANGES before applying them to disk.
+Use the queue's OWNER for review decisions made outside the chat buffer.
+For direct tool calls, default to the requesting conversation.
+Pass RETURN-SNAPSHOT through to `gptel-agent-edit-apply'."
+  (gptel-agent-review--check-owners changes (or owner (gptel-agent-review--owner)))
+  (gptel-agent-edit-apply changes return-snapshot))
+
 (defun gptel-agent-review--reverse (files)
   "Return changes restoring FILES from their latest revision to originals."
   (mapcar (lambda (file)
@@ -232,7 +240,6 @@ can inspect the new revision before accepting or restoring it."
                        (and file (list (plist-get file :revision) (plist-get file :status))))
           (error "Review changed while preparing %s; reread the file and address current feedback before retrying" path))))
     (when (gptel-agent-review--queue-applied queue)
-      (gptel-agent-review--check-owners changes owner)
       ;; Preparation already uses current disk content.  Import external
       ;; changes before extending the diff, retaining the original baseline.
       ;; Validation still rejects writes racing with preparation or apply.
@@ -243,7 +250,7 @@ can inspect the new revision before accepting or restoring it."
                          (gptel-agent-review--queue-files queue))))
         (setq synced (gptel-agent-review--sync queue files)))
       (condition-case err
-          (setq history (gptel-agent-edit-apply changes t))
+          (setq history (gptel-agent-review-apply changes owner t))
         ((error quit)
          (when synced
            (condition-case nil (gptel-agent-review--refresh queue) (error nil)))
@@ -509,7 +516,7 @@ can inspect the new revision before accepting or restoring it."
     (smv/gptel-ediff-validate queue)
     (if (gptel-agent-review--queue-applied queue)
         (gptel-agent-edit-validate (gptel-agent-review--reverse files))
-      (when changes (gptel-agent-edit-apply changes)))
+      (when changes (gptel-agent-review-apply changes (gptel-agent-review--queue-owner queue))))
     (gptel-agent-review--close queue)))
 
 (defun gptel-agent-review-cancel-all ()

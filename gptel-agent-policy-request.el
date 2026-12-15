@@ -214,6 +214,17 @@ reached final request construction yet.  Capture its existing limits first."
 (defvar gptel-agent-policy--pending (make-hash-table :test #'eq :weakness 'key)
   "Map a protected pending callback to the request that issued it.")
 
+(defun gptel-agent-policy-request-keep-approval (fsm call pending approved)
+  "Keep APPROVED's validation for FSM's CALL if Inspect replaces PENDING's tool.
+Requests with a policy already have an entry, finalized by
+`gptel-agent-policy--export' after outside access wraps the tool."
+  (let ((callback (nth 2 pending)))
+    (unless (gethash callback gptel-agent-policy--pending)
+      (puthash callback
+               (gptel-agent-policy--make-pending
+                :fsm fsm :call call :tool (car pending) :approved approved :exported approved)
+               gptel-agent-policy--pending))))
+
 (defun gptel-agent-policy--guard-confirmation (state selected args)
   "Protect execution of SELECTED with named ARGS for confirmation STATE."
   (let* ((fsm (gptel-agent-policy--pending-fsm state))
@@ -231,12 +242,12 @@ reached final request construction yet.  Capture its existing limits first."
     (setf (gptel-tool-function proxy)
           (lambda (&rest supplied)
             (let (gptel-agent-edit--preflight-changes gptel-agent-edit--preflight-disk-hooks
-                  (callback (and (gptel-tool-async delegate) (pop supplied))))
-              (if (and (eq (gptel-fsm-state fsm) 'TOOL)
-                       (memq call (plist-get (gptel-fsm-info fsm) :tool-use))
-                       (not (plist-get call :result))
-                       (not (gptel-agent-policy--pending-started state))
-                       (eq tool (gptel-agent-policy--tool fsm name))
+                  (callback (and (gptel-tool-async delegate) (pop supplied)))
+                  (pending (and (eq (gptel-fsm-state fsm) 'TOOL)
+                                (memq call (plist-get (gptel-fsm-info fsm) :tool-use))
+                                (not (plist-get call :result))
+                                (not (gptel-agent-policy--pending-started state)))))
+              (if (and pending (eq tool (gptel-agent-policy--tool fsm name))
                        (equal supplied (gptel--map-tool-args tool named))
                        (gptel-agent-policy--check fsm tool named)
                        ;; An edit may introduce a new outside operation after
@@ -253,9 +264,12 @@ reached final request construction yet.  Capture its existing limits first."
                      (setf (gptel-agent-policy--pending-started state) t)
                      (apply (gptel-tool-function delegate)
                             (if callback (cons callback supplied) supplied))))
-                (plist-put call :error t)
-                (let ((denial (gptel-agent-policy--denial name)))
-                  (if callback (funcall callback denial) denial))))))
+                ;; A second click must not finish an in-flight asynchronous
+                ;; call with a denial, or deliver to a later batch.
+                (when (or pending (not callback))
+                  (plist-put call :error t)
+                  (let ((denial (gptel-agent-policy--denial name)))
+                    (if callback (funcall callback denial) denial)))))))
     proxy))
 
 (defun gptel-agent-policy--export (pending)
@@ -272,7 +286,13 @@ reached final request construction yet.  Capture its existing limits first."
   "Guard TOOL and named ARGS for a pending CALLBACK if its request is protected.
 Use this before adding a known dispatcher's own wrapper to an edited tool."
   (if-let* ((state (gethash callback gptel-agent-policy--pending)))
-      (gptel-agent-policy--guard-confirmation state tool args)
+      ;; With no policy, the original outside wrapper already checks the
+      ;; exact arguments and resolved targets.  Restore it after Inspect.
+      (if (and (not (gptel-agent-policy-request-ceiling (gptel-agent-policy--pending-fsm state)))
+               (or (eq tool (gptel-agent-policy--pending-tool state))
+                   (eq tool (gptel-agent-policy--pending-approved state))))
+          (gptel-agent-policy--pending-approved state)
+        (gptel-agent-policy--guard-confirmation state tool args))
     tool))
 
 (defun gptel-agent-policy--accept (arguments)

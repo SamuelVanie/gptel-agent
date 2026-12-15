@@ -686,7 +686,13 @@
             (kill-buffer child)
             (with-temp-buffer
               (gptel-review-test--submit "Edit" '(:mode "replace" :file_path "one" :old_str "old" :new_str "other"))
-              (should (= 1 (length (gptel-agent-review--queue-files gptel-agent-review--queue)))))
+              (should (= 1 (length (gptel-agent-review--queue-files gptel-agent-review--queue))))
+              ;; Both queues can stage proposals, but neither can write over
+              ;; another conversation's open review, even if it is staged.
+              (gptel-review-test--in-queue
+                (gptel-agent-review-accept-all)
+                (should-error (gptel-agent-review-done) :type 'user-error))
+              (should (equal (gptel-edit-test--read "one") "old\n")))
             (should (= 1 (length (gptel-agent-review--queue-files gptel-agent-review--queue))))
             (gptel-review-test--in-queue (gptel-agent-review-accept-all) (gptel-agent-review-done))
             (should (equal (gptel-edit-test--read "one") "parent\nchild")))

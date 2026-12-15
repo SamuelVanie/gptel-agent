@@ -32,7 +32,7 @@ before changing it.  Snapshots are retained until explicitly deleted."
   "Minimum seconds between automatic saves of the same chat.
 Edits do not reset this interval, so continuous streaming cannot starve a
 chat.  Failed writes also wait this interval before automatic retry.
-Manual saving, buffer killing and Emacs shutdown bypass it."
+Manual saving, leaving a chat mode, buffer killing and Emacs shutdown bypass it."
   :type 'number :group 'gptel-agent)
 
 (defcustom gptel-agent-session-batch-size 4
@@ -59,8 +59,8 @@ demand with `gptel-agent-session-generate-title'."
   "gptel preset used to generate session titles.
 Like `gptel-agent-preset', this can be a preset name or a plist with keys
 such as :backend and :model.  Nil uses the chat's backend and model.
-Tools, attached context and prompt transforms are disabled for title
-requests, which always use a dedicated title-generation system prompt."
+Tools, project instructions, attached context and prompt transforms are
+disabled for title requests, which use a dedicated system prompt."
   :type '(choice (const :tag "Chat's model" nil)
                  (symbol :tag "Name of preset")
                  (plist :tag "Preset plist spec"))
@@ -312,6 +312,8 @@ Return (START ROLE TEXT), skipping tool, reasoning and ignored regions."
                    preset (lambda (symbol value) (set (make-local-variable symbol) value))))
                 (setq-local gptel-mode nil gptel-tools nil gptel-use-tools nil
                             gptel-use-context nil gptel-context nil
+                            ;; Discovery also runs at WAIT without transforms.
+                            gptel-agent-use-project-instructions nil
                             gptel-include-reasoning nil gptel-track-media nil
                             gptel-prompt-transform-functions nil
                             gptel-post-request-hook nil)
@@ -358,7 +360,7 @@ Uses `gptel-agent-session-title-context-function' and
 
 (defun gptel-agent-session--mark-dirty (&rest _)
   "Enqueue the current registered chat once, without inspecting its text."
-  (when (and gptel-agent-session-mode gptel-agent-session--id
+  (when (and gptel-agent-session-mode gptel-mode gptel-agent-session--id
              (not gptel-agent-session-managed-externally) (not gptel-agent-session--excluded)
              (not gptel-agent-session--restoring)
              (not (eq (current-buffer) gptel-agent-session--closing)))
@@ -951,6 +953,37 @@ with a prefix argument to `gptel-agent-session-save'."
     (unless choices (user-error "No saved discussion sessions"))
     (cdr (assoc (completing-read (or prompt "Restore discussion family: ") choices nil t) choices))))
 
+(defun gptel-agent-session--bounded-fence-map (start end)
+  "Fold START through END and return TAB controls using those exact bounds."
+  (let* ((fold (make-overlay start end))
+         (toggle (lambda ()
+                   (interactive)
+                   (let ((hide (not (overlay-get fold 'invisible))))
+                     (overlay-put fold 'invisible hide)
+                     (overlay-put fold 'before-string
+                                  (and hide (propertize "..." 'face 'shadow)))))))
+    (overlay-put fold 'evaporate t)
+    (funcall toggle)
+    (define-keymap :parent gptel--markdown-block-map "TAB" toggle "<tab>" toggle)))
+
+(defun gptel-agent-session--fold-markdown-tool (opening start end)
+  "Fold the tool at OPENING from its first newline START through END.
+Use native cycling when it finds the saved closing fence.  gptel 0.9.9.6
+can miss a longer fence or stop at an unlabelled embedded code block."
+  (let ((hidden (invisible-p start)))
+    (unless hidden
+      (save-excursion
+        (save-restriction
+          ;; The older matcher requires a newline after the closing fence.
+          (narrow-to-region opening (min (point-max) (1+ end)))
+          (goto-char opening)
+          (gptel-markdown-cycle-block))))
+    (let ((fold (cdr (get-char-property-and-overlay start 'invisible))))
+      (if (and fold (= (overlay-start fold) start) (= (overlay-end fold) end))
+          gptel--markdown-block-map
+        (when (and fold (not hidden)) (delete-overlay fold))
+        (gptel-agent-session--bounded-fence-map start end)))))
+
 (defun gptel-agent-session--fold-tool-blocks (bounds)
   "Fold restored tool blocks identified by gptel BOUNDS.
 Restore Markdown fence keymaps too, so TAB can reopen the blocks."
@@ -962,16 +995,16 @@ Restore Markdown fence keymaps too, so TAB can reopen the blocks."
         (if (derived-mode-p 'org-mode)
             (when (looking-at-p "[ \t]*#\\+begin_tool\\_>")
               (org-fold-hide-block-toggle t t))
-          (when (looking-at-p "``` ?tool\\_>")
-            (put-text-property (point) (line-end-position)
-                               'keymap gptel--markdown-block-map)
-            (unless (get-char-property (line-end-position) 'invisible)
-              (gptel-markdown-cycle-block))
-            (goto-char (cadr bound))
-            (forward-line 1)
-            (when (looking-at-p "```[ \t]*$")
-              (put-text-property (point) (line-end-position)
-                                 'keymap gptel--markdown-block-map))))))))
+          (when (looking-at (rx (group (>= 3 "`")) (* blank) "tool" symbol-end))
+            (let ((fence (match-string-no-properties 1))
+                  (opening (point)) (start (line-end-position)))
+              (goto-char (cadr bound))
+              (forward-line 1)
+              (when (looking-at-p (concat "^" fence "[ \t]*$"))
+                (let ((map (gptel-agent-session--fold-markdown-tool
+                            opening start (line-end-position))))
+                  (put-text-property opening start 'keymap map)
+                  (put-text-property (point) (line-end-position) 'keymap map))))))))))
 
 (defun gptel-agent-session--restored-name (name id previous child)
   "Return NAME with its restored family ID and a main marker unless CHILD.
@@ -1394,15 +1427,26 @@ approval callbacks cannot survive a restart and are never replayed."
                  gptel-agent-session--buffers)))))
 
 (defun gptel-agent-session--before-kill ()
-  "Save before local kill hooks clear ownership and inboxes."
+  "Save before teardown clears chat settings, ownership and inboxes."
   (when (and gptel-agent-session-mode (not gptel-agent-session--restoring)
              gptel-agent-session--id (gptel-agent-session--eligible-p (current-buffer)))
     (let ((gptel-agent-session-auto-title nil))
       (unless (gptel-agent-session--save-buffer (current-buffer))
-        (user-error "Chat could not be saved; retry or disable session mode before killing it")))
+        (user-error "Could not save this chat.  Retry or disable session mode")))
     (remhash (current-buffer) gptel-agent-session--dirty)
     (gptel-agent-session--stop-if-clean))
   t)
+
+(defun gptel-agent-session--before-mode-change ()
+  "Stage pending edits while the chat still has its original settings."
+  (when (gethash (current-buffer) gptel-agent-session--dirty)
+    (gptel-agent-session--before-kill)))
+
+(defun gptel-agent-session--before-gptel-mode (&optional arg)
+  "Save pending edits if ARG will disable `gptel-mode'.
+By the time `gptel-mode-hook' runs the chat is already ineligible."
+  (when (and gptel-mode (or (eq arg 'toggle) (and (numberp arg) (< arg 1))))
+    (gptel-agent-session--before-mode-change)))
 
 (defun gptel-agent-session--unregister ()
   "Release references only after kill queries have agreed to close this chat."
@@ -1419,6 +1463,7 @@ approval callbacks cannot survive a restart and are never replayed."
 
 (defconst gptel-agent-session--advice
   '((rename-buffer :after gptel-agent-session--changed)
+    (gptel-mode :before gptel-agent-session--before-gptel-mode)
     (gptel-send :after gptel-agent-session--changed)
     (gptel--handle-wait :after gptel-agent-session--sent)
     (gptel-agent-discussion--create :filter-return gptel-agent-session--created)
@@ -1479,6 +1524,7 @@ family on demand; enabling this mode never opens archives or starts requests."
             (dolist (symbol (append gptel-agent-session--settings '(gptel-backend gptel-tools default-directory)))
               (add-variable-watcher symbol #'gptel-agent-session--setting-changed))
             (add-hook 'gptel-mode-hook #'gptel-agent-session--changed)
+            (add-hook 'change-major-mode-hook #'gptel-agent-session--before-mode-change)
             (add-hook 'clone-buffer-hook #'gptel-agent-session--track-clone)
             (add-hook 'kill-buffer-query-functions #'gptel-agent-session--before-kill)
             (add-hook 'kill-buffer-hook #'gptel-agent-session--unregister t)
@@ -1496,6 +1542,7 @@ family on demand; enabling this mode never opens archives or starts requests."
     (dolist (symbol (append gptel-agent-session--settings '(gptel-backend gptel-tools default-directory)))
       (remove-variable-watcher symbol #'gptel-agent-session--setting-changed))
     (remove-hook 'gptel-mode-hook #'gptel-agent-session--changed)
+    (remove-hook 'change-major-mode-hook #'gptel-agent-session--before-mode-change)
     (remove-hook 'clone-buffer-hook #'gptel-agent-session--track-clone)
     (remove-hook 'kill-buffer-query-functions #'gptel-agent-session--before-kill)
     (remove-hook 'kill-buffer-hook #'gptel-agent-session--unregister)

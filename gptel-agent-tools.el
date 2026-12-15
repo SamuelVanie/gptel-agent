@@ -65,6 +65,7 @@
 (declare-function gptel-agent-discussion--inbox-p "gptel-agent-discussion")
 (declare-function gptel-agent-discussion--cancel-descendants "gptel-agent-discussion")
 (declare-function gptel-agent-chat--localize "gptel-agent-chat")
+(declare-function gptel-agent-review-apply "gptel-agent-review")
 (autoload 'gptel-agent--directory-registry "gptel-agent")
 (autoload 'gptel-agent-chat--main-p "gptel-agent-chat")
 (declare-function gptel-agent--agent-plist "gptel-agent")
@@ -1357,14 +1358,19 @@ diagnostics."
 ;;; Filesystem tools
 ;;;; Make directories
 ;;;; Writing to files
-(defun gptel-agent--edit-files-preview-setup (arg-values _info)
-  "Preview Edit ARG-VALUES using the same validation as execution."
+(defun gptel-agent--preview-changes (info name args)
+  "Prepare NAME and ARGS in INFO's requesting chat before rendering the preview."
+  (with-current-buffer (or (plist-get info :buffer) (current-buffer))
+    (gptel-agent-edit-prepare name args)))
+
+(defun gptel-agent--edit-files-preview-setup (arg-values info)
+  "Preview Edit ARG-VALUES for INFO using the same validation as execution."
   (pcase-let ((`(,mode ,file ,root ,old ,new ,operations) arg-values)
               (from (point)))
     (insert (format "Edit %s\n" mode))
-    (dolist (change (gptel-agent-edit-prepare
-                    "Edit" (list :mode mode :file_path file :root_directory root
-                                 :old_str old :new_str new :operations operations)))
+    (dolist (change (gptel-agent--preview-changes
+                     info "Edit" (list :mode mode :file_path file :root_directory root
+                                       :old_str old :new_str new :operations operations)))
       (let ((before (plist-get change :before)) (after (plist-get change :after)))
         (insert (format "%s%s\n" (plist-get change :path)
                         (gptel-agent-edit--change-label before after)))
@@ -1408,16 +1414,16 @@ diagnostics."
 
 (defun gptel-agent--edit-files (mode &optional file-path root-directory old-str new-str operations)
   "Apply explicit Edit MODE to FILE-PATH or ROOT-DIRECTORY."
-  (gptel-agent-edit-apply
+  (gptel-agent-review-apply
    (gptel-agent-edit-prepare
     "Edit" (list :mode mode :file_path file-path :root_directory root-directory
                  :old_str old-str :new_str new-str :operations operations))))
 
-(defun gptel-agent--insert-in-file-preview-setup (arg-values _info)
-  "Preview Insert ARG-VALUES with the separators used by execution."
+(defun gptel-agent--insert-in-file-preview-setup (arg-values info)
+  "Preview Insert ARG-VALUES for INFO with the separators used by execution."
   (pcase-let* ((`(,path ,line ,new) arg-values)
-               (change (car (gptel-agent-edit-prepare
-                             "Insert" (list :file_path path :line_number line :new_str new))))
+               (change (car (gptel-agent--preview-changes
+                             info "Insert" (list :file_path path :line_number line :new_str new))))
                (before (plist-get change :before))
                (after (plist-get change :after))
                (face-bg (gptel-agent--block-bg))
@@ -1425,7 +1431,7 @@ diagnostics."
                (from (point)))
     (insert "("
             (propertize "insert_into_file " 'font-lock-face 'font-lock-keyword-face)
-            (propertize (format "%S" path) 'font-lock-face 'font-lock-constant-face)
+            (propertize (format "%S" (plist-get change :path)) 'font-lock-face 'font-lock-constant-face)
             ")\n")
     (insert
      (with-temp-buffer
@@ -1459,20 +1465,21 @@ diagnostics."
 (defun gptel-agent--insert-in-file (path line-number new-str)
   "Insert NEW-STR on a new line after LINE-NUMBER in PATH.
 Use 0 to prepend lines and -1 to append text verbatim."
-  (gptel-agent-edit-apply
+  (gptel-agent-review-apply
    (gptel-agent-edit-prepare
     "Insert" (list :file_path path :line_number line-number :new_str new-str))))
 
-(defun gptel-agent--write-file-preview-setup (arg-values _info)
-  "Preview a Write call with ARG-VALUES (file-path content)."
-  (pcase-let ((`(,file ,content) arg-values) (from (point)))
-    (gptel-agent-edit-prepare "Write" (list :file_path file :content content))
-    (insert (format "Write %S\n%s\n" file content))
+(defun gptel-agent--write-file-preview-setup (arg-values info)
+  "Preview a Write call with ARG-VALUES (file-path content) for INFO."
+  (pcase-let* ((`(,file ,content) arg-values) (from (point))
+               (change (car (gptel-agent--preview-changes
+                             info "Write" (list :file_path file :content content)))))
+    (insert (format "Write %S\n%s\n" (plist-get change :path) content))
     (gptel-agent--confirm-overlay from (point) t)))
 
 (defun gptel-agent--write-file (file-path content)
   "Write complete CONTENT to FILE-PATH, creating missing parent directories."
-  (gptel-agent-edit-apply
+  (gptel-agent-review-apply
    (gptel-agent-edit-prepare "Write" (list :file_path file-path :content content))))
 
 (defun gptel-agent--check-tool-results-parents (directory)

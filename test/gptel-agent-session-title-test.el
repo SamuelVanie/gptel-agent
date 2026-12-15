@@ -392,6 +392,39 @@
       (should-not (equal (buffer-name other) (buffer-name)))
       (should (equal "Shared title" gptel-agent-session--title)))))
 
+(ert-deftest gptel-agent-session-title-omits-project-instructions-at-dispatch ()
+  (gptel-agent-session-test--with-store
+    (let ((gptel-agent-use-project-instructions t)
+          (gptel-agent-session-auto-title t)
+          (backend (gptel-make-openai "separate-title" :key "unused" :models '(small)))
+          requests)
+      (with-current-buffer (gptel-agent-session-test--buffer " *private-chat*" "First prompt")
+        (setq-local default-directory (file-name-as-directory gptel-agent-session-directory)
+                    gptel-agent-use-project-instructions nil
+                    gptel-use-curl t
+                    gptel-agent-session-title-preset '(:backend "separate-title" :model small))
+        (with-temp-file "AGENTS.md" (insert "PRIVATE-PROJECT-RULE"))
+        (insert (propertize "Last response" 'gptel 'response))
+        (gptel-agent-session-mode 1)
+        ;; Capture after the WAIT advice has assembled the outgoing payload.
+        (cl-letf (((symbol-function 'gptel-curl-get-response)
+                   (lambda (fsm) (push fsm requests)))
+                  ((symbol-function 'gptel--url-get-response)
+                   (lambda (&rest _) (ert-fail "Unexpected URL transport"))))
+          (dolist (action '(gptel-agent-session-save gptel-agent-session-generate-title))
+            (funcall action)
+            (should (= (length requests) 1))
+            (let* ((fsm (pop requests))
+                   (data (gptel-agent-workers-test--data fsm)))
+              (should (eq backend (plist-get (gptel-fsm-info fsm) :backend)))
+              (should (string-match-p "First prompt" data))
+              (should (string-match-p "Last response" data))
+              (should-not (string-match-p (rx (or "AGENTS.md" "PRIVATE-PROJECT-RULE")) data))
+              (should-not (string-match-p (regexp-quote (file-truename default-directory)) data))
+              (gptel-agent-workers-test--answer fsm "Private chat title")))
+          (should-not gptel-agent-use-project-instructions)
+          (should (default-value 'gptel-agent-use-project-instructions)))))))
+
 (ert-deftest gptel-agent-session-title-real-request-completes-without-chat-mutation ()
   (gptel-agent-session-test--with-store
     (gptel-agent-discussion-test--with-chat

@@ -482,6 +482,34 @@
        (should (string-match-p "data.txt" (gptel-agent-instructions-test--payload fsm)))
        (should (equal (buffer-local-value 'default-directory parent) front))))))
 
+(ert-deftest gptel-agent-access-stale-async-approval-finishes-once-without-grant ()
+  (dolist (name '("Grep" "Glob"))
+    (gptel-agent-access-test--with-project
+      (setq fsm (gptel-agent-instructions-test--request parent))
+      (let* ((calls (gptel-agent-access-test--ask
+                     fsm name (if (equal name "Grep")
+                                  (list :path back :regex "OUTSIDE-CONTENT")
+                                (list :root_directory back :pattern "*.txt"))))
+             (done (nth 2 (car calls))) results)
+        (should (eq (gptel-fsm-state fsm) 'TOOL))
+        (setf (nth 2 (car calls))
+              (lambda (result) (push result results) (funcall done result)))
+        (with-current-buffer parent (cd root))
+        (cl-letf (((symbol-function 'gptel-agent--grep)
+                   (lambda (&rest _) (ert-fail "Executed stale Grep")))
+                  ((symbol-function 'gptel-agent--glob)
+                   (lambda (&rest _) (ert-fail "Executed stale Glob"))))
+          (gptel-agent-allow-outside-access calls)
+          ;; A retained approval cannot deliver a second result to a later round.
+          (gptel-agent-allow-outside-access calls))
+        (should (= (length results) 1))
+        (should (string-match-p "Error: .*changed.*fresh call" (car results)))
+        (should (eq (gptel-fsm-state fsm) 'WAIT))
+        (should (= 2 (length requests)))
+        (should (string-search (car results) (gptel-agent-instructions-test--payload fsm)))
+        (should-not (buffer-local-value 'gptel-agent-access--grant parent))
+        (should-not (buffer-local-value 'gptel-agent-access--folders parent))))))
+
 (ert-deftest gptel-agent-access-api-without-pre-tool-still-asks ()
   (gptel-agent-access-test--with-project
    (with-current-buffer parent

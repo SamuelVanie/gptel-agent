@@ -311,6 +311,60 @@
       (gptel-agent-session-save)
       (should-not (gptel-agent-session--catalog)))))
 
+(ert-deftest gptel-agent-session-checkpoint-saves-pending-edits-before-mode-change ()
+  (dolist (change (list (lambda () (gptel-mode -1))
+                        (lambda () (call-interactively #'gptel-mode))
+                        (lambda () (gptel-mode 'toggle))
+                        #'fundamental-mode))
+    (gptel-agent-session-test--with-store
+      (let ((chat (gptel-agent-session-test--buffer " *changing-chat*" "Saved")) id)
+        (gptel-agent-session-mode 1)
+        (gptel-agent-session-save)
+        (with-current-buffer chat
+          (setq id gptel-agent-session--id)
+          (setq-local gptel-temperature 0.3)
+          (insert " pending edit")
+          (funcall change)
+          (should-not gptel-mode)
+          (should (equal "Saved pending edit" (gptel-agent-session-checkpoint-test--text chat)))
+          (insert " outside chat"))
+        (kill-buffer chat)
+        (with-current-buffer (gptel-agent-session-restore id)
+          (should (equal "Saved pending edit" (buffer-string)))
+          (should (eq major-mode 'text-mode))
+          (should (= gptel-temperature 0.3)))))))
+
+(ert-deftest gptel-agent-session-checkpoint-mode-change-respects-ownership ()
+  (dolist (change (list (lambda () (gptel-mode 0)) #'fundamental-mode))
+    (dolist (reason '(external excluded disabled))
+      (gptel-agent-session-test--with-store
+        (let ((chat (gptel-agent-session-test--buffer " *unmanaged-chat*" "Saved")) id)
+          (gptel-agent-session-mode 1)
+          (gptel-agent-session-save)
+          (with-current-buffer chat
+            (setq id gptel-agent-session--id)
+            (when (eq reason 'disabled) (gptel-agent-session-mode -1))
+            (insert " private edit")
+            (pcase reason
+              ('external (setq-local gptel-agent-session-managed-externally t))
+              ('excluded (gptel-agent-session--exclude)))
+            (funcall change))
+          (kill-buffer chat)
+          (should (equal "Saved" (plist-get (gptel-agent-session--read id) :text))))))))
+
+(ert-deftest gptel-agent-session-checkpoint-mode-change-keeps-failed-edits-retryable ()
+  (dolist (change (list (lambda () (gptel-mode 0)) #'fundamental-mode))
+    (gptel-agent-session-test--with-store
+      (gptel-agent-session-mode 1)
+      (with-current-buffer (gptel-agent-session-test--buffer " *unsaved-chat*" "Unsaved")
+        (cl-letf (((symbol-function 'gptel-agent-session--write)
+                   (lambda (&rest _) (error "Simulated write failure"))))
+          (should-error (funcall change) :type 'user-error))
+        (should gptel-mode)
+        (should (gethash (current-buffer) gptel-agent-session--dirty))
+        (funcall change)
+        (should (equal "Unsaved" (gptel-agent-session-checkpoint-test--text (current-buffer))))))))
+
 (ert-deftest gptel-agent-session-checkpoint-disabled-chat-does-not-strand-dirty-work ()
   (gptel-agent-session-test--with-store
     (let ((buffer (gptel-agent-session-test--buffer " *disabled-dirty-chat*" "Committed")))

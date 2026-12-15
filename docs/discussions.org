@@ -322,8 +322,8 @@ a string from the current chat narrowed to sent history, or =nil= to skip
 generation. It is not called for a draft-only chat, including on explicit
 title generation. Saved sessions retain the sent-message boundary across
 restarts.
-Title requests always use a dedicated system prompt with tools, attached
-context and prompt transforms disabled.
+Title requests always use a dedicated system prompt with tools, project
+instruction discovery, attached context and prompt transforms disabled.
 
 ** Browsing and deleting saved chats
 
@@ -398,10 +398,11 @@ Failed writes wait the save interval before retrying automatically.
 The time budget is soft because a single large transcript must finish its
 atomic write; publication also processes the family's small manifest. Manual
 saving and normal Emacs shutdown flush pending families without the autosave
-interval. Killing a chat stages its final contents and keeps its place in the
-family, even if other members still await saving. Changes after the last
-complete checkpoint can be lost after a crash or forced shutdown; incomplete
-staging never replaces that checkpoint.
+interval. Disabling =gptel-mode= or changing major mode stages pending edits
+before the chat loses its settings. Killing a chat stages its final contents
+and keeps its place in the family, even if other members still await saving.
+Changes after the last complete checkpoint can be lost after a crash or forced
+shutdown. Incomplete staging never replaces that checkpoint.
 
 =gptel-agent-session-directory= defaults to =gptel-agent/sessions/= beneath
 =user-emacs-directory=. Storage is local, with private directory/file

@@ -303,6 +303,61 @@
           (should (string-match-p "Finish the review" (plist-get call :result)))))
       (should (equal (gptel-edit-test--read "one") "new\n")))))
 
+(ert-deftest gptel-review-staged-done-respects-other-conversations-live-review ()
+  (gptel-review-test--with-files '(("one" . "original") ("two" . "other"))
+    (let ((owner (current-buffer)))
+      (let ((gptel-agent-review-apply-immediately t))
+        (gptel-review-test--submit "Write" '(:file_path "one" :content "live"))
+        (gptel-review-test--in-queue (gptel-agent-review-accept-all)))
+      (with-temp-buffer
+        ;; Staging is private.  Done must check the entire proposal before
+        ;; writing even the first, uncontested file or recording any history.
+        (gptel-review-test--submit
+         "Edit" '(:mode "batch" :root_directory "."
+                  :operations [(:operation "write" :file_path "two" :content "first")
+                               (:operation "write" :file_path "one" :content "second")]))
+        (gptel-review-test--in-queue
+          (gptel-agent-review-accept-all)
+          (let ((err (should-error (gptel-agent-review-done) :type 'user-error)))
+            (should (string-match-p "Finish the review" (error-message-string err)))))
+        (should (equal (gptel-edit-test--read "two") "other"))
+        (should (equal (gptel-edit-test--read "one") "live"))
+        (should (= (length (gptel-agent-history--entries)) 1))
+        (should (eq (plist-get (gptel-review-test--file 2) :status) 'accepted))
+        (with-current-buffer owner
+          (gptel-review-test--in-queue
+            (gptel-agent-review-refresh)
+            (gptel-agent-review-cancel-all)))
+        (should (equal (gptel-edit-test--read "one") "original"))
+        ;; The stale proposal still cannot overwrite the restored file.
+        (gptel-review-test--in-queue (should-error (gptel-agent-review-done)))
+        (should (equal (gptel-edit-test--read "two") "other"))))))
+
+(ert-deftest gptel-review-confirmation-off-checks-every-target-before-writing ()
+  (dolist (immediate '(nil t))
+    (gptel-review-test--with-files '(("one" . "original") ("two" . "other"))
+      (let ((gptel-agent-review-apply-immediately immediate))
+        (gptel-review-test--submit "Write" '(:file_path "one" :content "draft")))
+      (make-symbolic-link "one" "alias")
+      (with-temp-buffer
+        (pcase-dolist
+            (`(,name ,args)
+             '(("Write" (:file_path "alias" :content "overwrite"))
+               ("Insert" (:file_path "one" :line_number -1 :new_str "tail"))
+               ("Edit" (:mode "batch" :root_directory "."
+                        :operations [(:operation "write" :file_path "two" :content "first")
+                                     (:operation "delete" :file_path "one")]))))
+          (let ((call (gptel-edit-test--dispatch name args nil)))
+            (should (string-match-p "Finish the review" (plist-get call :result)))))
+        (should-not gptel-agent-review--queue))
+      (should (equal (gptel-edit-test--read "one") (if immediate "draft" "original")))
+      (should (equal (gptel-edit-test--read "two") "other"))
+      (should (= (length (gptel-agent-history--entries)) (if immediate 1 0)))
+      (gptel-review-test--in-queue (gptel-agent-review-cancel-all))
+      (with-temp-buffer
+        (gptel-edit-test--dispatch "Write" '(:file_path "one" :content "released") nil))
+      (should (equal (gptel-edit-test--read "one") "released")))))
+
 (ert-deftest gptel-history-symlink-deletion-restores-the-link ()
   (dolist (batch '(nil t))
     (gptel-edit-test--with-files '(("target" . "original\n"))

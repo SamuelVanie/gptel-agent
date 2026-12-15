@@ -6,6 +6,8 @@
 (require 'gptel-agent-followup-test)
 (require 'gptel-ollama)
 
+(declare-function gptel--make-bedrock "gptel-bedrock")
+
 (defvar gptel-agent-instructions-test--backend nil)
 
 (defun gptel-agent-instructions-test--write (path text)
@@ -187,6 +189,102 @@
                                     (gptel-agent-instructions-test--payload fsm)))
         (should (string-match-p "Loaded project instruction source"
                                 (gptel-agent-instructions-test--payload fsm)))))))
+
+(ert-deftest gptel-agent-instructions-bedrock-native-system-blocks ()
+  (skip-unless (require 'gptel-bedrock nil t))
+  (let ((gptel-agent-instructions-test--backend
+         (gptel--make-bedrock :name "instruction-blocks" :models '(test))))
+    (dolist (prompt '(nil "BASE-PROMPT"))
+      (gptel-agent-instructions-test--with-project
+        (with-current-buffer parent
+          (setq-local gptel-system-prompt prompt gptel-cache '(system)))
+        (setq fsm (gptel-agent-instructions-test--request parent))
+        (let ((info (gptel-fsm-info fsm))
+              (base (when prompt [(:text "BASE-PROMPT") (:cachePoint (:type "default"))])))
+          ;; Exercise tool-result insertion and a retry with a changed source.
+          (gptel--parse-response
+           (plist-get info :backend)
+           `(:output (:message (:role "assistant"
+                               :content [(:toolUse (:toolUseId "read" :name "Read"
+                                                    :input (:file_path ,(concat front "AGENTS.md"))))])))
+           info)
+          (gptel--fsm-transition fsm 'TYPE)
+          (gptel--fsm-transition fsm)
+          (gptel-agent-instructions-test--write (concat front "AGENTS.md") "FRONT-REFRESHED")
+          (gptel--handle-wait fsm)
+          (should (= (length requests) 3))
+          (dolist (data requests)
+            (let* ((system (plist-get data :system))
+                   (block (aref system (length base))))
+              (should (equal (substring system 0 (length base)) (or base [])))
+              (should (= (length system) (1+ (length base))))
+              (should (equal (car block) :text))
+              (should (= 2 (length block)))
+              (should (= 1 (gptel-agent-workers-test--count "ROOT-INSTRUCTION" (cadr block))))
+              (should (cl-every (lambda (m) (member (plist-get m :role) '("user" "assistant")))
+                                (plist-get data :messages)))))
+          (let ((latest (car requests)))
+            (should (string-search "FRONT-REFRESHED" (gptel--json-encode (plist-get latest :system))))
+            (should-not (string-search "FRONT-INSTRUCTION" (gptel--json-encode latest)))
+            (should (string-search "FRONT-INSTRUCTION" (gptel--json-encode (cadr requests))))
+            (should (string-search "Loaded project instruction source" (gptel--json-encode latest)))
+            (with-current-buffer parent (gptel-agent-toggle-project-instructions -1))
+            (gptel--handle-wait fsm)
+            (should (equal (plist-get (car requests) :messages) (plist-get latest :messages)))
+            (if prompt
+                (should (equal (plist-get (car requests) :system) base))
+              (should-not (plist-member (car requests) :system)))))))))
+
+(ert-deftest gptel-agent-instructions-outside-approvals-select-one-batch ()
+  (let ((gptel-agent-instructions-test--backend
+         (gptel-make-openai-responses "instruction-batches" :key "unused" :models '(test))))
+    (gptel-agent-instructions-test--with-project
+      (cl-letf (((symbol-function 'project-current) (lambda (&rest _) nil)))
+        (with-current-buffer parent (cd front))
+        (setq fsm (gptel-agent-instructions-test--request parent))
+        (let ((info (gptel-fsm-info fsm)) (id 0) pending)
+          (setf (plist-get info :callback)
+                (lambda (response _info)
+                  (when (eq (car-safe response) 'tool-call)
+                    (setq pending (cdr response)))))
+          (cl-labels
+              ((request-reads (&rest dirs)
+                 (setq pending nil)
+                 (gptel--parse-response
+                  (plist-get info :backend)
+                  (list :output
+                        (cl-map 'vector
+                                (lambda (dir)
+                                  (list :type "function_call" :name "Read"
+                                        :call_id (format "read-%d" (cl-incf id))
+                                        :arguments (gptel--json-encode
+                                                    (list :file_path (concat dir "AGENTS.md")))))
+                                dirs))
+                  info)
+                 (gptel--fsm-transition fsm 'TYPE)
+                 (gptel--fsm-transition fsm)
+                 (should (eq (gptel-fsm-state fsm) 'TOOL)))
+               (approve (count expected)
+                 (should (= (length pending) count))
+                 (gptel--accept-tool-calls pending)
+                 (should (eq (gptel-fsm-state fsm) 'WAIT))
+                 (let ((block (plist-get (car requests) :instructions)))
+                   (dolist (text '("ROOT-INSTRUCTION" "FRONT-INSTRUCTION" "BACK-INSTRUCTION"))
+                     (should (= (gptel-agent-workers-test--count text block)
+                                (if (member text expected) 1 0)))))))
+            (request-reads root back)
+            ;; Both scopes remain undiscovered until approved.
+            (should (equal (mapcar #'car (buffer-local-value 'gptel-agent-instructions--registry parent))
+                           (list (concat front "AGENTS.md"))))
+            (approve 2 '("ROOT-INSTRUCTION" "BACK-INSTRUCTION"))
+            (should (= 2 (gptel-agent-workers-test--count
+                          "Loaded project instruction source" (gptel--json-encode (car requests)))))
+            ;; A later outside-only batch replaces the earlier selection.
+            (request-reads back)
+            (approve 1 '("BACK-INSTRUCTION"))
+            ;; A mixed batch also keeps the scopes discovered before approval.
+            (request-reads front root)
+            (approve 1 '("FRONT-INSTRUCTION" "ROOT-INSTRUCTION"))))))))
 
 (ert-deftest gptel-agent-instructions-cross-scope-edit-requires-new-proposal ()
   (dolist (review '(nil t))
