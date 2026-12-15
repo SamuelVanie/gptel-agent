@@ -3,7 +3,7 @@
 ;; Copyright (C) 2025 Karthik Chikmagalur
 
 ;; Version: 0.0.1
-;; Package-Requires: ((emacs "29.1") (compat "30.1.0.0") (gptel "0.9.9.6") (yaml "1.2.0") (orderless "1.1"))
+;; Package-Requires: ((emacs "29.1") (gptel "0.9.9.6"))
 ;; Keywords: comm
 ;; URL: https://github.com/karthink/gptel-agent
 
@@ -66,7 +66,6 @@
 ;;
 ;;; Code:
 
-(require 'compat)
 (require 'thunk)
 (require 'gptel)
 (require 'gptel-agent-tools)
@@ -259,8 +258,6 @@ Warn once for each invalid file version and omit it from discovery."
      ((plist-member entry slot)
       (cons (plist-get entry :name) (plist-get entry slot)))
      (t
-      ;; A missing parser is an installation error affecting every Markdown file.
-      (when (equal (file-name-extension file) "md") (require 'yaml))
       (condition-case err
           (let* ((parsed (or (gptel-agent-read-file file nil (not full))
                              (error "File could not be read")))
@@ -406,7 +403,6 @@ still apply, and requests already in flight retain their definitions."
   "Read FILE as skill data, including its body when FULL is non-nil.
 Only name, description and disable-model-invocation are retained during
 discovery.  Agent preset keys such as pre and post are never evaluated."
-  (require 'yaml)
   (unless (file-readable-p file)
     (signal 'file-error (list "Cannot read skill file" file)))
   (let* ((file (expand-file-name file))
@@ -417,9 +413,7 @@ discovery.  Agent preset keys such as pre and post are never evaluated."
       (setq entry (list :version version)))
     (or (plist-get entry slot)
         (let* ((header (gptel-agent--read-markdown-frontmatter file))
-               (data (and header (yaml-parse-string
-                                  header :object-type 'plist
-                                  :object-key-type 'keyword :sequence-type 'list)))
+               (data (and header (gptel-agent--frontmatter-data header)))
                (name (or (plist-get data :name) (file-name-base file)))
                (metadata (append
                           (list :description (plist-get data :description))
@@ -1058,13 +1052,78 @@ Keep the resulting function so a stateful hook retains its closure."
       (when-let* ((hook (thunk-force (aref resolver 0))))
         (funcall hook)))))
 
+(defun gptel-agent--frontmatter-scalar (text)
+  "Read one simple Markdown header scalar from TEXT without evaluating Lisp."
+  (setq text (string-trim text))
+  (cond
+   ((string-prefix-p "\"" text)
+    (json-parse-string text))
+   ((string-match-p (rx bos "'" (* (or "''" (not (any "'")))) "'" eos) text)
+    (replace-regexp-in-string "''" "'" (substring text 1 -1) t t))
+   (t
+    (setq text (replace-regexp-in-string (rx (+ blank) "#" (* nonl) eos) "" text))
+    (cond
+     ((or (string-empty-p text)
+          (string-match-p (rx (or (seq bos (any "[]{}#&*!|>'%@`,"))
+                                  (seq bos (any "-?:") (or blank eos))
+                                  (seq ":" (or blank eos)))) text))
+      (error "Unsupported YAML scalar %S. Install yaml.el for complex frontmatter" text))
+     ((member text '("true" "True" "TRUE")) t)
+     ((member text '("false" "False" "FALSE")) :false)
+     ((member text '("null" "Null" "NULL" "~")) :null)
+     ((string-match-p (rx bos (? (any "+-")) (+ digit) (? "." (+ digit))
+                          (? (any "eE") (? (any "+-")) (+ digit)) eos) text)
+      (string-to-number text))
+     (t text)))))
+
+(defun gptel-agent--simple-frontmatter (text)
+  "Read a flat mapping of scalars and scalar lists from TEXT.
+Reject the whole file on unsupported syntax.  Skipping a field could
+silently drop a tool policy or an explicit delegation restriction."
+  (let ((lines (cl-remove-if (lambda (line) (string-match-p (rx bos (* blank) (or "#" eos)) line))
+                             (split-string text "\r?\n")))
+        (case-fold-search nil)
+        data)
+    (while lines
+      (let ((line (pop lines)))
+        (unless (string-match (rx bos (group (+ (any "a-zA-Z0-9_-"))) ":"
+                                  (? (+ blank) (group (* nonl))) eos) line)
+          (error "Unsupported YAML line %S. Install yaml.el for complex frontmatter" line))
+        (let* ((key (intern (concat ":" (match-string 1 line))))
+               (raw (string-trim (or (match-string 2 line) "")))
+               (value
+                (cond
+                 ((or (string-empty-p raw) (string-prefix-p "#" raw))
+                  (let (items indent)
+                    (while (and lines (string-match (rx bos (group (* " ")) "-" (+ blank)
+                                                        (group (+ nonl)) eos) (car lines)))
+                      (let ((spaces (match-string 1 (car lines)))
+                            (item (match-string 2 (pop lines))))
+                        (when (and indent (not (equal spaces indent)))
+                          (error "Inconsistent list indentation for %s" key))
+                        (setq indent spaces)
+                        (push (gptel-agent--frontmatter-scalar item) items)))
+                    (unless items (error "Missing value for %s. Use [] for an empty list" key))
+                    (nreverse items)))
+                 ((string-prefix-p "[" raw)
+                  (unless (string-suffix-p "]" raw) (error "Unclosed list for %s" key))
+                  (let ((contents (string-trim (substring raw 1 -1))))
+                    (unless (string-empty-p contents)
+                      (mapcar #'gptel-agent--frontmatter-scalar (split-string contents ",")))))
+                 (t (gptel-agent--frontmatter-scalar raw)))))
+          (when (plist-member data key) (error "Duplicate frontmatter key %s" key))
+          (setq data (nconc data (list key value))))))
+    data))
+
+(defun gptel-agent--frontmatter-data (text)
+  "Read Markdown header TEXT as data, using the full YAML reader if installed."
+  (if (require 'yaml nil t)
+      (yaml-parse-string text :object-type 'plist :object-key-type 'keyword :sequence-type 'list)
+    (gptel-agent--simple-frontmatter text)))
+
 (defun gptel-agent--parse-yaml-frontmatter (frontmatter-str validator)
   "Parse FRONTMATTER-STR as YAML and validate with VALIDATOR."
-  (let ((parsed-yaml (yaml-parse-string
-                      frontmatter-str
-                      :object-type 'plist
-                      :object-key-type 'keyword
-                      :sequence-type 'list)))
+  (let ((parsed-yaml (gptel-agent--frontmatter-data frontmatter-str)))
     ;; Normalize property types and handle special keys.
     (let ((tail parsed-yaml))
       (while tail
@@ -1111,7 +1170,7 @@ Keep the resulting function so a stateful hook retains its closure."
             (:agent-tool-policy
              (plist-put parsed-yaml key
                         (pcase val
-                          ((or :null 'nil) nil)
+                          (:null nil)
                           ((pred stringp) (intern val))
                           (_ (error "Expected a tool policy name or null in YAML")))))
             ((or :use-context :include-tool-results :confirm-tool-calls
@@ -1292,8 +1351,6 @@ Signals an error if:
 - A key in the frontmatter is not allowed by the validator"
   (unless validator
     (setq validator #'gptel-agent-validator-default))
-  (require 'yaml)
-
   (if metadata-only
       (when-let* ((frontmatter (gptel-agent--read-markdown-frontmatter file-path)))
         (gptel-agent--parse-yaml-frontmatter frontmatter validator))

@@ -1,0 +1,66 @@
+;;; gptel-agent-folder-access-test.el --- Scoped outside approvals -*- lexical-binding: t; -*-
+
+(require 'gptel-agent-search-access-test)
+
+(ert-deftest gptel-agent-access-remember-folder-checks-canonical-targets ()
+  (gptel-agent-access-test--with-project
+    (let ((alias (concat front "link"))
+          (other (concat root "backend-private/secret")))
+      (gptel-agent-instructions-test--write other "private")
+      (make-symbolic-link (concat back "data.txt") alias)
+      (make-symbolic-link other (concat back "escape"))
+      (setq fsm (gptel-agent-instructions-test--request parent))
+      (let* ((calls (gptel-agent-access-test--ask fsm "Read" (list :file_path alias)))
+             (info (gptel-fsm-info fsm)))
+        (should (equal (gptel-agent-outside-folders calls info) (list back)))
+        (cl-letf (((symbol-function 'read-multiple-choice)
+                   (lambda (_ choices &rest _)
+                     (should (string-match-p (regexp-quote back) (cadr (assq ?f choices))))
+                     (assq ?f choices))))
+          (gptel--display-tool-calls calls info t)))
+      (should-not (gptel-agent-access-test--ask
+                   fsm "Write" (list :file_path (concat back "another") :content "ok")))
+      (should (file-exists-p (concat back "another")))
+      (with-current-buffer parent
+        (should-not (gptel-agent-access--outside-p "Read" (list :file_path (concat back "nested/a"))))
+        (should (gptel-agent-access--outside-p "Read" (list :file_path other)))
+        (should (gptel-agent-access--outside-p "Read" (list :file_path (concat back "escape"))))
+        (should (gptel-agent-access--outside-p "PathInfo" (list :path root)))
+        (should-not (gptel-agent-access--request-folders "Glob" '("/")))
+        (cd back)
+        (gptel-agent-instructions--initialize)
+        (cd front)
+        (should (gptel-agent-access--outside-p "Read" (list :file_path alias)))
+        (should-not gptel-agent-access--folders)))))
+
+(ert-deftest gptel-agent-access-remember-folder-rechecks-stale-approval ()
+  (gptel-agent-access-test--with-project
+    (let ((alias (concat front "link")))
+      (make-symbolic-link (concat back "data.txt") alias)
+      (setq fsm (gptel-agent-instructions-test--request parent))
+      (let ((calls (gptel-agent-access-test--ask fsm "Read" (list :file_path alias))))
+        (delete-file alias)
+        (make-symbolic-link (concat root "old.txt") alias)
+        (gptel-agent-allow-outside-folder back calls)
+        (should-not (buffer-local-value 'gptel-agent-access--grant parent))
+        (should-not (buffer-local-value 'gptel-agent-access--folders parent))))))
+
+(ert-deftest gptel-agent-access-remember-folder-limits-recursive-grep ()
+  (gptel-agent-access-test--with-project
+    (make-symbolic-link (concat root "old.txt") (concat back "escape"))
+    (setq fsm (gptel-agent-instructions-test--request parent))
+    (let* ((args (list :path back :regex "."))
+           (pending (gptel-agent-access-test--ask fsm "Grep" args)))
+      (should (equal (gptel-agent-outside-folders pending (gptel-fsm-info fsm)) (list back)))
+      (gptel-agent-allow-outside-folder back pending)
+      (dotimes (index 2)
+        (when (> index 0) (should-not (gptel-agent-access-test--ask fsm "Grep" args)))
+        (let ((result (gptel-agent-search-access-test--result fsm)))
+          (should (string-match-p "OUTSIDE-CONTENT" result))
+          (should (string-match-p "incomplete: paths require outside approval" result))
+          (should-not (string-match-p "old.txt\\|:old" result))))
+      (with-current-buffer parent (gptel-agent-revoke-outside-access))
+      (should (gptel-agent-access-test--ask fsm "Grep" args)))))
+
+(provide 'gptel-agent-folder-access-test)
+;;; gptel-agent-folder-access-test.el ends here

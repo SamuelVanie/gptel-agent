@@ -491,11 +491,12 @@ Guarded walkers examine one level of admitted directories in each batch."
          (supervised (and scope (gptel-agent--supervision-allow-outside-reads scope)
                           (gptel-agent-supervision-request-live-p scope fsm)))
          (root (file-truename (gptel-agent--repo-root job))))
-    (unless (or grant supervised)
+    (unless (or (and grant (null gptel-agent-access--folders)) supervised)
       (setf (gptel-agent--repo-read-roots job)
-            (cons gptel-agent-instructions--boundary
-                  ;; Run once on an outside directory covers its real subtree.
-                  (when (member root gptel-agent-access--approved) (list root)))))
+            (append (list gptel-agent-instructions--boundary)
+                    ;; Run once on an outside directory covers its real subtree.
+                    (when (member root gptel-agent-access--approved) (list root))
+                    gptel-agent-access--folders)))
     (setf (gptel-agent--repo-grep-access-live job)
           (lambda ()
             (with-current-buffer owner

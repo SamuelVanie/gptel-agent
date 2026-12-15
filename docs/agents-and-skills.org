@@ -103,6 +103,11 @@ working directories through =directory=. It does not
 add peer messaging, shared scheduling, worktree isolation or persistence across
 Emacs restarts. Background shell jobs keep their separate existing lifecycle.
 
+To stop a stuck sub-agent, kill its live buffer and confirm cancellation.
+The parent receives one cancellation result and can continue. Other workers
+keep their own approvals. Late results from the cancelled worker are ignored.
+Burying the buffer leaves the worker running.
+
 Completed sub-agent buffers stay available for follow-ups until you close them
 or their parent chat.  Closing the parent chat cancels active sub-agent requests
 and closes all its sub-agent buffers, including nested agents and retained
@@ -280,6 +285,17 @@ still apply, and requests already in flight retain their captured definitions.
 
 gptel-agent reads agent specs from files in =gptel-agent-dirs=, which you can
 customize.
+
+With gptel and standard Emacs libraries, the bundled Markdown reader handles
+flat headers in both agent and skill files. Use one field per line, plain or
+quoted strings, decimal numbers, booleans, =null=, and simple lists such as
+=tools: [Read, Grep]= or a list with one dash per line. Use =[]= for an empty
+list. Keep each list item on one line and avoid commas inside inline items.
+
+If installed, =yaml.el= handles all Markdown front matter, including nested
+mappings, multiline values and anchors. Without it, unsupported headers
+produce a warning during discovery and the file is skipped as a whole.
+Org definitions and Elisp registrations also work without =yaml.el=.
 
 You can specify the agent name, description and tools used as YAML front-matter
 in a Markdown file, followed by the system prompt:

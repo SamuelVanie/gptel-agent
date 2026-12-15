@@ -31,13 +31,18 @@ supervised requests with =gptel-agent-supervision-allow-outside-reads=.
 This covers =Read=, =Glob=, =Grep= and =PathInfo= for local paths during the
 invocation. Mutating file tools still use the outside approval controls.
 
-To allow subsequent outside file operations, choose the
-=Run tools + allow all outside paths= action in the approval panel, or press
-=C-c C-a= there. The minibuffer
-approval prompt offers the same option with =a=. This approves the pending
-calls and grants access to all local paths for the requesting chat, including
-later turns and fresh operations proposed after instruction updates. Ordinary
-tool confirmations and file reviews still apply.
+To allow future file operations in one folder and its subfolders, choose
+=Run tools + remember= followed by the resolved folder name. The minibuffer
+offers the same choice with =f=. From the gptel-runner runs dashboard, press
+=RET= on the waiting node and choose =Approve + remember folder= under the
+request. This approves the current batch once and remembers only the selected
+folder. A symlink pointing outside that folder still requires approval if its
+target is outside the chat's other permitted paths.
+
+To grant access to all local paths instead, choose
+=Run tools + allow all outside paths= in the chat or press =C-c C-a= there.
+The minibuffer offers this choice with =a=. Both kinds of grant leave ordinary
+tool confirmations, tool policies and file reviews in place.
 
 The grant lasts only in that chat buffer, resets when its working directory
 changes, and is not saved across Emacs restarts. New workers and managed

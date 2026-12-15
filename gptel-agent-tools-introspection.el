@@ -45,6 +45,13 @@
 
 ;;; Helper functions
 
+(defun gptel-agent--introspect-completions (prefix predicate)
+  "Return symbol names matching PREFIX and PREDICATE, one per line."
+  (string-join (if (require 'orderless nil t)
+                   (orderless-filter prefix obarray predicate)
+                 (all-completions prefix obarray predicate))
+               "\n"))
+
 (defun gptel-agent--introspect-names-json (names)
   "Return Info NAMES as a JSON array suitable for a text tool result."
   (gptel-agent--json-text
@@ -406,8 +413,7 @@ cheap and very fast.  Call it very liberally.")
 (gptel-make-tool
  :name "function_completions"
  :function (lambda (prefix)
-             (require 'orderless)
-             (string-join (orderless-filter prefix obarray #'functionp) "\n"))
+             (gptel-agent--introspect-completions prefix #'functionp))
  :category "introspection"
  :include t
  :args '(( :name "function_prefix"
@@ -425,8 +431,7 @@ very liberally.")
 (gptel-make-tool
  :name "command_completions"
  :function (lambda (prefix)
-             (require 'orderless)
-             (string-join (orderless-filter prefix obarray #'commandp) "\n"))
+             (gptel-agent--introspect-completions prefix #'commandp))
  :category "introspection"
  :include t
  :args '(( :name "command_prefix"
@@ -443,8 +448,7 @@ and very fast.  Call it very liberally.")
 (gptel-make-tool
  :name "variable_completions"
  :function (lambda (prefix)
-             (require 'orderless)
-             (string-join (orderless-filter prefix obarray #'boundp) "\n"))
+             (gptel-agent--introspect-completions prefix #'boundp))
  :category "introspection"
  :include t
  :args '(( :name "variable_prefix"

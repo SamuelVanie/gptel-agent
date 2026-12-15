@@ -20,11 +20,14 @@
   "Exact canonical paths authorized while executing one outside operation.")
 
 (defvar gptel-agent-access--remember nil
-  "Non-nil while the user accepts calls and grants future outside access.")
+  "Outside access to remember while accepting calls: t or a canonical folder.")
 
 (defvar-local gptel-agent-access--grant nil
   "Working directory and its canonical path when outside access was granted.
 This conversation-only grant is neither inherited nor saved to disk.")
+
+(defvar-local gptel-agent-access--folders nil
+  "Canonical directories restricting a live grant, or nil for all paths.")
 
 (defun gptel-agent-access--granted-p (&rest _)
   "Whether this conversation still has a valid outside-access grant.
@@ -33,8 +36,54 @@ Also refresh the grant after instruction boundary initialization."
     (unless (and (equal (car gptel-agent-access--grant) default-directory)
                  (equal (cdr gptel-agent-access--grant)
                         (file-truename default-directory)))
-      (setq gptel-agent-access--grant nil)))
+      (setq gptel-agent-access--grant nil gptel-agent-access--folders nil)))
   (and gptel-agent-access--grant t))
+
+(defun gptel-agent-access--allowed-p (path)
+  "Whether canonical PATH is covered by this chat's current file access.
+Call `gptel-agent-instructions--initialize' first to refresh the grant."
+  (or (gptel-agent-instructions--inside-p path gptel-agent-instructions--boundary)
+      (and gptel-agent-access--grant
+           (or (null gptel-agent-access--folders)
+               (cl-some (lambda (folder) (gptel-agent-instructions--inside-p path folder))
+                        gptel-agent-access--folders)))))
+
+(defun gptel-agent-access--request-folders (name paths)
+  "Return the outside folders a user may remember for NAME's resolved PATHS.
+Use the directory itself for directory tools, the parent for a file.
+Never offer a filesystem root as a limited grant."
+  (delete-dups
+   (cl-loop for path in paths
+            for folder = (if (or (member name '("Glob" "Mkdir" "Rmdir"))
+                                 (and (member name '("Read" "PathInfo" "Grep"))
+                                      (file-directory-p path)))
+                             (file-name-as-directory path)
+                           (file-name-directory path))
+            unless (or (gptel-agent-access--allowed-p path)
+                       (equal folder (file-name-directory (directory-file-name folder))))
+            collect folder)))
+
+(defun gptel-agent-outside-folders (calls info)
+  "Return the canonical folders offered by pending CALLS from request INFO."
+  (delete-dups
+   (cl-loop for item in (plist-get info :tool-use)
+            when (and (plist-get item :agent-access-pending)
+                      (not (plist-get item :result))
+                      (cl-some (lambda (call)
+                                 (and (eq (cadr call) (plist-get item :args))
+                                      (equal (gptel-tool-name (car call)) (plist-get item :name))))
+                               calls))
+            append (plist-get item :agent-access-folders))))
+
+(defun gptel-agent-allow-outside-folder (folder calls &optional ov)
+  "Accept pending CALLS, remembering only the requested FOLDER and its subtree.
+OV is the native approval overlay.  Only a validated outside operation
+whose preview offered this folder can grant access in its owning chat.
+The same lifetime and review rules as `gptel-agent-allow-outside-access'
+apply."
+  (unless (and calls (stringp folder)) (user-error "Select a pending outside folder"))
+  (let ((gptel-agent-access--remember folder))
+    (gptel--accept-tool-calls calls ov)))
 
 ;;;###autoload
 (defun gptel-agent-allow-outside-access (&optional calls ov)
@@ -54,7 +103,7 @@ Ordinary tool confirmations and file reviews still apply."
 (defun gptel-agent-revoke-outside-access ()
   "Require outside file-call approvals again in the current conversation."
   (interactive)
-  (setq gptel-agent-access--grant nil)
+  (setq gptel-agent-access--grant nil gptel-agent-access--folders nil)
   (message "Outside file operations in %s require approval again" (buffer-name)))
 
 (defun gptel-agent-access--check-paths (paths)
@@ -63,8 +112,7 @@ Ordinary tool confirmations and file reviews still apply."
     (gptel-agent-instructions--initialize)
     (dolist (path paths)
       (setq path (gptel-agent-edit--entry-path path))
-      (unless (or (gptel-agent-instructions--inside-p path gptel-agent-instructions--boundary)
-                  (gptel-agent-access--granted-p)
+      (unless (or (gptel-agent-access--allowed-p path)
                   (member path gptel-agent-access--approved))
         (error "Outside file operation requires approval; submit a fresh tool call: %s" path)))))
 
@@ -113,8 +161,7 @@ GUARDED requests also resolve the final symlink of shared instruction files."
             (member name '("Read" "Edit" "Write" "Insert"))
             (let (gptel-agent-edit--preflight-changes gptel-agent-edit--preflight-disk-hooks)
               (gptel-agent-access--outside-p name args fsm)))
-       (and (not (gptel-agent-access--granted-p))
-           (not (and guarded read-field
+       (and (not (and guarded read-field
                      (gptel-agent-policy-request-allows-p fsm name args read-field)
                      (let ((target (car paths)))
                        (or (equal (expand-file-name (plist-get args read-field)) target)
@@ -124,10 +171,7 @@ GUARDED requests also resolve the final symlink of shared instruction files."
            (not (and scope read-field
                      (gptel-agent--supervision-allow-outside-reads scope)
                      (gptel-agent-supervision-request-live-p scope fsm)))
-           (cl-some (lambda (path)
-                      (not (gptel-agent-instructions--inside-p
-                            path gptel-agent-instructions--boundary)))
-                    paths))))))
+           (not (cl-every #'gptel-agent-access--allowed-p paths)))))))
 
 (defun gptel-agent-access--scan (fsm)
   "Mark outside calls in FSM before instruction discovery and review hooks."
@@ -211,8 +255,12 @@ GUARDED requests also resolve the final symlink of shared instruction files."
          (source (file-truename directory))
          (guarded (gptel-agent-policy-request-ceiling fsm))
          (paths (with-current-buffer owner (gptel-agent-access--paths name args guarded)))
+         (folders (with-current-buffer owner (gptel-agent-access--request-folders name paths)))
          (links (and (equal name "Edit") (mapcar #'file-symlink-p paths)))
          used)
+    ;; Publish only the directories frozen into this single-use approval.
+    (unless (plist-member call :agent-access-folders) (nconc call (list :agent-access-folders nil)))
+    (setf (plist-get call :agent-access-folders) folders)
     (setf (gptel-tool-function copy)
           (lambda (&rest supplied)
             (let* (gptel-agent-edit--preflight-changes gptel-agent-edit--preflight-disk-hooks
@@ -235,9 +283,19 @@ GUARDED requests also resolve the final symlink of shared instruction files."
                           (error "Approved operation or target changed; submit a fresh call"))
                         ;; Remember only after validating the live approval,
                         ;; but before instruction discovery can defer the call.
-                        (when gptel-agent-access--remember
-                          (setq gptel-agent-access--grant (cons directory source)))
-                        (let ((gptel-agent-access--approved paths)
+                        (cond
+                         ((eq gptel-agent-access--remember t)
+                          (setq gptel-agent-access--grant (cons directory source)
+                                gptel-agent-access--folders nil))
+                         ((and (member gptel-agent-access--remember folders)
+                               (or (not (gptel-agent-access--granted-p))
+                                   gptel-agent-access--folders))
+                          (cl-pushnew gptel-agent-access--remember
+                                      gptel-agent-access--folders :test #'equal)
+                          (unless gptel-agent-access--grant
+                            (setq gptel-agent-access--grant (cons directory source)))))
+                        (let ((gptel-agent-access--remember nil)
+                              (gptel-agent-access--approved paths)
                               (gptel-agent-instructions--request fsm))
                           (when (gptel-agent-instructions--enabled-p fsm)
                             (let ((dirs (gptel-agent-instructions--tool-targets name args)))
@@ -290,6 +348,7 @@ MINIBUFFER requests the native minibuffer approval interface."
     (let* ((position (plist-get info :position))
            (tracking (plist-get info :tracking-marker))
            (owner (plist-get info :buffer))
+           (folders (gptel-agent-outside-folders calls info))
            (label (format "Run tools + allow all outside paths for %s"
                           (buffer-name owner))))
       (with-current-buffer (marker-buffer position)
@@ -299,9 +358,17 @@ MINIBUFFER requests the native minibuffer approval interface."
                         (format "%s wants to run %s. "
                                 (gptel-backend-name (plist-get info :backend))
                                 (mapconcat (lambda (call) (gptel-tool-name (car call))) calls ", "))
-                        `((?y "Run tools once") (?a ,label)
+                        `((?y "Run tools once")
+                          ,@(when folders
+                              `((?f ,(if (cdr folders) "Run tools + choose a folder to remember"
+                                       (format "Run tools + remember %s" (car folders))))))
+                          (?a ,label)
                           (?n "Cancel (resumable)") (?i "Inspect or edit"))))
               (?y (gptel--accept-tool-calls calls))
+              (?f (gptel-agent-allow-outside-folder
+                   (if (cdr folders) (completing-read "Remember folder: " folders nil t)
+                     (car folders))
+                   calls))
               (?a (gptel-agent-allow-outside-access calls))
               (?n (gptel--reject-tool-calls))
               (?i (gptel--inspect-tool-calls calls info)))
@@ -312,6 +379,15 @@ MINIBUFFER requests the native minibuffer approval interface."
               (overlay-put
                prompt 'before-string
                (concat (overlay-get prompt 'before-string)
+                       (mapconcat
+                        (lambda (folder)
+                          (concat
+                           (buttonize (format "Run tools + remember %s for %s" folder (buffer-name owner))
+                                      (lambda (_)
+                                        (gptel-agent-allow-outside-folder
+                                         folder (overlay-get ov 'gptel-tool) ov)))
+                           "\n"))
+                        folders "")
                        (buttonize label
                                   (lambda (_)
                                     (gptel-agent-allow-outside-access

@@ -369,8 +369,8 @@ session catalog, including after session mode is enabled or restarted.")
 
 (defvar gptel-agent-child-buffer-functions nil
   "Functions notified once when an agent, discussion or review aside is created.
-Each receives PARENT, CHILD and KIND (`agent', `discussion' or `review-aside') before
-the first request.  Hosts may attach transcript or lifecycle observers.")
+Each receives PARENT, CHILD and KIND (`agent', `discussion' or `review-aside')
+before the first request.  Hosts may attach transcript or lifecycle observers.")
 
 (defun gptel-agent--child-buffer-created (parent child kind)
   "Inherit PARENT's persistence ownership in CHILD and notify observers of KIND."
@@ -430,11 +430,20 @@ undelivered result.  WAITERS and automatic delivery consume the same inbox."
 ;;; Tool text in JSON requests
 
 (defun gptel-agent--process-tool-call (process fsm tool call result)
-  "Pass agent TOOL's RESULT to PROCESS as text safe to record in FSM's CALL."
-  (funcall process fsm tool call
-           (if (and (stringp result) (gptel-agent--builtin-tool-name tool))
-               (gptel-agent--json-text result)
-             result)))
+  "Pass TOOL's RESULT to PROCESS once for the current managed FSM's CALL."
+  ;; Native gptel counts outstanding calls in the *current* batch.  An old
+  ;; async callback could otherwise finish an unrelated batch, or advance
+  ;; a worker whose buffer was killed while it was waiting for this tool.
+  ;; Pre-tool hooks can also supply real results before entering TOOL.
+  (let ((info (gptel-fsm-info fsm)))
+    (when (or (not (plist-get info :agent-workers))
+              (and (memq (gptel-fsm-state fsm) '(TPRE TOOL))
+                   (memq call (plist-get info :tool-use))
+                   (not (plist-get call :result))))
+      (funcall process fsm tool call
+               (if (and (stringp result) (gptel-agent--builtin-tool-name tool))
+                   (gptel-agent--json-text result)
+                 result)))))
 
 (advice-add 'gptel--process-tool-call :around #'gptel-agent--process-tool-call)
 
@@ -2940,13 +2949,11 @@ steers current work without creating a run or resetting supervision budgets."
   "Cancel the active sub-agent owned by the current buffer before it is killed."
   (when-let* ((run gptel-agent--supervised-run))
     (when (gptel-agent--run-active-p run)
-      ;; The outer `kill-buffer' owns buffer destruction.  Retaining the buffer
-      ;; here prevents `gptel-agent--run-finish' from recursively killing it.
-      (let ((gptel-agent-keep-failed-run-buffers t))
-        (gptel-agent--run-finish
-         run 'cancelled
-         "Error: Sub-agent request buffer was killed; its task was cancelled."
-         'child-buffer-killed)))
+      (gptel-agent--run-finish
+       run 'cancelled
+       (concat "The user closed this sub-agent. Its task was cancelled. "
+               "Continue with the available evidence without relaunching this task.")
+       'child-buffer-killed))
     (unless (gptel-agent--run-active-p run)
       (gptel-agent--task-cleanup-overlay
        (gptel-agent--run-overlay run)))
@@ -3043,13 +3050,23 @@ steers current work without creating a run or resetting supervision budgets."
     (funcall setter nil run)))
 
 (defun gptel-agent--run-abort-transport (run)
-  "Abort RUN's exact child request, if it still has an active transport."
+  "Abort RUN's child transport and retire any parked request."
   (when-let* ((fsm (gptel-agent--run-fsm run))
               (info (gptel-fsm-info fsm)))
     ;; Avoid a second semantic completion through gptel's abort callback.
     (plist-put info :callback #'ignore))
   (when (buffer-live-p (gptel-agent--run-child-buffer run))
-    (ignore-errors (gptel-abort (gptel-agent--run-child-buffer run)))))
+    (ignore-errors (gptel-abort (gptel-agent--run-child-buffer run))))
+  ;; There is no transport to abort during a tool wait.  The worker gate
+  ;; is already closed, so retire the FSM without re-running its handlers.
+  (when-let* ((fsm (gptel-agent--run-fsm run))
+              (gate (gptel-agent--workers-for fsm))
+              ((gptel-agent--workers-closed gate)))
+    (unless (memq (gptel-fsm-state fsm) '(DONE ERRS ABRT))
+      (gptel--fsm-transition fsm 'ABRT))
+    ;; A kill hook can run outside any FSM dispatch.  Withdraw this worker's
+    ;; approvals even when a sibling still keeps the parent tool batch open.
+    (gptel-agent--supervision-notify fsm)))
 
 (defun gptel-agent--record-terminal-run (run result)
   "Retain a bounded diagnostic summary of terminal RUN and RESULT."
@@ -3121,22 +3138,27 @@ references after delivery or enqueueing, preserving the worker session."
     (gptel-agent--record-terminal-run run result)
     (gptel-agent--run-update-terminal-overlay run result)
     (remhash (gptel-agent--run-id run) gptel-agent--runs)
-    (if (and (or (and (gptel-agent--run-session run)
-                      (gptel-agent--session-resumable
-                       (gptel-agent--run-session run)))
-                 (and gptel-agent-keep-failed-run-buffers
-                      (not (eq state 'completed))))
-             (buffer-live-p (gptel-agent--run-child-buffer run)))
-        (with-current-buffer (gptel-agent--run-child-buffer run)
-          (rename-buffer
-           (gptel-agent--family-name
-            (format "*gptel-agent-run:%s:%s*" (gptel-agent--run-id run) state)
-            (gptel-agent--family-id))
-           t))
+    (cond
+     ;; The outer kill owns this buffer.  Do not promote it to a visible
+     ;; failure transcript or recursively try to kill it during teardown.
+     ((eq reason 'child-buffer-killed))
+     ((and (or (and (gptel-agent--run-session run)
+                    (gptel-agent--session-resumable
+                     (gptel-agent--run-session run)))
+               (and gptel-agent-keep-failed-run-buffers
+                    (not (eq state 'completed))))
+           (buffer-live-p (gptel-agent--run-child-buffer run)))
+      (with-current-buffer (gptel-agent--run-child-buffer run)
+        (rename-buffer
+         (gptel-agent--family-name
+          (format "*gptel-agent-run:%s:%s*" (gptel-agent--run-id run) state)
+          (gptel-agent--family-id))
+         t)))
+     (t
       (gptel-agent--task-cleanup-overlay (gptel-agent--run-overlay run))
       (when (buffer-live-p (gptel-agent--run-child-buffer run))
         (let ((gptel-agent--disposing-run-buffer run))
-          (kill-buffer (gptel-agent--run-child-buffer run)))))
+          (kill-buffer (gptel-agent--run-child-buffer run))))))
     (unwind-protect
         (when (and (not suppress-delivery)
                    (buffer-live-p (gptel-agent--run-parent-buffer run)))

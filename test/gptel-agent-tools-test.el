@@ -1023,7 +1023,6 @@
       (should-not (gptel-agent--snapshot-agent-definitions)))))
 
 (ert-deftest gptel-agent-agent-lists-parse-from-markdown-and-org ()
-  (require 'yaml)
   (dolist (text '("agents: [test-worker, researcher]"
                   "agents: test-worker researcher"
                   "agents:\n  - test-worker\n  - researcher"))

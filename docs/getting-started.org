@@ -42,6 +42,11 @@ For Elpaca, use the following recipe.
 - Requires gptel 0.9.9.6 or newer. Keep gptel up to date when using development
   versions of gptel-agent.
 
+- The bundled agents and skills work with gptel and standard Emacs libraries.
+  =yaml.el= is optional for [[file:agents-and-skills.org::*Agents from Markdown files][more complex Markdown headers]]. Introspection
+  tools match symbol prefixes with Emacs completion and use =orderless= when
+  installed.
+
 - Set =gptel-model= and =gptel-backend= to use your preferred LLM.  See [[https://github.com/karthink/gptel][gptel's
   README]] for details.
 

@@ -1,7 +1,6 @@
 ;;; gptel-agent-skills-test.el --- Skill tool activation -*- lexical-binding: t; -*-
 
 (require 'ert)
-(require 'yaml)
 (require 'gptel-agent-discussion-test)
 (require 'gptel-agent-followup-test)
 (require 'gptel-agent-startup-header-test)
