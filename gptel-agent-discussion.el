@@ -406,9 +406,15 @@ Inspect the full buffer, including text hidden by narrowing."
             (plist-put info :discussion-config
                        (mapcar (lambda (symbol)
                                  (cons symbol
-                                       (if (eq symbol 'gptel-agent-use-project-instructions)
-                                           (gptel-agent-instructions--configuration fsm)
-                                         (and (boundp symbol) (symbol-value symbol)))))
+                                       (cond
+                                        ((eq symbol 'gptel-agent-use-project-instructions)
+                                         (gptel-agent-instructions--configuration fsm))
+                                        ;; gptel's temporary prompt copies only its own options.
+                                        ((and (eq symbol 'gptel-agent-preset)
+                                              (not (local-variable-p symbol))
+                                              (buffer-live-p buffer))
+                                         (buffer-local-value symbol buffer))
+                                        ((boundp symbol) (symbol-value symbol)))))
                                gptel-agent--request-config-variables))))
     ;; Never inherit another discussion's reporting closure.  Bind this
     ;; capability only to a live managed child, even with a custom preset or

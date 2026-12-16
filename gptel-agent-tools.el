@@ -167,7 +167,7 @@ If you want sub-agent calls to use a different backend or (typically
 smaller or cheaper) model from the main LLM in use, you can specify it
 here, along with any other gptel settings.
 
-It can specified as the name (a symbol) of a preset defined with
+It can be the name (a symbol) of a preset defined with
 `gptel-make-preset', or as a plist with preset keys like :backend and
 :model.  See this function for recognized keys and types.
 
@@ -2179,7 +2179,7 @@ file/query pair registered for SOURCE's conversation (default current buffer)."
 
 (defconst gptel-agent--request-config-variables
   '(gptel-backend gptel-model gptel-stream gptel-system-prompt
-    gptel-agent-use-project-instructions
+    gptel-agent-preset gptel-agent-use-project-instructions
     gptel-agent-skill-dirs gptel-agent--enabled-skills
     gptel-tools gptel-use-tools gptel-use-context gptel-context
     gptel--request-params gptel-temperature gptel-max-tokens
@@ -3926,19 +3926,22 @@ unknown named preset instead of silently ignoring it."
    ((listp preset) (copy-tree preset))
    (t (user-error "gptel-agent: Invalid sub-agent preset %S" preset))))
 
-(defun gptel-agent--apply-subagent-configuration (preset agent-plist)
+(defun gptel-agent--apply-subagent-configuration (preset agent-plist &optional selection)
   "Apply PRESET and AGENT-PLIST to the current sub-agent buffer.
 
 The buffer's inherited request state is already installed.  Apply harness
 defaults first, then PRESET, then the per-agent settings so every layer's
 parents, hooks and composition forms run independently and later layers take
-precedence."
+precedence.  An explicit (BACKEND MODEL) SELECTION applies last."
   ;; A shared preset may inherit a main agent preset.  Its identity and
   ;; registry must not replace this worker's inherited request state.
-  (let ((setter (lambda (symbol value)
-                  (unless (memq symbol '(gptel-agent--current-agent
-                                         gptel-agent--registry-snapshot))
-                    (set (make-local-variable symbol) value)))))
+  (let* ((inherited-model gptel-model)
+         model-set
+         (setter (lambda (symbol value)
+                   (when (eq symbol 'gptel-model) (setq model-set t))
+                   (unless (memq symbol '(gptel-agent--current-agent
+                                          gptel-agent--registry-snapshot))
+                     (set (make-local-variable symbol) value)))))
     (gptel--apply-preset
      '(:include-reasoning nil :use-tools t :context nil) setter)
     (when preset
@@ -3947,7 +3950,22 @@ precedence."
      (gptel-agent--plist-without-keys
       (copy-tree agent-plist)
       '(:task-timeout :max-request-rounds :agents :user-invocable))
-     setter)))
+     setter)
+    (cond
+     (selection
+      (setq-local gptel-backend (car selection)
+                  gptel-model (cadr selection)))
+     ((and (or model-set (not (eq inherited-model gptel-model)))
+           gptel-backend gptel-model
+           (not (memq gptel-model (gptel-backend-models gptel-backend))))
+      ;; gptel-request silently picks the backend's first model on a
+      ;; symbol mismatch.  Keep the registered symbol and its capabilities.
+      (let ((name (gptel--model-name gptel-model)))
+        (setq-local gptel-model
+                    (or (cl-find name (gptel-backend-models gptel-backend)
+                                 :key #'gptel--model-name :test #'equal)
+                        (user-error "Sub-agent model %s is unavailable on backend %s"
+                                    name (gptel-backend-name gptel-backend)))))))))
 
 (defun gptel-agent--supervision-value (agent-plist key fallback)
   "Resolve supervision KEY from AGENT-PLIST, otherwise use FALLBACK.
@@ -4139,7 +4157,6 @@ category names after preset hooks.  They apply only to new conversations."
               (if previous (gptel-agent--run-child-buffer previous)
                 (gptel-agent--new-chat-buffer
                  (format " *gptel-agent-run:%s*" agent-type) parent-buffer)))
-             (preset (buffer-local-value 'gptel-agent-preset parent-buffer))
              (task-prompt
               (gptel-agent--prepare-task-prompt
                (if result-explorer-p
@@ -4218,10 +4235,8 @@ category names after preset hooks.  They apply only to new conversations."
                               (and result-explorer-p result-file)
                               gptel--preset nil)
                   (gptel-agent--apply-subagent-configuration
-                   (gptel-agent--resolve-subagent-preset preset) agent-plist)
-                  (when selection
-                    (setq-local gptel-backend (car selection)
-                                gptel-model (cadr selection)))
+                   (gptel-agent--resolve-subagent-preset gptel-agent-preset)
+                   agent-plist selection)
                   (gptel-agent--append-extra-tools extra-tools))
                 ;; Preset hooks cannot relax the captured parent ceiling or
                 ;; the scoped worker's built-in policy and validated contract.
@@ -5925,7 +5940,7 @@ automatically appended.")
          ( :name "model"
            :type string
            :optional t
-           :description "Creation only: select an exact backend:model from the available gptel models. Overrides the inherited, shared-preset and per-agent backend/model after their hooks. Omit or leave empty to keep configured defaults. Omit with agent_id; follow-ups retain the original selection.")
+           :description "Omit or leave empty by default. The configured sub-agent preset applies automatically. Only when the user explicitly requests a different model for this new worker, select its exact backend:model from the available gptel models. Omit with agent_id.")
          ( :name "extra_tools"
            :type array
            :items (:type string)

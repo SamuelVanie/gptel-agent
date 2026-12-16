@@ -4,6 +4,9 @@
 
 ** Delegation configuration
 
+- Workers and discussions now pass the shared =gptel-agent-preset= on to
+  their own sub-agents. If the selected backend lacks the configured worker
+  model, the Agent tool reports the mismatch before sending the request.
 - Set =user-invocable: true= in a Markdown agent definition or
   =:user-invocable: true= in an Org properties drawer to create a main
   preset. Select it from gptel's preset menu or the agent chat header.

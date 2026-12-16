@@ -152,9 +152,15 @@ parent settings are retained, the shared preset configures all sub-agents, and
 explicit per-agent settings override the shared preset. Preset parents,
 composition forms, and =:pre=/=:post= hooks are honored at each layer.
 
-When creating an =Agent=, an optional =model= then overrides both backend and
-model, and =extra_tools= appends tools to that final configuration. The =model=
-must be an exact advertised =Backend:model= choice, as with =Discussion=:
+Workers and managed discussions carry the shared preset forward for their
+own sub-agents. A discussion keeps its own chat model. A worker launched
+with a one-off model still uses the shared preset when delegating again.
+If the backend does not offer a model selected by the worker's configuration,
+launch stops with an error naming the model and backend.
+
+Leave =model= empty by default. To override the backend and model for a new
+=Agent=, use an exact advertised =Backend:model= choice, as with =Discussion=.
+The =extra_tools= argument appends tools to the final configuration.
 
 #+begin_src json
 {"subagent_type": "researcher", "description": "Investigate issue", "prompt": "Find the cause and return evidence.", "model": "MyBackend:my-model", "extra_tools": ["Read", "mcp-github"]}
