@@ -2208,7 +2208,8 @@ file/query pair registered for SOURCE's conversation (default current buffer)."
 (cl-defstruct (gptel-agent--supervision
                (:constructor gptel-agent--make-supervision))
   "Private state behind the public supervision API."
-  buffer requests timer stopped on-state-change on-tool-approval allow-outside-reads on-question)
+  buffer requests timer stopped on-state-change on-tool-approval allow-outside-reads on-question
+  auto-approve-tools)
 
 (defvar-local gptel-agent--supervision nil
   "Host supervision rooted in this conversation, if any.")
@@ -2343,22 +2344,51 @@ that the request is awaiting tools and that its saved INFO is still current."
        (when-let* ((gate (gptel-agent--workers-for fsm)))
          (not (gptel-agent--workers-closed gate)))))
 
+(defun gptel-agent--supervision-attach-root (scope fsm)
+  "Attach the host's root request FSM to its active SCOPE."
+  (let* ((info (gptel-fsm-info fsm))
+         (buffer (plist-get info :buffer)))
+    (unless (and (buffer-live-p buffer)
+                 (eq buffer (gptel-agent--supervision-buffer scope))
+                 (eq scope (buffer-local-value 'gptel-agent--supervision buffer))
+                 (or (not (plist-member info :agent-supervision))
+                     (eq scope (plist-get info :agent-supervision)))
+                 (not (memq (gptel-fsm-state fsm) '(DONE ERRS ABRT))))
+      (user-error "Expected a live root request for the active supervisor")))
+  (gptel-agent--workers-install fsm)
+  (unless (gptel-agent-supervision-request-live-p scope fsm)
+    (user-error "Cannot attach an inactive request")))
+
 (defun gptel-agent-supervision-allow-outside-reads (scope fsm)
   "Attach root request FSM to SCOPE and allow local outside reads.
 Call during request setup, after FSM has its source buffer and before
 the first send.  The setting applies to live requests owned by SCOPE.
 This covers Read, Glob, Grep and PathInfo in the root request and its
 supervised descendants.  Ordinary tool confirmations still apply."
-  (let ((buffer (plist-get (gptel-fsm-info fsm) :buffer)))
-    (unless (and (eq (gptel-fsm-state fsm) 'INIT)
-                 (buffer-live-p buffer)
-                 (eq buffer (gptel-agent--supervision-buffer scope))
-                 (eq scope (buffer-local-value 'gptel-agent--supervision buffer)))
-      (user-error "Expected a new root request for the active supervisor")))
-  (gptel-agent--workers-install fsm)
-  (unless (gptel-agent-supervision-request-live-p scope fsm)
-    (user-error "Cannot allow outside reads for an inactive request"))
+  (unless (eq (gptel-fsm-state fsm) 'INIT)
+    (user-error "Expected a new root request for the active supervisor"))
+  (gptel-agent--supervision-attach-root scope fsm)
   (setf (gptel-agent--supervision-allow-outside-reads scope) t))
+
+(defun gptel-agent-supervision-set-auto-approve-tools (scope enabled &optional fsm)
+  "Tell SCOPE whether its host automatically approves tools.
+When ENABLED, live requests and their descendants skip starting new
+file reviews.  Existing queues keep their normal behavior.  The host
+must still accept tool confirmations, including outside file access,
+through its approval callback.  Tool policies and questions still apply.
+
+Supply the root FSM during setup or an active turn to attach it even
+when a preset replaced the usual prompt transforms."
+  (when (gptel-agent--supervision-stopped scope)
+    (user-error "Cannot change a stopped supervisor"))
+  (when fsm (gptel-agent--supervision-attach-root scope fsm))
+  (setf (gptel-agent--supervision-auto-approve-tools scope) (and enabled t)))
+
+(defun gptel-agent--supervision-auto-approve-tools-p (fsm)
+  "Whether FSM belongs to a live invocation with automatic tool approval."
+  (when-let* ((scope (plist-get (gptel-fsm-info fsm) :agent-supervision)))
+    (and (gptel-agent--supervision-auto-approve-tools scope)
+         (gptel-agent-supervision-request-live-p scope fsm))))
 
 (defun gptel-agent-supervision-stop (scope)
   "Release SCOPE and cancel its descendants, retaining inspection buffers.
@@ -2401,6 +2431,11 @@ handlers are preserved; cancelled descendants are never restarted."
                    (eq (plist-get (gptel-fsm-info fsm) :agent-supervision) scope))
                (eq (gptel-fsm-state fsm) 'ERRS))
     (user-error "Cannot retry a stopped supervisor or a non-failed root request"))
+  ;; A host can turn on automatic approval during backoff.  A root with
+  ;; no agent transforms then needs its first gate before WAIT resumes.
+  (when (and (gptel-agent--supervision-auto-approve-tools scope)
+             (not (gptel-agent--workers-for fsm)))
+    (gptel-agent--workers-install fsm))
   (when-let* ((gate (gptel-agent--workers-for fsm))
               ((gptel-agent--workers-closed gate)))
     (setf (gptel-fsm-handlers fsm) (gptel-agent--workers-handlers gate)

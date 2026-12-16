@@ -432,6 +432,9 @@ whether changes are applied or only staged. Changing this setting or turning
 confirmation off during a review does not change that queue's behavior.
 With confirmation nil and no pending queue, file tools apply directly and
 still save history snapshots.
+When a workflow host automatically approves tools, its supervised requests
+can also skip starting new reviews. Existing queues continue to collect
+changes. See [[file:workflow-hosts.org][Embedding agents in workflow hosts]].
 
 ** Reviewing and restoring history
 

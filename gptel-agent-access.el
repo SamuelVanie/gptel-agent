@@ -449,7 +449,9 @@ MINIBUFFER requests the native minibuffer approval interface."
 
 (define-key gptel-tool-call-actions-map (kbd "C-c C-a") #'gptel-agent-allow-outside-access)
 (advice-add 'gptel-agent-instructions--initialize :after #'gptel-agent-access--granted-p)
-(advice-add 'gptel--display-tool-calls :around #'gptel-agent-access--display)
+;; Let supervision handle the request before the outside-access UI can
+;; prompt in the minibuffer, including when a child's output is read-only.
+(advice-add 'gptel--display-tool-calls :around #'gptel-agent-access--display '((depth . 150)))
 (advice-add 'gptel--handle-pre-tool :around #'gptel-agent-access--pre-tool '((depth . -10)))
 (advice-add 'gptel--handle-tool-use :around #'gptel-agent-access--tool-use '((depth . -10)))
 

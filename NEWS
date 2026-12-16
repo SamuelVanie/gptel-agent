@@ -24,6 +24,9 @@
 
 ** Compatibility fixes
 
+- Workflow hosts receive outside file approvals before the minibuffer
+  prompts, including in read-only child discussions.
+
 - Supervised agents now show pending approvals when the same batch starts
   an asynchronous tool such as =Glob= or =Grep=. Previously, the worker and
   its parent could wait indefinitely with no prompt.
@@ -86,6 +89,11 @@
 - Markdown agent files without YAML frontmatter retain their prompt text.
 
 ** New features and UI changes
+
+- Workflow hosts can use =gptel-agent-supervision-set-auto-approve-tools=
+  to skip new file reviews and approval notices for a supervised invocation
+  and its descendants. Existing reviews stay open. The host still handles
+  each tool confirmation and tool policies remain in force.
 
 - Session titles now wait until at least one message has been sent. Autosaving
   an unfinished first prompt no longer names the chat. Title context excludes

@@ -179,8 +179,12 @@ and can be inspected with DiscussionControl read without waking the owner."
       (gptel-agent-discussion--refresh-list))
     (when (memq kind '(question approval review failed closed))
       (if (eq kind 'approval)
-          (message "Tool approval waiting in %s — approve or reject in that discussion buffer"
-                   (buffer-name (gptel-agent-discussion--chat-buffer chat)))
+          (unless (and interaction
+                       (gptel-agent--supervision-auto-approve-tools-p
+                        (or (gptel-agent-discussion--interaction-source-fsm interaction)
+                            (gptel-agent-discussion--interaction-fsm interaction))))
+            (message "Tool approval waiting in %s — approve or reject in that discussion buffer"
+                     (buffer-name (gptel-agent-discussion--chat-buffer chat))))
         (message "Discussion %s: %s — M-x gptel-agent-discussions"
                  (gptel-agent-discussion--chat-title chat) kind)))))
 

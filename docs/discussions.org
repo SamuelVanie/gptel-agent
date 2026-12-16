@@ -201,14 +201,21 @@ To stop a stuck request in the original chat, run =M-x gptel-abort= there, then
 send again. Errors or cancellation while preparing a new request release its
 send guard automatically, preserving your draft for retry.
 
-The parent can answer structured questions itself. Tool approvals stay in the
-child discussion buffer, where the user can approve or reject them with gptel's
+The parent can answer structured questions itself. In ordinary chats, tool
+approvals stay in the child discussion buffer. You can act on them with gptel's
 confirmation controls. An echo-area notice identifies the buffer waiting for
 approval; no approval panel is copied into the managing conversation, and it
 cannot reject the child's tool calls. Stale callbacks cannot execute the same
 tool or answer twice. Tool approvals and questions raised by a discussion's
 sub-agents remain accessible in that discussion's buffer; =Cancel request=
 stops the particular request awaiting approval.
+
+When =gptel-runner= supervises a discussion, its dashboard also shows pending
+approvals on the owning node and the run. Press =RET= to review them or =? u=
+to approve all pending and future tools for the entire run. This includes
+shell commands and edits outside the workspace. Press =? u= again to restore
+normal prompts for future requests.
+
 =read= exposes pending interactions, failures and outstanding file reviews when
 the parent asks for them. File reviews retain the configured applied/staged
 review behavior and the child's existing review queue.
