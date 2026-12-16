@@ -116,6 +116,38 @@
         (should-not (eq new scope))
         (gptel-agent-supervision-stop new)))))
 
+(ert-deftest gptel-agent-supervision-mixed-search-keeps-approval-live ()
+  (gptel-agent-supervision-test--with-chat
+    (let ((info (gptel-fsm-info fsm)) search)
+      (with-current-buffer parent (setq-local gptel-confirm-tool-calls 'auto))
+      (push (gptel-agent--repo-tool (gptel-get-tool "Glob") fsm
+                                    (gptel-agent--repo-select-backend))
+            (plist-get info :tools))
+      ;; Hold the search after it registers cleanup, without starting a process.
+      (cl-letf (((symbol-function 'gptel-agent--repo-walk-directories)
+                 (lambda (job _) (setq search job))))
+        (gptel--parse-response
+         (plist-get info :backend)
+         '(:choices [(:message (:role "assistant" :content :null
+                       :tool_calls [(:id "change" :type "function"
+                                     :function (:name "DiscussionMutation" :arguments "{}"))
+                                    (:id "search" :type "function"
+                                     :function (:name "Glob" :arguments "{\"pattern\":\"*\"}"))]))])
+         info)
+        (gptel--fsm-transition fsm 'TYPE)
+        (gptel--fsm-transition fsm))
+      (should search)
+      (should (= (length approvals) 1))
+      (should (eq (cadar approvals) fsm))
+      (should (memq (gptel-agent--repo-cleanup search) (plist-get info :post)))
+      (gptel-agent--repo-finish search "complete")
+      (should-not (plist-get info :post))
+      (should (eq (gptel-fsm-state fsm) 'TOOL))
+      (should (= executions 0))
+      (gptel--accept-tool-calls (nth 2 (car approvals)))
+      (should (= executions 1))
+      (should (eq (gptel-fsm-state fsm) 'WAIT)))))
+
 (ert-deftest gptel-agent-supervision-questions-continue-only-the-owning-request ()
   (gptel-agent-supervision-test--with-chat
     (setq chat (gptel-agent-discussion-test--spawn fsm parent))

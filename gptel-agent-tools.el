@@ -2786,6 +2786,11 @@ edge of a narrowed view and insert the next result into an older block."
              (buffer (plist-get info :buffer))
              (gate (gptel-agent--make-workers
                     :fsm fsm :handlers (gptel-fsm-handlers fsm))))
+        ;; gptel retains INFO while dispatching a whole batch.  Reserve the
+        ;; cleanup slot so the first async tool's push onto :post cannot
+        ;; prepend a new plist head and make sibling approvals look stale.
+        (unless (plist-member info :post)
+          (setq info (plist-put info :post nil)))
         (setf (gptel-fsm-info fsm) (plist-put info :agent-workers gate)
               (gptel-fsm-table fsm) (copy-tree (gptel-fsm-table fsm)))
         (dolist (entry (gptel-fsm-table fsm))
