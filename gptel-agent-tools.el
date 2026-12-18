@@ -1332,6 +1332,10 @@ delivered through CALLBACK so the agent can correct the call."
             (error "QUERY must state what should be extracted from Bash output"))
           (unless (memq background '(nil t :json-false))
             (error "background must be a boolean"))
+          ;; Let a process file handler resolve Bash on its own host.
+          (unless (or (find-file-name-handler default-directory 'make-process)
+                      (executable-find "bash"))
+            (error "Bash executable not found.  Install Bash or add its directory to `exec-path'"))
           (if (eq background t)
               (progn
                 (setq process (gptel-agent--start-background-process command))
