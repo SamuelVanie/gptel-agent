@@ -10,6 +10,8 @@
 (require 'gptel-agent-session-store)
 
 (defvar gptel-agent-session--transactions (make-hash-table :test #'equal))
+(defvar gptel-agent-session--failures (make-hash-table :test #'equal)
+  "Checkpoint failures by family, including errors before staging begins.")
 (defvar gptel-agent-session--family-members (make-hash-table :test #'equal))
 (defvar gptel-agent-session--member-roots (make-hash-table :test #'equal))
 (defvar gptel-agent-session--membership-revisions (make-hash-table :test #'equal))
@@ -24,7 +26,7 @@
                (:constructor gptel-agent-session-checkpoint--make))
   "A family generation.  REQUIRED maps member IDs to t, or `staged'
 once this transaction has written a new snapshot for the member."
-  root generation entries required pending old membership-revision (attempt 0) error)
+  root generation entries required pending old membership-revision)
 
 (defvar gptel-agent-session-directory)
 (defvar gptel-agent-session--buffers)
@@ -35,7 +37,7 @@ once this transaction has written a new snapshot for the member."
 (defvar gptel-agent-session--parent-id)
 (defvar gptel-agent-session--last-save)
 (defvar gptel-agent-session--last-attempt)
-(defvar gptel-agent-session--error)
+(defvar gptel-agent-session-retry-delays)
 (defvar gptel-agent-session-batch-size)
 (defvar gptel-agent-session-time-budget)
 (defvar gptel-agent-session-save-interval)
@@ -51,6 +53,7 @@ once this transaction has written a new snapshot for the member."
 (defun gptel-agent-session-checkpoint--reset ()
   "Release in-memory generations after flushing or before loading a store."
   (setq gptel-agent-session--transactions (make-hash-table :test #'equal)
+        gptel-agent-session--failures (make-hash-table :test #'equal)
         gptel-agent-session--family-members (make-hash-table :test #'equal)
         gptel-agent-session--member-roots (make-hash-table :test #'equal)
         gptel-agent-session--membership-revisions (make-hash-table :test #'equal)
@@ -101,9 +104,40 @@ RESTORED-ROOT is the verified root when restoring from a fresh store index."
       (puthash id t (gethash root gptel-agent-session--family-members))
       root)))
 
+(defun gptel-agent-session-checkpoint--root (item)
+  "Return the family root for queued buffer or family ID ITEM."
+  (if (bufferp item)
+      (when (buffer-live-p item)
+        (let ((id (buffer-local-value 'gptel-agent-session--id item)))
+          (gethash id gptel-agent-session--member-roots id)))
+    item))
+
+(defun gptel-agent-session-checkpoint--failed (root err)
+  "Schedule the next bounded retry for ROOT after ERR.
+Count failures per family so sibling edits cannot bypass the backoff."
+  (let* ((previous (gethash root gptel-agent-session--failures))
+         (count (1+ (or (plist-get previous :count) 0)))
+         (delay (nth (1- count) gptel-agent-session-retry-delays))
+         (reason (error-message-string err))
+         (chat (gethash root gptel-agent-session--buffers)))
+    (puthash root (list :count count :reason reason
+                        :retry-at (and delay (+ (float-time) delay)))
+             gptel-agent-session--failures)
+    (message "Checkpoint failed for %s (%s). Changes remain pending. %s"
+             (if (buffer-live-p chat) (buffer-name chat) root) reason
+             (if delay
+                 (format "Retrying automatically in %s seconds (%d/%d)"
+                         delay count (length gptel-agent-session-retry-delays))
+               (concat "Automatic retries stopped. Use M-x gptel-agent-session-save"
+                       " or M-x gptel-agent-session-emergency-export")))))
+
 (defun gptel-agent-session-checkpoint--enqueue (item)
   "Queue BUFFER or family ID ITEM once, in constant time."
-  (unless (gethash item gptel-agent-session--queued)
+  ;; Exhausted families stay dirty but need no timer until an explicit save.
+  (unless (or (gethash item gptel-agent-session--queued)
+              (when-let* ((failure (gethash (gptel-agent-session-checkpoint--root item)
+                                            gptel-agent-session--failures)))
+                (not (plist-get failure :retry-at))))
     (puthash item t gptel-agent-session--queued)
     (let ((cell (list item)))
       (if gptel-agent-session--queue-tail
@@ -180,8 +214,7 @@ RESTORED-ROOT is the verified root when restoring from a fresh store index."
           (setq header (list :id id :parent (plist-get record :parent)
                              :name (truncate-string-to-width (plist-get record :name) 160)
                              :updated (plist-get record :updated)))
-          (setq gptel-agent-session--error nil
-                gptel-agent-session--staged-revision revision)
+          (setq gptel-agent-session--staged-revision revision)
           (when (= revision gptel-agent-session--revision)
             (remhash buffer gptel-agent-session--dirty)))
       ;; A closed legacy chat still belongs to its family.  Migrate its data
@@ -221,6 +254,7 @@ RESTORED-ROOT is the verified root when restoring from a fresh store index."
        (gptel-agent-session-checkpoint--transaction-generation transaction) entries
        (gptel-agent-session-checkpoint--transaction-old transaction))
       (remhash root gptel-agent-session--transactions)
+      (remhash root gptel-agent-session--failures)
       ;; Only changed obsolete versions are collected, never a store-wide scan
       ;; on each save.  A crash during cleanup leaves harmless unused files.
       (dolist (file (gptel-agent-session-store--obsolete
@@ -238,33 +272,41 @@ RESTORED-ROOT is the verified root when restoring from a fresh store index."
 
 (defun gptel-agent-session-checkpoint--save-buffer (buffer)
   "Stage BUFFER before it dies; keep the transaction even after unregistering."
-  (let ((transaction (gptel-agent-session-checkpoint--begin buffer)))
+  (let ((root (gptel-agent-session-checkpoint--root buffer)) transaction)
+    (remhash root gptel-agent-session--failures)
     (condition-case err
         (progn
+          (setq transaction (gptel-agent-session-checkpoint--begin buffer))
           (gptel-agent-session-checkpoint--stage transaction
                                                  (buffer-local-value 'gptel-agent-session--id buffer))
           (unless (gptel-agent-session-checkpoint--publish transaction)
             (gptel-agent-session-checkpoint--enqueue
              (gptel-agent-session-checkpoint--transaction-root transaction)))
           t)
-      (error
-       (message "Family checkpoint failed: %s" (error-message-string err))
-       (gptel-agent-session-checkpoint--enqueue
-        (gptel-agent-session-checkpoint--transaction-root transaction))
+      ((error quit)
+       (gptel-agent-session-checkpoint--failed root err)
+       (gptel-agent-session-checkpoint--enqueue (if transaction root buffer))
+       (when (eq (car err) 'quit) (signal 'quit nil))
        nil))))
 
 (defun gptel-agent-session-checkpoint--drain (&optional all)
   "Stage a bounded batch, or flush entry revisions with ALL.
 Return the number staged in a bounded batch.  With ALL, return the
 number of distinct chats whose new snapshots were published by the flush.
-Failures remain queued without retrying in a tight loop."
+Failures are retried on a bounded schedule.  ALL also retries paused work."
   (let ((started (float-time)) (examined 0) (staged 0)
         (committed (and all (make-hash-table :test #'equal)))
         (blocked (make-hash-table :test #'equal))
         (targets (make-hash-table :test #'eq)) deferred)
     (when all
+      ;; An explicit flush starts a fresh retry budget and includes paused
+      ;; transactions even when every member has already left the dirty set.
+      (clrhash gptel-agent-session--failures)
+      (maphash (lambda (root _) (gptel-agent-session-checkpoint--enqueue root))
+               gptel-agent-session--transactions)
       (maphash (lambda (buffer _)
                  (when (buffer-live-p buffer)
+                   (gptel-agent-session-checkpoint--enqueue buffer)
                    (puthash buffer (buffer-local-value 'gptel-agent-session--revision buffer) targets)))
                gptel-agent-session--dirty))
     (cl-labels ((defer (item)
@@ -278,11 +320,8 @@ Failures remain queued without retrying in a tight loop."
                                        (< (- (float-time) started) gptel-agent-session-time-budget)))))
             (let* ((item (pop gptel-agent-session--queue))
                    (buffer (and (bufferp item) item))
-                   (root (if buffer
-                             (and (buffer-live-p buffer)
-                                  (gethash (buffer-local-value 'gptel-agent-session--id buffer)
-                                           gptel-agent-session--member-roots))
-                           item))
+                   (root (gptel-agent-session-checkpoint--root item))
+                   (failure (gethash root gptel-agent-session--failures))
                    (transaction (gethash root gptel-agent-session--transactions)))
               (unless gptel-agent-session--queue (setq gptel-agent-session--queue-tail nil))
               (remhash item gptel-agent-session--queued)
@@ -292,7 +331,11 @@ Failures remain queued without retrying in a tight loop."
                                 (not (gptel-agent-session--eligible-p buffer))))
                 (remhash buffer gptel-agent-session--dirty))
                ((and (null transaction) (null buffer)))
-               ((and (not all) buffer (null transaction)
+               ((and (not all) failure
+                     (or (not (plist-get failure :retry-at))
+                         (< started (plist-get failure :retry-at))))
+                (cl-incf examined) (defer item))
+               ((and (not all) (not failure) buffer (null transaction)
                      (< (- started (max (buffer-local-value 'gptel-agent-session--last-save buffer)
                                         (buffer-local-value 'gptel-agent-session--last-attempt buffer)))
                         gptel-agent-session-save-interval))
@@ -304,47 +347,28 @@ Failures remain queued without retrying in a tight loop."
                       (unless transaction
                         (setq transaction (gptel-agent-session-checkpoint--begin buffer)
                               root (gptel-agent-session-checkpoint--transaction-root transaction)))
-                      (if (and (not all)
-                               (> (gptel-agent-session-checkpoint--transaction-attempt transaction) 0)
-                               (< (- started (gptel-agent-session-checkpoint--transaction-attempt transaction))
-                                  gptel-agent-session-save-interval))
-                          (progn (puthash root t blocked) (defer root))
-                        (gptel-agent-session-checkpoint--extend transaction)
-                        (when-let* ((id (car (gptel-agent-session-checkpoint--transaction-pending transaction))))
-                          (gptel-agent-session-checkpoint--stage transaction id)
-                          (cl-incf staged))
-                        (if (gptel-agent-session-checkpoint--publish transaction)
-                            (when all
-                              (let (unfinished)
-                                (maphash
-                                 (lambda (id state)
-                                   (when (eq state 'staged) (puthash id t committed))
-                                   (when-let* ((live (gethash id gptel-agent-session--buffers))
-                                               (target (gethash live targets))
-                                               ((buffer-live-p live)))
-                                     (when (< (buffer-local-value 'gptel-agent-session--staged-revision live) target)
-                                       (setq unfinished t))))
-                                 (gptel-agent-session-checkpoint--transaction-required transaction))
-                                (unless unfinished (puthash root t blocked))))
-                          (gptel-agent-session-checkpoint--enqueue root))))
+                      (gptel-agent-session-checkpoint--extend transaction)
+                      (when-let* ((id (car (gptel-agent-session-checkpoint--transaction-pending transaction))))
+                        (gptel-agent-session-checkpoint--stage transaction id)
+                        (cl-incf staged))
+                      (if (gptel-agent-session-checkpoint--publish transaction)
+                          (when all
+                            (let (unfinished)
+                              (maphash
+                               (lambda (id state)
+                                 (when (eq state 'staged) (puthash id t committed))
+                                 (when-let* ((live (gethash id gptel-agent-session--buffers))
+                                             (target (gethash live targets))
+                                             ((buffer-live-p live)))
+                                   (when (< (buffer-local-value 'gptel-agent-session--staged-revision live) target)
+                                     (setq unfinished t))))
+                               (gptel-agent-session-checkpoint--transaction-required transaction))
+                              (unless unfinished (puthash root t blocked))))
+                        (gptel-agent-session-checkpoint--enqueue root)))
                   ((error quit)
-                   (if transaction
-                       (progn
-                         (setf (gptel-agent-session-checkpoint--transaction-attempt transaction) (float-time))
-                         (unless (equal (error-message-string err)
-                                        (gptel-agent-session-checkpoint--transaction-error transaction))
-                           (message "Family checkpoint failed: %s" (error-message-string err)))
-                         (setf (gptel-agent-session-checkpoint--transaction-error transaction) (error-message-string err))
-                         (puthash root t blocked)
-                         (defer root))
-                     (when (buffer-live-p buffer)
-                       (with-current-buffer buffer
-                         (setq gptel-agent-session--last-attempt (float-time))
-                         (unless (equal gptel-agent-session--error (error-message-string err))
-                           (message "Family checkpoint could not start: %s" (error-message-string err)))
-                         (setq gptel-agent-session--error (error-message-string err)))
-                       (puthash root t blocked)
-                       (defer buffer)))
+                   (gptel-agent-session-checkpoint--failed root err)
+                   (puthash root t blocked)
+                   (defer (if transaction root buffer))
                    (when (eq (car err) 'quit) (signal 'quit nil))))))))
         (dolist (item (nreverse deferred))
           (remhash item gptel-agent-session--queued)
@@ -352,15 +376,18 @@ Failures remain queued without retrying in a tight loop."
     (gptel-agent-session--stop-if-clean)
     (if all (hash-table-count committed) staged)))
 
-(defun gptel-agent-session-checkpoint--pending-families ()
-  "Count families with a dirty chat or an unpublished transaction."
+(defun gptel-agent-session-checkpoint--pending-roots ()
+  "List families with a dirty chat or an unpublished transaction."
   (let ((families (copy-hash-table gptel-agent-session--transactions)))
     (maphash (lambda (buffer _)
                (when (buffer-live-p buffer)
-                 (let ((id (buffer-local-value 'gptel-agent-session--id buffer)))
-                   (puthash (gethash id gptel-agent-session--member-roots id) t families))))
+                 (puthash (gptel-agent-session-checkpoint--root buffer) t families)))
              gptel-agent-session--dirty)
-    (hash-table-count families)))
+    (hash-table-keys families)))
+
+(defun gptel-agent-session-checkpoint--pending-families ()
+  "Count families with a dirty chat or an unpublished transaction."
+  (length (gptel-agent-session-checkpoint--pending-roots)))
 
 (provide 'gptel-agent-session-checkpoint)
 ;;; gptel-agent-session-checkpoint.el ends here

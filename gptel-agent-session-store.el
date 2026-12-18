@@ -333,6 +333,19 @@ Read only ROOT's manifest FILE, or its legacy headers in DIRECTORY."
         (unless (equal entry (gptel-agent-session-store--legacy-header flat (plist-get entry :id)))
           (user-error "Legacy session changed since this save began: %s" flat))))))
 
+(defun gptel-agent-session-store--write-verified (temporary)
+  "Write this serialized snapshot or manifest to TEMPORARY and verify it.
+Check only the new file, before it can replace a committed version."
+  (let ((source (current-buffer))
+        (coding-system-for-write 'utf-8-emacs-unix)
+        (coding-system-for-read 'utf-8-emacs-unix))
+    (write-region (point-min) (point-max) temporary nil 'silent)
+    (with-temp-buffer
+      (insert-file-contents temporary)
+      (let ((case-fold-search nil))
+        (unless (zerop (compare-buffer-substrings source nil nil nil nil nil))
+          (signal 'file-error (list "Session write verification failed" temporary)))))))
+
 (defun gptel-agent-session-store--commit (directory root generation members previous)
   "Publish MEMBERS for ROOT and GENERATION atomically in DIRECTORY.
 Every payload must already exist.  Reused versions may have older generation
@@ -357,7 +370,6 @@ from.  This does not prune old or in-flight snapshot versions."
     (let* ((manifests-directory (gptel-agent-session-store--ensure-subdirectory directory "families/"))
            (file (expand-file-name (concat root ".eld") manifests-directory))
            (temporary (make-temp-file (expand-file-name ".checkpoint-" manifests-directory)))
-           (coding-system-for-write 'utf-8-emacs)
            (print-length nil) (print-level nil) (print-circle nil)
            (print-escape-newlines t) (print-escape-control-characters t))
       (unwind-protect
@@ -366,7 +378,7 @@ from.  This does not prune old or in-flight snapshot versions."
             (with-temp-buffer
               (prin1 manifest (current-buffer))
               (insert "\n")
-              (write-region (point-min) (point-max) temporary nil 'silent))
+              (gptel-agent-session-store--write-verified temporary))
             (gptel-agent-session-store--verify-base directory file root previous)
             (rename-file temporary file t)
             ;; Update only this family's index: independent families do not

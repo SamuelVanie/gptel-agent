@@ -31,9 +31,17 @@ before changing it.  Snapshots are retained until explicitly deleted."
 (defcustom gptel-agent-session-save-interval 30
   "Minimum seconds between automatic saves of the same chat.
 Edits do not reset this interval, so continuous streaming cannot starve a
-chat.  Failed writes also wait this interval before automatic retry.
+chat.  Failed writes follow `gptel-agent-session-retry-delays'.
 Manual saving, leaving a chat mode, buffer killing and Emacs shutdown bypass it."
   :type 'number :group 'gptel-agent)
+
+(defcustom gptel-agent-session-retry-delays '(30 60 120)
+  "Seconds to wait before successive automatic checkpoint retries.
+Retries run in idle batches.  After the last retry, the family remains
+pending until you retry with `gptel-agent-session-save' or leave the chat.
+Set to nil to disable automatic retries.  Explicit saves bypass the delay
+and start a new retry schedule if they fail."
+  :type '(repeat natnum) :group 'gptel-agent)
 
 (defcustom gptel-agent-session-batch-size 4
   "Maximum chat snapshots written in one automatic save batch.
@@ -91,7 +99,6 @@ only one message, that message alone supplies the context."
 (defvar-local gptel-agent-session--chat nil)
 (defvar-local gptel-agent-session--last-save 0)
 (defvar-local gptel-agent-session--last-attempt 0)
-(defvar-local gptel-agent-session--error nil)
 (defvar-local gptel-agent-session--title nil)
 (defvar-local gptel-agent-session--title-context-hash nil)
 (defvar-local gptel-agent-session--title-request nil)
@@ -104,10 +111,15 @@ only one message, that message alone supplies the context."
   "Non-nil in a chat started with `gptel-agent' or restored from one.")
 (defvar-local gptel-agent-session--markdown-fallback nil
   "Non-nil when a saved Markdown chat is temporarily displayed in Text mode.")
+(defvar-local gptel-agent-session--pending-tools nil
+  "Restored selection with unresolved references in their original slots.
+Only resolved tool objects appear in `gptel-tools'.")
+(defvar-local gptel-agent-session--tool-binding-depth 0
+  "Number of temporary tool overrides while a restored selection is pending.")
 (dolist (symbol '(gptel-agent--dedicated-chat-p
                   gptel-agent-session--id gptel-agent-session--parent-id
                   gptel-agent-session--chat gptel-agent-session--last-save gptel-agent-session--last-attempt
-                  gptel-agent-session--error gptel-agent-session--excluded
+                  gptel-agent-session--excluded
                   gptel-agent-session--title gptel-agent-session--title-context-hash
                   gptel-agent-session--title-request gptel-agent-session--sent-end))
   (put symbol 'permanent-local t))
@@ -375,13 +387,15 @@ Uses `gptel-agent-session-title-context-function' and
     (setq gptel-agent-session--timer (run-at-time 1 1 #'gptel-agent-session--tick))))
 
 (defun gptel-agent-session--stop-if-clean ()
-  "Stop the timer and discard stale queue entries when no chats need saving."
+  "Discard stale entries when clean and stop the timer when nothing can run."
   (when (and (= (hash-table-count gptel-agent-session--dirty) 0)
              (= (hash-table-count gptel-agent-session--transactions) 0))
+    (setq gptel-agent-session--queue nil gptel-agent-session--queue-tail nil)
+    (clrhash gptel-agent-session--queued)
+    (clrhash gptel-agent-session--failures))
+  (unless gptel-agent-session--queue
     (when (timerp gptel-agent-session--timer) (cancel-timer gptel-agent-session--timer))
-    (setq gptel-agent-session--timer nil
-          gptel-agent-session--queue nil gptel-agent-session--queue-tail nil)
-    (clrhash gptel-agent-session--queued)))
+    (setq gptel-agent-session--timer nil)))
 
 (defun gptel-agent-session--track (&optional buffer)
   "Register BUFFER (default current) without traversing other chats."
@@ -423,7 +437,6 @@ Uses `gptel-agent-session-title-context-function' and
         gptel-agent-session--chat nil gptel-agent-session--last-save 0
         gptel-agent-session--last-attempt 0
         gptel-agent-session--revision 0 gptel-agent-session--staged-revision 0
-        gptel-agent-session--error nil
         gptel-agent-discussion--self nil gptel-agent-discussion--children nil
         gptel-agent-discussion--fsm nil gptel-agent-discussion--inbox nil
         gptel-agent-discussion--timer nil gptel-agent-discussion--waiters nil
@@ -503,6 +516,69 @@ DEPTH bounds malformed or cyclic input.  Never serialize executable closures."
     (error "Invalid instruction context paths in session"))
   t)
 
+(defun gptel-agent-session--tool-selection ()
+  "Return the current selection, retaining missing tools until an edit."
+  ;; Also catch destructive list edits that bypass variable watchers.
+  (if (and gptel-agent-session--pending-tools
+           (or (> gptel-agent-session--tool-binding-depth 0)
+               (equal gptel-tools (seq-filter #'gptel-tool-p gptel-agent-session--pending-tools))))
+      gptel-agent-session--pending-tools
+    gptel-tools))
+
+(defun gptel-agent-session--tool-reference-p (reference)
+  "Whether REFERENCE is a legacy name or a qualified tool name."
+  (or (stringp reference)
+      (and (eq (proper-list-p reference) 2) (cl-every #'stringp reference))))
+
+(defun gptel-agent-session--restore-tools (references &optional retry)
+  "Resolve saved REFERENCES, keeping unavailable names out of live tools.
+On RETRY, keep previously resolved tools and suppress repeat warnings."
+  (let (tools selection missing)
+    (dolist (reference references)
+      ;; Legacy records use bare names.  Qualified references must never
+      ;; fall back to a tool of the same name in another category.
+      (let ((tool (if (and retry (gptel-tool-p reference)) reference
+                    (ignore-errors (gptel-get-tool reference)))))
+        (if (gptel-tool-p tool)
+            (progn (push tool tools) (push tool selection))
+          (push reference selection)
+          (setq missing t)
+          (unless retry
+            (display-warning 'gptel-agent-session (format "Missing saved tool %S" reference))))))
+    (setq tools (nreverse tools))
+    (unless (and retry (equal tools gptel-tools))
+      (setq-local gptel-tools tools
+                  gptel-agent-session--pending-tools (and missing (nreverse selection))))))
+
+(defun gptel-agent-session--retry-tools (&optional _arg)
+  "Resolve newly registered tools before request presets or transforms run."
+  (when (and gptel-agent-session--pending-tools
+             (zerop gptel-agent-session--tool-binding-depth))
+    (gptel-agent-session--restore-tools (gptel-agent-session--tool-selection) t)))
+
+(defun gptel-agent-session--tools-edited (_symbol value operation where)
+  "Forget unresolved tools when WHERE gets an explicit tool selection."
+  (when (and (bufferp where)
+             (buffer-local-value 'gptel-agent-session--pending-tools where))
+    (with-current-buffer where
+      (pcase operation
+        ('let (cl-incf gptel-agent-session--tool-binding-depth))
+        ('unlet (cl-decf gptel-agent-session--tool-binding-depth))
+        ;; Removing a local binding inside a let can skip its unlet event.
+        ('makunbound (setq gptel-agent-session--pending-tools nil
+                          gptel-agent-session--tool-binding-depth 0))
+        ('set
+         (when (zerop gptel-agent-session--tool-binding-depth)
+           (setq gptel-agent-session--pending-tools nil)
+           ;; Clearing an already empty list still drops the saved names.
+           ;; The ordinary settings watcher handles changed values.
+           (when (eq value gptel-tools)
+             (gptel-agent-session--mark-dirty))))))))
+
+;; Standalone imports also work while global session saving is disabled.
+(add-variable-watcher 'gptel-tools #'gptel-agent-session--tools-edited)
+(advice-add 'gptel-send :before #'gptel-agent-session--retry-tools)
+
 (defun gptel-agent-session--snapshot (&optional fsm)
   "Capture this chat's durable state including an active FSM's policy ceiling.
 Resolve function-valued system prompts in the chat's current context."
@@ -557,9 +633,12 @@ Resolve function-valued system prompts in the chat's current context."
               :bounds (gptel-agent-session--data (gptel--get-buffer-bounds))
               :backend (and gptel-backend (gptel-backend-name gptel-backend))
               :tools (mapcar (lambda (tool)
-                               (list (or (gptel-tool-category tool) "misc")
-                                     (gptel-tool-name tool)))
-                             gptel-tools)
+                               (cond ((gptel-tool-p tool)
+                                      (list (or (gptel-tool-category tool) "misc")
+                                            (gptel-tool-name tool)))
+                                     ((gptel-agent-session--tool-reference-p tool) tool)
+                                     (t (error "Invalid session tool reference"))))
+                             (gptel-agent-session--tool-selection))
               :settings settings
               :discussion (and chat
                                (list :id (gptel-agent-discussion--chat-id chat)
@@ -600,7 +679,6 @@ Resolve function-valued system prompts in the chat's current context."
   "Atomically publish a private session RECORD at local FILE."
   (let* ((temporary (make-temp-file
                      (expand-file-name ".snapshot-" (file-name-directory file))))
-         (coding-system-for-write 'utf-8-emacs)
          (print-length nil) (print-level nil) (print-circle nil)
          (print-escape-newlines t) (print-escape-control-characters t))
     (unwind-protect
@@ -616,7 +694,7 @@ Resolve function-valued system prompts in the chat's current context."
             (insert "\n")
             (prin1 record (current-buffer))
             (insert "\n")
-            (write-region (point-min) (point-max) temporary nil 'silent))
+            (gptel-agent-session-store--write-verified temporary))
           (rename-file temporary file t)
           file)
       (when (file-exists-p temporary) (delete-file temporary)))))
@@ -863,6 +941,7 @@ with a prefix argument to `gptel-agent-session-save'."
              (maphash (lambda (id _)
                         (when-let* ((family-root (gethash id gptel-agent-session--member-roots)))
                           (remhash family-root gptel-agent-session--transactions)
+                          (remhash family-root gptel-agent-session--failures)
                           (remhash family-root gptel-agent-session--family-members))
                         (remhash id gptel-agent-session--member-roots)) ids)
              (gptel-agent-session-store--forget gptel-agent-session-directory)
@@ -1047,20 +1126,8 @@ FAMILY-ID supplies the shared display identity for a native family restore."
               (if (eq (car entry) 'gptel-agent-policy--inherited)
                   (gptel-agent-policy-inherit (cdr entry))
                 (set (make-local-variable (car entry)) (cdr entry)))))
-          (setq-local gptel-backend (cdr (assoc (plist-get record :backend) gptel--known-backends))
-                      gptel-tools
-                      (delq nil (mapcar (lambda (reference)
-                                         ;; Legacy records use names; new records
-                                         ;; retain the selected registry category.
-                                         (condition-case nil
-                                             (let ((tool (gptel-get-tool reference)))
-                                               (unless (gptel-tool-p tool)
-                                                 (error "Saved reference is not a tool"))
-                                               tool)
-                                           (error (display-warning 'gptel-agent-session
-                                                                   (format "Missing saved tool %S" reference))
-                                                  nil)))
-                                       (plist-get record :tools))))
+          (setq-local gptel-backend (cdr (assoc (plist-get record :backend) gptel--known-backends)))
+          (gptel-agent-session--restore-tools (plist-get record :tools))
           (unless gptel-backend
             (display-warning 'gptel-agent-session
                              (format "Configure saved backend %S before sending in %s"
@@ -1180,11 +1247,7 @@ survive restoration.  Saving works independently of `gptel-agent-session-mode'."
                          (list (plist-get record :draft) (plist-get record :sent-end)))
                (string-or-null-p (plist-get record :backend))
                (proper-list-p (plist-get record :tools))
-               (cl-every (lambda (reference)
-                           (or (stringp reference)
-                               (and (eq (proper-list-p reference) 2)
-                                    (cl-every #'stringp reference))))
-                         (plist-get record :tools))
+               (cl-every #'gptel-agent-session--tool-reference-p (plist-get record :tools))
                (proper-list-p settings)
                (cl-every
                 (lambda (entry)
@@ -1258,6 +1321,52 @@ EXTERNAL has the same meaning as in `gptel-agent-session-buffer-from-record'."
   (setq file (expand-file-name file))
   (when (file-remote-p file) (user-error "Session storage must be local"))
   (gptel-agent-session-buffer-from-record (gptel-agent-session--read-record file) external))
+
+(defun gptel-agent-session--export-family (root directory)
+  "Write ROOT's latest family as native flat snapshots in DIRECTORY.
+Closed members can have a staged version newer than the committed one."
+  (let* ((transaction (gethash root gptel-agent-session--transactions))
+         (entries (and transaction
+                       (gptel-agent-session-checkpoint--transaction-entries transaction)))
+         (members (copy-hash-table (gethash root gptel-agent-session--family-members))))
+    (when entries (maphash (lambda (id _) (puthash id t members)) entries))
+    (maphash
+     (lambda (id _)
+       (gptel-agent-session-store--check-id id)
+       (let* ((buffer (gethash id gptel-agent-session--buffers))
+              (entry (and entries (gethash id entries)))
+              (record (cond
+                       ((gptel-agent-session--eligible-p buffer)
+                        (with-current-buffer buffer (gptel-agent-session--snapshot)))
+                       (entry
+                        (gptel-agent-session--read-record
+                         (expand-file-name (plist-get entry :file) gptel-agent-session-directory)))
+                       (t (gptel-agent-session--read id)))))
+         (unless (equal id (plist-get record :id)) (error "Wrong snapshot for %s" id))
+         (when (equal id root) (setf (plist-get record :parent) nil))
+         (gptel-agent-session--write-record record (expand-file-name (concat id ".eld") directory))))
+     members)))
+
+;;;###autoload
+(defun gptel-agent-session-emergency-export (directory)
+  "Copy pending families to a fresh private subdirectory of local DIRECTORY.
+Choose a writable location, for example on another volume.  Return the
+new session directory.  To restore, use it as `gptel-agent-session-directory'
+in an Emacs with session mode off, then run `gptel-agent-session-restore'.
+Export leaves the original store, writer lock and pending saves intact."
+  (interactive (list (read-directory-name "Export unsaved chats under: " nil nil t)))
+  (setq directory (expand-file-name directory))
+  (when (file-remote-p directory) (user-error "Session storage must be local"))
+  (let ((roots (gptel-agent-session-checkpoint--pending-roots)))
+    (unless roots (user-error "No pending chat checkpoints to export"))
+    (let ((output (make-temp-file (expand-file-name "gptel-agent-recovery-" directory) t)))
+      (set-file-modes output #o700)
+      (condition-case err
+          (dolist (root roots) (gptel-agent-session--export-family root output))
+        (error (user-error "Incomplete emergency export in %s (%s)"
+                           output (error-message-string err))))
+      (message "Exported unsaved chats to %s. Original checkpoints still pending" output)
+      output)))
 
 (defun gptel-agent-session--display-family-id (root records)
   "Return ROOT's display ID for the family in RECORDS.
@@ -1432,7 +1541,7 @@ approval callbacks cannot survive a restart and are never replayed."
              gptel-agent-session--id (gptel-agent-session--eligible-p (current-buffer)))
     (let ((gptel-agent-session-auto-title nil))
       (unless (gptel-agent-session--save-buffer (current-buffer))
-        (user-error "Could not save this chat.  Retry or disable session mode")))
+        (user-error "Could not save this chat. Retry or use M-x gptel-agent-session-emergency-export")))
     (remhash (current-buffer) gptel-agent-session--dirty)
     (gptel-agent-session--stop-if-clean))
   t)
@@ -1478,21 +1587,53 @@ By the time `gptel-mode-hook' runs the chat is already ineligible."
     (gptel-agent-chat--inject :around gptel-agent-session--inject-peer)
     (gptel-agent-discussion--kill :around gptel-agent-session--kill-discussion)))
 
+(defun gptel-agent-session--flush-for-exit ()
+  "Flush without title requests and return a diagnostic if work remains."
+  (let ((gptel-agent-session-auto-title nil))
+    (gptel-agent-session--drain t))
+  (when-let* ((roots (gptel-agent-session-checkpoint--pending-roots)))
+    (format "%d unsaved chat %s (%s)" (length roots)
+            (if (cdr roots) "families" "family")
+            (or (cl-loop for root in roots
+                         thereis (plist-get (gethash root gptel-agent-session--failures) :reason))
+                "new edits arrived during saving"))))
+
+(defun gptel-agent-session--allow-emacs-kill-p ()
+  "Veto normal interactive exit until every pending family is committed.
+Keep the lock even on success since another query can still cancel exit."
+  (or noninteractive (not gptel-agent-session-mode)
+      (condition-case err
+          (let ((choice ?r) problem)
+            (while (and (eq choice ?r) (setq problem (gptel-agent-session--flush-for-exit)))
+              (setq choice (car (read-multiple-choice
+                                 problem '((?r "retry saving")
+                                           (?e "export and cancel exit")
+                                           (?c "cancel exit"))))))
+            (when problem
+              (if (eq choice ?e)
+                  (call-interactively #'gptel-agent-session-emergency-export)
+                (message "Exit canceled. Retry with M-x gptel-agent-session-save")))
+            (not problem))
+        ((error quit) (message "Exit canceled (%s)" (error-message-string err)) nil))))
+
 (defun gptel-agent-session--shutdown ()
-  "Flush changed chats before normal shutdown and release the writer lock."
+  "Flush once more on actual exit, including forced or batch shutdown.
+This hook cannot veto exit.  Never prompt or unlock a failed store here."
   (when gptel-agent-session-mode
-    (let ((gptel-agent-session-auto-title nil))
-      (gptel-agent-session--drain t))
-    (when (or (> (hash-table-count gptel-agent-session--dirty) 0)
-              (> (hash-table-count gptel-agent-session--transactions) 0))
-      (display-warning 'gptel-agent-session "Some chats could not be saved during shutdown"))
-    (when gptel-agent-session--lock (unlock-file gptel-agent-session--lock))))
+    (if-let* ((problem (gptel-agent-session--flush-for-exit)))
+        (display-warning 'gptel-agent-session (format "Shutdown with %s" problem))
+      (when gptel-agent-session--lock
+        (unlock-file gptel-agent-session--lock)
+        (setq gptel-agent-session--lock nil)))))
 
 ;;;###autoload
 (define-minor-mode gptel-agent-session-mode
   "Persist ordinary gptel discussions and their relationships incrementally.
 Enable in your init file.  Use `gptel-agent-session-restore' to open a saved
-family on demand; enabling this mode never opens archives or starts requests."
+family on demand.  Enabling this mode never opens archives or starts requests.
+If a checkpoint fails, normal interactive exit offers retry or emergency
+export.  Export cancels exit and keeps pending saves and the writer lock.
+Disabling this mode also requires a successful final save."
   :global t :group 'gptel-agent
   (if gptel-agent-session-mode
       (condition-case err
@@ -1528,14 +1669,18 @@ family on demand; enabling this mode never opens archives or starts requests."
             (add-hook 'clone-buffer-hook #'gptel-agent-session--track-clone)
             (add-hook 'kill-buffer-query-functions #'gptel-agent-session--before-kill)
             (add-hook 'kill-buffer-hook #'gptel-agent-session--unregister t)
+            (add-hook 'kill-emacs-query-functions #'gptel-agent-session--allow-emacs-kill-p 90)
             (add-hook 'kill-emacs-hook #'gptel-agent-session--shutdown)
             (gptel-agent-session--track-all)
             (gptel-agent-session--ensure-timer))
         (error (gptel-agent-session-mode -1) (signal (car err) (cdr err))))
-    (let ((gptel-agent-session-mode t)) (gptel-agent-session--drain t))
-    (when (or (> (hash-table-count gptel-agent-session--dirty) 0)
-              (> (hash-table-count gptel-agent-session--transactions) 0))
-      (display-warning 'gptel-agent-session "Session mode disabled with unsaved chats; previous snapshots retained"))
+    ;; Keep tracking and holding the lock if the final write fails or quits.
+    (when gptel-agent-session--checkpoint-initialized
+      (setq gptel-agent-session-mode t)
+      (when-let* ((problem (gptel-agent-session--flush-for-exit)))
+        (user-error "Session saving remains enabled with %s. Retry or use M-x gptel-agent-session-emergency-export"
+                    problem))
+      (setq gptel-agent-session-mode nil))
     (when (timerp gptel-agent-session--timer) (cancel-timer gptel-agent-session--timer))
     (setq gptel-agent-session--timer nil)
     (dolist (entry gptel-agent-session--advice) (advice-remove (car entry) (nth 2 entry)))
@@ -1546,6 +1691,7 @@ family on demand; enabling this mode never opens archives or starts requests."
     (remove-hook 'clone-buffer-hook #'gptel-agent-session--track-clone)
     (remove-hook 'kill-buffer-query-functions #'gptel-agent-session--before-kill)
     (remove-hook 'kill-buffer-hook #'gptel-agent-session--unregister)
+    (remove-hook 'kill-emacs-query-functions #'gptel-agent-session--allow-emacs-kill-p)
     (remove-hook 'kill-emacs-hook #'gptel-agent-session--shutdown)
     (maphash (lambda (_ buffer)
                (when (buffer-live-p buffer)
