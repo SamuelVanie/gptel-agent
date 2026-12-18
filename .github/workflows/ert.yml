@@ -1,0 +1,59 @@
+name: ERT
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        gptel: [v0.9.9.6, master]
+    env:
+      GPTEL_DIR: .packages/gptel
+      EXTRA_LOAD_PATH: -L .packages/transient/lisp
+      RUNNER_DIR: .packages/gptel-runner
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: purcell/setup-emacs@master
+        with:
+          version: '30.2'
+      - name: Install test executables
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bash curl git grep patch python3 ripgrep
+      - uses: actions/checkout@v6
+        with:
+          repository: karthink/gptel
+          ref: ${{ matrix.gptel }}
+          path: .packages/gptel
+          persist-credentials: false
+      # Emacs 30.2 bundles an older Transient than gptel requires.
+      - uses: actions/checkout@v6
+        with:
+          repository: magit/transient
+          ref: v0.7.8
+          path: .packages/transient
+          persist-credentials: false
+      - name: Rebuild stale bytecode and verify minimal startup
+        run: |
+          touch gptel-agent-obsolete.elc
+          printf "%s\n" "(require 'yaml)" > gptel-agent-review.elc
+          make clean-build
+          test ! -e gptel-agent-obsolete.elc
+      - name: Run standalone Agent tests
+        run: make test
+      - uses: actions/checkout@v6
+        with:
+          repository: SamuelVanie/gptel-runner
+          ref: main
+          path: .packages/gptel-runner
+          persist-credentials: false
+      - name: Run Agent and Runner together
+        run: make integration-test
