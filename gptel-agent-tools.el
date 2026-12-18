@@ -424,7 +424,7 @@ EVENTS holds terminal runs, so a follow-up cannot replace an undelivered
 result.  WAITERS and automatic delivery consume the same inbox.
 RETRY-EVENTS holds outcomes while the host decides whether to retry."
   fsm handlers events waiters steering answer closed wakeup callback interim
-  retry-events)
+  retry-events approvals)
 
 (defvar-local gptel-agent--worker-requests nil
   "Worker gates owned by this buffer, including parked requests.")
@@ -443,18 +443,44 @@ RETRY-EVENTS holds outcomes while the host decides whether to retry."
               (and (memq (gptel-fsm-state fsm) '(TPRE TOOL))
                    (memq call (plist-get info :tool-use))
                    (not (plist-get call :result))))
-      (funcall process fsm tool call
-               (if (and (stringp result) (gptel-agent--builtin-tool-name tool))
-                   (gptel-agent--json-text result)
-                 result)))))
+      (funcall process fsm (or tool (gptel-agent--unknown-tool call)) call
+               (cond
+                ((and (null tool) (plist-get call :error))
+                 (gptel-agent--unknown-tool-error info result))
+                ((and (stringp result) (gptel-agent--builtin-tool-name tool))
+                 (gptel-agent--json-text result))
+                (t result))))))
 
 (advice-add 'gptel--process-tool-call :around #'gptel-agent--process-tool-call)
+
+(defun gptel-agent--unknown-tool-error (info result)
+  "Add INFO's available tool names to RESULT, preserving any policy denial."
+  (format "%s Available tools: %s%s" result
+          (if-let* ((tools (plist-get info :tools)))
+              (mapconcat #'gptel-tool-name tools ", ")
+            "none")
+          (if (plist-get info :agent-tool-policy-ceiling)
+              " (subject to tool policy)" "")))
+
+(defun gptel-agent--unknown-tool (call)
+  "Describe an unavailable CALL for post-tool hooks and result display.
+gptel already returns a useful error listing the available tools, but
+passes a nil tool to the result handler.  Never register this placeholder
+or add it to the request's executable tools."
+  (gptel--make-tool-internal :name (or (plist-get call :name) "unknown")
+                             :category "gptel-agent-unknown" :include t))
+
+(defun gptel-agent--unknown-result-p (result)
+  "Whether RESULT has a missing tool or a display-only placeholder."
+  (or (null (car result))
+      (equal (gptel-tool-category (car result)) "gptel-agent-unknown")))
 
 (defun gptel-agent--display-tool-results (display results info)
   "Render RESULTS with DISPLAY, recording their individual call IDs from INFO."
   (let* ((calls (plist-get info :tool-use))
          (names (mapcar (lambda (call) (plist-get call :name)) calls)))
-    (if (= (length calls) (length (delete-dups names)))
+    (if (and (= (length calls) (length (delete-dups names)))
+             (not (cl-some #'gptel-agent--unknown-result-p results)))
         (funcall display results info)
       ;; Native display looks up the call by tool name.  Multiple reads or
       ;; searches in one batch would all leave the first ID in the buffer.
@@ -466,22 +492,31 @@ RETRY-EVENTS holds outcomes while the host decides whether to retry."
                  (args (nth 1 result))
                  (output (nth 2 result))
                  (matches (cl-remove-if-not
-                           (lambda (call) (and (equal (plist-get call :name) name)
-                                               (equal (plist-get call :args) args)))
+                           (lambda (call)
+                             (and (equal (plist-get call :args) args)
+                                  (if name (equal (plist-get call :name) name)
+                                    (not (cl-find (plist-get call :name) (plist-get info :tools)
+                                                  :key #'gptel-tool-name :test #'equal)))))
                            remaining))
                  (call (or (cl-find-if (lambda (c) (and (eq args (plist-get c :args))
                                                         (eq output (plist-get c :result))))
                                        matches)
                            (cl-find output matches :key (lambda (c) (plist-get c :result))
                                      :test #'equal)
-                           (car matches))))
+                           (car matches)))
+                 (tool (or (car result) (gptel-agent--unknown-tool call)))
+                 (tools (plist-get info :tools)))
             (setq remaining (delq call remaining))
             ;; Shadow only the lookup for this rendered block.  The native
             ;; display shares marker updates through INFO's tail and its
             ;; callback gets the original INFO and the complete tool batch.
-            (funcall display (list result)
-                     (if call (cl-list* :tool-use (list call) :callback callback info)
-                       info))))))))
+            ;; In `auto' mode gptel checks inclusion against :tools.  Only
+            ;; the renderer should see the placeholder in that list.
+            (funcall display (list (cons tool (cdr result)))
+                     (cl-list* :tool-use (if call (list call) calls)
+                               :tools (if (gptel-agent--unknown-result-p result)
+                                          (cons tool tools) tools)
+                               :callback callback info))))))))
 
 (advice-add 'gptel--display-tool-results :around #'gptel-agent--display-tool-results)
 
@@ -2346,6 +2381,37 @@ that the request is awaiting tools and that its saved INFO is still current."
        (when-let* ((gate (gptel-agent--workers-for fsm)))
          (not (gptel-agent--workers-closed gate)))))
 
+(defun gptel-agent--request-owned-p (info)
+  "Whether INFO and its ancestors still belong to open requests.
+Parent cleanup can reenter tool dispatch before cancellation reaches
+the children.  A parent may be parked or waiting on the network."
+  (when-let* ((gate (plist-get info :agent-workers))
+              (fsm (gptel-agent--workers-fsm gate))
+              (owner (plist-get info :buffer)))
+    (let ((run (plist-get info :context)))
+      (and (eq (gptel-fsm-info fsm) info)
+           (not (gptel-agent--workers-closed gate))
+           (buffer-live-p owner)
+           (or (not (gptel-agent--run-p run))
+               (and (gptel-agent--run-active-p run)
+                    (eq (gptel-agent--run-fsm run) fsm)
+                    (eq (gptel-agent--run-child-buffer run) owner)
+                    (or (not (gptel-agent--run-session run))
+                        (eq run (gptel-agent--session-run (gptel-agent--run-session run))))
+                    (when-let* ((parent (gptel-agent--run-parent-fsm run))
+                                (parent-info (gptel-fsm-info parent)))
+                      (and (eq (gptel-agent--run-parent-buffer run) (plist-get parent-info :buffer))
+                           (gptel-agent--request-owned-p parent-info)))))))))
+
+(defun gptel-agent--request-live-p (info)
+  "Whether INFO still owns the active tool round of a managed request."
+  (when-let* ((gate (plist-get info :agent-workers))
+              (fsm (gptel-agent--workers-fsm gate)))
+    (and (eq (gptel-fsm-state fsm) 'TOOL)
+         (gptel-agent--request-owned-p info)
+         (or (not (plist-get info :agent-supervision))
+             (gptel-agent-supervision-request-live-p (plist-get info :agent-supervision) fsm)))))
+
 (defun gptel-agent--supervision-attach-root (scope fsm)
   "Attach the host's root request FSM to its active SCOPE."
   (let* ((info (gptel-fsm-info fsm))
@@ -2404,6 +2470,7 @@ transport.  Pending descendant callbacks and automatic sends are invalidated."
       (gptel-agent--supervision-stop-discussions fsm)
       (when-let* ((gate (gptel-agent--workers-for fsm)))
         (setf (gptel-agent--workers-retry-events gate) nil)
+        (gptel-agent--withdraw-approvals gate)
         (dolist (run (gptel-agent--workers-active gate))
           (gptel-agent--run-finish
            run 'cancelled "Error: Owning supervisor stopped." 'parent-stopped t))))
@@ -2453,6 +2520,9 @@ on the next WAIT.  Cancelled descendants are never restarted."
             (gptel-agent--workers-retry-events gate) nil)))
   fsm)
 
+(defvar gptel-agent--displaying-calls nil
+  "Pending calls for native minibuffer rejection, which passes no arguments.")
+
 (defun gptel-agent--supervision-display-approval (original calls info &rest args)
   "Route supervised CALLS in INFO to a host, or ORIGINAL with ARGS."
   (let* ((scope (plist-get info :agent-supervision))
@@ -2462,12 +2532,107 @@ on the next WAIT.  Cancelled descendants are never restarted."
      ((and scope (not (and fsm (gptel-agent-supervision-request-live-p scope fsm)))) nil)
      ((and fsm (gptel-agent--supervision-on-tool-approval scope)
            (funcall (gptel-agent--supervision-on-tool-approval scope) scope fsm calls)))
-     (t (apply original calls info args)))))
+     (t (let ((gptel-agent--displaying-calls calls))
+          (apply original calls info args))))))
 
 ;; Keep this inside the discussion guard so routed approvals retain its
 ;; one-shot execution checks.  Unsupervised display is unchanged.
 (advice-add 'gptel--display-tool-calls :around
             #'gptel-agent--supervision-display-approval '((depth . 100)))
+
+(defun gptel-agent--remove-approval (ov)
+  "Remove OV's previews without accepting, rejecting or resuming a request."
+  (when-let* ((buffer (overlay-buffer ov)))
+    (with-current-buffer buffer
+      (save-restriction
+        (widen)
+        (let ((handles (overlay-get ov 'previews))
+              (prompts (overlay-get ov 'prompt))
+              (inhibit-read-only t))
+          (delete-overlay ov)
+          (dolist (handle handles)
+            (when (car handle)
+              (condition-case err (apply handle)
+                ((error quit) (message "gptel-agent: preview cleanup failed: %S" err)))))
+          (dolist (prompt prompts)
+            (when (eq buffer (overlay-buffer prompt))
+              (unwind-protect
+                  (delete-region (overlay-start prompt) (overlay-end prompt))
+                (delete-overlay prompt)))))))))
+
+(defun gptel-agent--withdraw-approvals (gate)
+  "Invalidate GATE's issued calls before removing their visible prompts."
+  (let ((info (gptel-fsm-info (gptel-agent--workers-fsm gate)))
+        (overlays (gptel-agent--workers-approvals gate)))
+    (setf (gptel-agent--workers-approvals gate) nil)
+    (when (eq gate (plist-get info :agent-workers))
+      (dolist (key '(:agent-dispatches :tool-pending :tool-display))
+        (when (plist-get info key) (plist-put info key nil))))
+    (dolist (ov overlays)
+      (condition-case err (gptel-agent--remove-approval ov)
+        ((error quit) (message "gptel-agent: approval cleanup failed: %S" err))))))
+
+(defun gptel-agent--reject-owned-approval (original &optional calls ov)
+  "Return rejection results for managed CALLS in OV, else defer to ORIGINAL."
+  (let* ((calls (or calls (and (overlayp ov) (overlay-get ov 'gptel-tool))
+                    gptel-agent--displaying-calls))
+         (state (gethash (caddar calls) gptel-agent-policy--pending))
+         (info (and state (gptel-agent-policy--pending-info state))))
+    (if (not info) (funcall original calls ov)
+      (when (overlayp ov) (gptel-agent--remove-approval ov))
+      (dolist (entry calls)
+        (when-let* ((callback (nth 2 entry))
+                    (pending (gethash callback gptel-agent-policy--pending))
+                    ((eq info (gptel-agent-policy--pending-info pending)))
+                    ((gptel-agent-policy--unclaimed-p pending)))
+          (with-current-buffer (plist-get info :buffer)
+            (funcall callback "Tool call rejected by user.")))))))
+
+(advice-add 'gptel--reject-tool-calls :around #'gptel-agent--reject-owned-approval)
+
+(defun gptel-agent--check-inspected-approval (&rest _)
+  "Reject stale inspection edits before gptel mutates the live transcript."
+  (when-let* (((buffer-modified-p))
+              ((gptel-fsm-p gptel--fsm-last))
+              (info (gptel-fsm-info gptel--fsm-last))
+              ((plist-get info :agent-workers)))
+    (let* ((calls (car (plist-get info :tool-display)))
+           (state (gethash (caddar calls) gptel-agent-policy--pending)))
+      (unless (and calls (gptel-agent--request-live-p info)
+                   (or (not state) (gptel-agent-policy--unclaimed-p state)))
+        (user-error "This tool approval is no longer pending")))))
+
+(advice-add 'gptel--inspect-accept-tool-calls :before #'gptel-agent--check-inspected-approval)
+
+(defun gptel-agent--accept-owned-approval (original &optional calls ov)
+  "Ignore retired CALLS before ORIGINAL touches a possibly deleted OV.
+An owner killed while awaiting permission can still have an inspection
+buffer.  Record its diagnostic on the closed gate without running tools
+or resuming the conversation."
+  (let ((live
+         (cl-loop for entry in calls
+                  for state = (gethash (nth 2 entry) gptel-agent-policy--pending)
+                  for info = (and state (gptel-agent-policy--pending-info state))
+                  if (or (not info) (gptel-agent-policy--unclaimed-p state))
+                  collect entry
+                  else do
+                  (let ((fsm (gptel-agent-policy--pending-fsm state))
+                        (call (gptel-agent-policy--pending-call state)))
+                    (when (and (not (buffer-live-p (plist-get info :buffer)))
+                               (eq info (gptel-fsm-info fsm))
+                               (eq (gptel-fsm-state fsm) 'TOOL)
+                               (gptel-agent--workers-closed (plist-get info :agent-workers))
+                               (not (gptel-agent-policy--pending-started state)))
+                      (gptel--process-tool-call
+                       fsm (gptel-agent-policy--pending-tool state) call
+                       (format "Error: %s request buffer is no longer live."
+                               (plist-get call :name))))))))
+    (cond ((or live (not calls)) (funcall original live ov))
+          ((overlayp ov) (gptel-agent--remove-approval ov)))))
+
+;; Let hosts claim their own interactions and decorate edited tools first.
+(advice-add 'gptel--accept-tool-calls :around #'gptel-agent--accept-owned-approval
+            '((depth . 150)))
 
 (defun gptel-agent--display-owned-approval (original calls info &rest args)
   "Keep approval CALLS rendered by ORIGINAL local to their request INFO.
@@ -2498,7 +2663,9 @@ request cannot consume another request's prompts or streamed output."
                   ;; Inspection and steering must use the live request.
                   (dolist (ov (overlays-in (point-min) (point-max)))
                     (when (eq (overlay-get ov 'info) display-info)
-                      (overlay-put ov 'info info))))))))))))
+                      (overlay-put ov 'info info)
+                      (cl-pushnew ov (gptel-agent--workers-approvals
+                                      (plist-get info :agent-workers))))))))))))))
 
 ;; Run inside the approval guards so they retain the original INFO identity.
 (advice-add 'gptel--display-tool-calls :around
@@ -2710,15 +2877,33 @@ edge of a narrowed view and insert the next result into an older block."
                 (funcall handler fsm)))
             (alist-get 'DONE (gptel-agent--workers-handlers gate)))))))
 
+(defun gptel-agent--retire-cleanups (info)
+  "Detach and run each request cleanup in INFO once, even on reentry."
+  ;; A Runner root retains these across retryable errors and posts them
+  ;; itself.  Agent workers, including Runner descendants, own their own.
+  (unless (plist-get info :runner-request-managed)
+    (let ((post (plist-get info :post))
+          (buffer (plist-get info :buffer)))
+      (plist-put info :post nil)
+      (dolist (cleanup post)
+        (condition-case err
+            (with-current-buffer (if (buffer-live-p buffer) buffer (current-buffer))
+              (funcall cleanup info))
+          ((error quit) (message "gptel-agent: request cleanup failed: %S" err)))))))
+
 (defun gptel-agent--workers-close (gate)
   "Invalidate GATE's inbox, callbacks and scheduled wakeup."
-  (gptel-agent--ask-cleanup (gptel-agent--workers-fsm gate))
   (setf (gptel-agent--workers-closed gate) t
-        (plist-get (gptel-fsm-info (gptel-agent--workers-fsm gate))
-                   :agent-question-result) nil
         (gptel-agent--workers-events gate) nil
         (gptel-agent--workers-steering gate) nil
         (gptel-agent--workers-waiters gate) nil)
+  (gptel-agent--withdraw-approvals gate)
+  (when-let* ((fsm (gptel-agent--workers-fsm gate))
+              (info (gptel-fsm-info fsm))
+              ((eq gate (plist-get info :agent-workers))))
+    (plist-put info :agent-question-result nil)
+    (gptel-agent--retire-cleanups info)
+    (gptel-agent--ask-cleanup fsm))
   (when-let* ((timer (gptel-agent--workers-wakeup gate)))
     (cancel-timer timer)
     (setf (gptel-agent--workers-wakeup gate) nil))
@@ -2761,6 +2946,8 @@ either rearms this root request or stops its supervisor."
            (run (plist-get info :context)))
       (condition-case err
           (with-current-buffer (plist-get info :buffer)
+            (when (memq state '(WAIT ERRS))
+              (gptel-agent--withdraw-approvals gate))
             (pcase state
               ((or 'DONE 'AGCK) (gptel-agent--workers-done gate))
               ((and 'TPRE (guard (and (plist-get info :agent-responses-chat)
@@ -2847,8 +3034,9 @@ either rearms this root request or stops its supervisor."
         ;; gptel retains INFO while dispatching a whole batch.  Reserve the
         ;; cleanup slot so the first async tool's push onto :post cannot
         ;; prepend a new plist head and make sibling approvals look stale.
-        (unless (plist-member info :post)
-          (setq info (plist-put info :post nil)))
+        (dolist (key '(:post :agent-dispatches))
+          (unless (plist-member info key)
+            (setq info (plist-put info key nil))))
         (setf (gptel-fsm-info fsm) (plist-put info :agent-workers gate)
               (gptel-fsm-table fsm) (copy-tree (gptel-fsm-table fsm)))
         (dolist (entry (gptel-fsm-table fsm))
@@ -2858,8 +3046,8 @@ either rearms this root request or stops its supervisor."
               (mapcar (lambda (state)
                         (list state (lambda (_fsm)
                                       (gptel-agent--workers-dispatch gate state))))
-                      (delete-dups (cons 'AGCK (cons 'DONE
-                                         (mapcar #'car (gptel-fsm-handlers fsm)))))))
+                      (delete-dups (append '(AGCK DONE ERRS ABRT)
+                                           (mapcar #'car (gptel-fsm-handlers fsm))))))
         (unless (eq (gptel-fsm-state fsm) 'INIT)
           (gptel-agent--workers-wrap-callback gate))
         (when (buffer-live-p buffer)
@@ -2876,6 +3064,22 @@ either rearms this root request or stops its supervisor."
     (dolist (gate (copy-sequence gptel-agent--worker-requests))
       (gptel-agent--workers-stop gate))))
 (put 'gptel-agent--workers-kill-buffer 'permanent-local-hook t)
+
+(defun gptel-agent--supersede-approval (fsm)
+  "Retire a previous interactive tool wait when FSM takes over its chat.
+Programmatic requests, including concurrent worker sessions, can coexist."
+  (when-let* ((buffer (plist-get (gptel-fsm-info fsm) :buffer))
+              ((buffer-live-p buffer))
+              (previous (buffer-local-value 'gptel--fsm-last buffer))
+              ((not (eq previous fsm)))
+              (gate (gptel-agent--workers-for previous))
+              ((not (gptel-agent--workers-closed gate)))
+              ((memq (gptel-fsm-state previous) '(TOOL AGWT AGQA)))
+              ((eq buffer (plist-get (gptel-fsm-info previous) :buffer)))
+              ((memq #'gptel--update-wait (alist-get 'WAIT (gptel-agent--workers-handlers gate)))))
+    (gptel--fsm-transition previous 'ABRT)))
+
+(advice-add 'gptel--update-wait :before #'gptel-agent--supersede-approval)
 
 (defun gptel-agent--workers-schedule (gate)
   "Schedule an event-driven wakeup for GATE after the current callback unwinds."
@@ -3473,7 +3677,8 @@ leaving the same sub-agent, system prompt and complete evidence context intact."
       (if (and (< (gptel-agent--run-retries run)
                   gptel-agent-max-request-retries)
                (or (eq (plist-get info :error) gptel-agent--incomplete-tool-response)
-                   (gptel-agent--transient-request-error-p info)))
+                   (and (not (memq (car (plist-get info :history)) '(TPRE TOOL TRET TSTR)))
+                        (gptel-agent--transient-request-error-p info))))
           (progn
             (gptel-agent--run-log
              run "RETRY %d/%d scheduled"
