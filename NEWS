@@ -24,6 +24,10 @@
 
 ** Compatibility fixes
 
+- When gptel-runner retries a failed request, its agent now receives
+  pending background worker reports and cancellation notices once.
+  Workers still running under the failed request are cancelled.
+
 - Workflow hosts receive outside file approvals before the minibuffer
   prompts, including in read-only child discussions.
 

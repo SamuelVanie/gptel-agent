@@ -420,9 +420,11 @@ Its lightweight session/result record remains available to AgentControl.")
 (cl-defstruct (gptel-agent--workers
                (:constructor gptel-agent--make-workers))
   "Request-local completion gate and worker inbox.
-EVENTS holds terminal runs, not sessions: a follow-up cannot replace an
-undelivered result.  WAITERS and automatic delivery consume the same inbox."
-  fsm handlers events waiters steering answer closed wakeup callback interim)
+EVENTS holds terminal runs, so a follow-up cannot replace an undelivered
+result.  WAITERS and automatic delivery consume the same inbox.
+RETRY-EVENTS holds outcomes while the host decides whether to retry."
+  fsm handlers events waiters steering answer closed wakeup callback interim
+  retry-events)
 
 (defvar-local gptel-agent--worker-requests nil
   "Worker gates owned by this buffer, including parked requests.")
@@ -2401,6 +2403,7 @@ transport.  Pending descendant callbacks and automatic sends are invalidated."
     (dolist (fsm (gptel-agent--supervision-requests scope))
       (gptel-agent--supervision-stop-discussions fsm)
       (when-let* ((gate (gptel-agent--workers-for fsm)))
+        (setf (gptel-agent--workers-retry-events gate) nil)
         (dolist (run (gptel-agent--workers-active gate))
           (gptel-agent--run-finish
            run 'cancelled "Error: Owning supervisor stopped." 'parent-stopped t))))
@@ -2423,7 +2426,8 @@ transport.  Pending descendant callbacks and automatic sends are invalidated."
 (defun gptel-agent-supervision-retry (scope fsm)
   "Rearm SCOPE's failed root FSM before the host resumes its transport.
 Return FSM without sending a request.  Its callback, history and inner
-handlers are preserved; cancelled descendants are never restarted."
+handlers are preserved.  Runner requests deliver pending worker reports
+on the next WAIT.  Cancelled descendants are never restarted."
   (unless (and (not (gptel-agent--supervision-stopped scope))
                (eq (plist-get (gptel-fsm-info fsm) :buffer)
                    (gptel-agent--supervision-buffer scope))
@@ -2444,7 +2448,9 @@ handlers are preserved; cancelled descendants are never restarted."
           (plist-get (gptel-fsm-info fsm) :agent-workers) nil)
     ;; The retained discussion WAIT handler must wrap the new callback too.
     (setf (plist-get (gptel-fsm-info fsm) :discussion-callback) nil)
-    (gptel-agent--workers-install fsm))
+    (let ((next (gptel-agent--workers-install fsm)))
+      (setf (gptel-agent--workers-events next) (gptel-agent--workers-retry-events gate)
+            (gptel-agent--workers-retry-events gate) nil)))
   fsm)
 
 (defun gptel-agent--supervision-display-approval (original calls info &rest args)
@@ -2722,13 +2728,30 @@ edge of a narrowed view and insert the next result into an older block."
     (with-current-buffer buffer
       (setq gptel-agent--worker-requests (delq gate gptel-agent--worker-requests)))))
 
-(defun gptel-agent--workers-stop (gate)
-  "Close GATE and cancel its entire worker subtree without delivering results."
-  (gptel-agent--supervision-stop-discussions (gptel-agent--workers-fsm gate))
-  (gptel-agent--workers-close gate)
-  (dolist (run (gptel-agent--workers-active gate))
-    (gptel-agent--run-finish
-     run 'cancelled "Error: Owning request stopped." 'parent-stopped t)))
+(defun gptel-agent--workers-stop (gate &optional failed)
+  "Close GATE and cancel its worker subtree without resuming the parent.
+On a FAILED runner request, hold undelivered outcomes until the host
+either rearms this root request or stops its supervisor."
+  (let* ((fsm (gptel-agent--workers-fsm gate))
+         (info (gptel-fsm-info fsm))
+         (scope (and failed (plist-get info :runner-request-managed)
+                     (plist-get info :agent-supervision)))
+         (retain (and scope (eq (plist-get info :buffer)
+                                (gptel-agent--supervision-buffer scope))))
+         pending cancelled)
+    (gptel-agent--supervision-stop-discussions fsm)
+    (when retain (setq pending (gptel-agent--workers-events gate)))
+    (gptel-agent--workers-close gate)
+    (dolist (run (gptel-agent--workers-active gate))
+      ;; Only background launches have already returned an acknowledgment.
+      ;; Never invoke an old tool callback or relaunch a cancelled worker.
+      (when (and (gptel-agent--run-finish
+                  run 'cancelled "Error: Owning request stopped." 'parent-stopped t)
+                 retain (gptel-agent--run-background run))
+        (push run cancelled)))
+    (when (and retain (not (gptel-agent--supervision-stopped scope)))
+      (setf (gptel-agent--workers-retry-events gate)
+            (nconc pending (nreverse cancelled))))))
 
 (defun gptel-agent--workers-dispatch (gate state)
   "Run request-local handlers for STATE, enforcing GATE's lifecycle."
@@ -2766,7 +2789,7 @@ edge of a narrowed view and insert the next result into an older block."
                ;; Their terminal run-finish also stops their subtree.
                (when (or (eq state 'ABRT)
                          (and (eq state 'ERRS) (not (gptel-agent--run-p run))))
-                 (gptel-agent--workers-stop gate))
+                 (gptel-agent--workers-stop gate (eq state 'ERRS)))
                (mapc (lambda (handler)
                        ;; gptel recognizes its default insertion callbacks by
                        ;; identity when relocating output from read-only buffers.
