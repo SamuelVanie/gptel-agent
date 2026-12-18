@@ -1508,11 +1508,21 @@ CLOSE-FIRST closes monitoring while the editable transcript is still live."
        (let ((run (car (hash-table-values gptel-agent--runs))))
          (should (gptel-agent--run-active-p run))
          (should (eq child-fsm (gptel-agent--run-parent-fsm run)))
-         ;; The ordinary discussion's transport failure stops its active
-         ;; worker, even when the worker's own request has not failed.
-         (setf (plist-get (gptel-fsm-info child-fsm) :status) "Transport failure"
-               (plist-get (gptel-fsm-info child-fsm) :error) "connection reset")
-         (gptel--fsm-transition child-fsm 'ERRS)
+         ;; A retry preserves the same live worker.  Exhausting retries
+         ;; stops it even though its own request has not failed.
+         (let ((gptel-agent-max-request-retries 1))
+           (dotimes (attempt 2)
+             (setf (plist-get (gptel-fsm-info child-fsm) :status) "Transport failure"
+                   (plist-get (gptel-fsm-info child-fsm) :error) "connection reset")
+             (gptel--fsm-transition child-fsm 'ERRS)
+             (when (zerop attempt)
+               (let ((timer (plist-get (gptel-fsm-info child-fsm) :agent-retry-timer)))
+                 (should (timerp timer))
+                 (cancel-timer timer)
+                 (apply (timer--function timer) (timer--args timer)))
+               (should (eq (gptel-fsm-state child-fsm) 'WAIT))
+               (should (equal (hash-table-values gptel-agent--runs) (list run)))
+               (should (gptel-agent--run-active-p run)))))
          (should (eq (gptel-agent--run-state run) 'cancelled))
          (should (eq (gptel-agent--run-terminal-reason run) 'parent-stopped))
          (should (equal (gptel-agent--run-result run) "Error: Owning request stopped."))

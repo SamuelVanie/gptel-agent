@@ -137,12 +137,38 @@ the result explorer uses 1800 seconds and 60 rounds.  The introspector is
 unlimited.  The global fallback options are
 =gptel-agent-task-timeout= and =gptel-agent-max-request-rounds=; an omitted
 per-agent value inherits its global fallback, and both fallbacks default to nil.
-If a Responses stream ends with tool calls missing from the current round's
-transcript, the worker retries that round before running any of its tools.
-Earlier tool results stay in the conversation.  These retries and transient
-transport retries share =gptel-agent-max-request-retries= and use
-=gptel-agent-retry-delay= for backoff.  Authentication and malformed-request
-errors from the provider remain terminal.
+
+Agent checks each model response before running tools or accepting an answer.
+For example, a Chat Completions stream must end with =[DONE]=.  A token limit,
+content filter or incomplete Responses result ends the request with an
+explanation.  A worker's report contains only its final answer.  Earlier
+commentary stays in the transcript.  If the answer is empty and the round
+budget permits, Agent asks once for a final answer with tools disabled.
+
+On an interrupted stream, incomplete tool proposal or temporary network
+failure, Agent restores the outgoing conversation and retries the same round.
+Completed tool results stay in the conversation.  No tool from the failed
+attempt runs.  This also applies to rate limits and temporary server errors.
+Authentication and malformed-request errors require correction.
+
+For an incomplete Responses tool batch in a native chat, Agent retries once
+if nothing has appeared yet.  If output is already visible, Agent keeps it
+and asks you to send again.  Review any edits to a partial reply before
+resending.
+
+- =gptel-agent-max-request-retries= defaults to two retries per native Agent
+  chat request or delegated run, shared across all its rounds.
+- =gptel-agent-retry-delay= sets the initial backoff to one second.  It doubles
+  up to =gptel-agent-max-retry-delay= (60 seconds).  Agent randomly selects a
+  delay in the upper half of that range and honors any longer =Retry-After=
+  minimum in the HTTP response, including an HTTP date.
+- =gptel-agent-network-timeout= defaults to 120 seconds without incoming data.
+  Set it to =nil= to disable the network timer.  Tool execution, approvals,
+  worker waits and retry delays do not trigger this timer.  An explicit
+  =task-timeout= still limits the whole delegated task.
+
+Use =M-x gptel-abort= to cancel a pending retry.  A workflow host such as
+Runner controls its own root request and retry policy.
 
 =gptel-agent-preset= may be a named gptel preset or a preset plist and can be
 set globally or buffer-locally on the parent request buffer.  Child request

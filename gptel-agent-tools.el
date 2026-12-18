@@ -53,6 +53,7 @@
 (require 'gptel-agent-process)
 (require 'gptel-agent-results)
 (require 'gptel-agent-read)
+(require 'gptel-agent-recovery)
 (require 'gptel-agent-search)
 (require 'gptel-agent-web)
 
@@ -246,18 +247,11 @@ override this with the `task-timeout' frontmatter/property key."
   :group 'gptel-agent)
 
 (defcustom gptel-agent-max-request-retries 2
-  "Maximum retries for transient failures during one sub-agent run.
+  "Maximum retries for transient failures in one Agent chat request or run.
 
-This includes an incomplete Responses tool-call batch detected before
-dispatch.  Retries reuse the same run and its completed tool results."
+Interrupted streams and transport failures share this budget.
+Retries preserve completed tool results and the current model round."
   :type 'natnum
-  :group 'gptel-agent)
-
-(defcustom gptel-agent-retry-delay 1.0
-  "Initial delay in seconds before retrying a transient request failure.
-
-Successive retries use exponential backoff."
-  :type 'number
   :group 'gptel-agent)
 
 (defcustom gptel-agent-max-request-rounds nil
@@ -2317,6 +2311,10 @@ root FSM.  Handles and callbacks are process-local, never persistent data."
     (unless (plist-member info :agent-supervision)
       (when-let* ((scope (gptel-agent--supervision-owner (plist-get info :buffer))))
         (setf (gptel-fsm-info fsm) (plist-put info :agent-supervision scope))
+        ;; A host may attach during an already-started native request.
+        ;; Hand off its root without rolling back or retiring the transport.
+        (when (eq (gptel-agent--supervision-buffer scope) (plist-get info :buffer))
+          (gptel-agent-recovery-close fsm))
         (cl-pushnew fsm (gptel-agent--supervision-requests scope))))))
 
 (defun gptel-agent--supervision-notify (fsm &optional event)
@@ -2872,6 +2870,7 @@ edge of a narrowed view and insert the next result into an older block."
             (gptel-fsm-state fsm) 'AGWT)
       (gptel-agent--workers-status gate "Waiting for agents")
       (gptel-agent--workers-schedule gate))
+     ((gptel-agent--synthesize-empty gate))
      (t
       (setf (gptel-fsm-state fsm) 'DONE)
       (gptel-agent--workers-close gate)
@@ -2897,6 +2896,7 @@ edge of a narrowed view and insert the next result into an older block."
 
 (defun gptel-agent--workers-close (gate)
   "Invalidate GATE's inbox, callbacks and scheduled wakeup."
+  (gptel-agent-recovery-close (gptel-agent--workers-fsm gate))
   (setf (gptel-agent--workers-closed gate) t
         (gptel-agent--workers-events gate) nil
         (gptel-agent--workers-steering gate) nil
@@ -2953,10 +2953,8 @@ either rearms this root request or stops its supervisor."
             (when (memq state '(WAIT ERRS))
               (gptel-agent--withdraw-approvals gate))
             (pcase state
+              ((guard (gptel-agent--model-boundary gate state)))
               ((or 'DONE 'AGCK) (gptel-agent--workers-done gate))
-              ((and 'TPRE (guard (and (plist-get info :agent-responses-chat)
-                                      (gptel-agent--incomplete-responses-batch-p info))))
-               (gptel-agent--recover-chat-tool-response gate info))
               (_
                (when (eq state 'WAIT)
                  (when (plist-get info :agent-discussion-wait)
@@ -3024,7 +3022,8 @@ either rearms this root request or stops its supervisor."
                   (setf (gptel-agent--workers-answer gate)
                         (concat (gptel-agent--workers-answer gate) response)))
                 (if (memq callback '(gptel--insert-response gptel-curl--stream-insert-response))
-                    (apply #'gptel-agent--at-output-marker info callback response info args)
+                    (apply #'gptel-agent--at-output-marker info #'gptel-agent-recovery-render
+                           callback response info args)
                   (apply callback response info args))))))))
 
 (defun gptel-agent--workers-install (fsm)
@@ -3078,7 +3077,7 @@ Programmatic requests, including concurrent worker sessions, can coexist."
               ((not (eq previous fsm)))
               (gate (gptel-agent--workers-for previous))
               ((not (gptel-agent--workers-closed gate)))
-              ((memq (gptel-fsm-state previous) '(TOOL AGWT AGQA)))
+              ((memq (gptel-fsm-state previous) '(TOOL AGWT AGQA AGRT)))
               ((eq buffer (plist-get (gptel-fsm-info previous) :buffer)))
               ((memq #'gptel--update-wait (alist-get 'WAIT (gptel-agent--workers-handlers gate)))))
     (gptel--fsm-transition previous 'ABRT)))
@@ -3408,8 +3407,14 @@ references after delivery or enqueueing, preserving the worker session."
      run #'gptel-agent--run-retry-timer
      (lambda (value object)
        (setf (gptel-agent--run-retry-timer object) value)))
+    ;; At the response boundary gptel's sentinel is already retiring the
+    ;; transport.  Aborting it again would turn ERRS into a spurious ABRT.
     (when (memq state '(failed timed-out cancelled))
-      (gptel-agent--run-abort-transport run))
+      (unless (and-let* (((eq state 'failed))
+                         (fsm (gptel-agent--run-fsm run))
+                         ((eq (gptel-fsm-state fsm) 'ERRS)))
+                (plist-get (gptel-fsm-info fsm) :agent-model-failure))
+        (gptel-agent--run-abort-transport run)))
     (when (buffer-live-p (gptel-agent--run-child-buffer run))
       (with-current-buffer (gptel-agent--run-child-buffer run)
         (gptel-agent--release-result-pin)))
@@ -3545,6 +3550,10 @@ This is a valid negative/inconclusive task outcome; do not repeat the same deleg
       (setq plist (cddr plist)))
     result))
 
+(defconst gptel-agent--tool-request-keys
+  '(:tools :tool_choice :parallel_tool_calls :toolChoice :tool_config :toolConfig)
+  "Payload fields restored after a tool-free finalization turn.")
+
 (defun gptel-agent--begin-finalization (run info)
   "Give RUN one tool-free synthesis turn using request state INFO.
 
@@ -3557,7 +3566,7 @@ leaving the same sub-agent, system prompt and complete evidence context intact."
     (let* ((backend (plist-get info :backend))
            (data (gptel-agent--plist-without-keys
                   (plist-get info :data)
-                  '(:tools :tool_choice :toolChoice :tool_config :toolConfig)))
+                  gptel-agent--tool-request-keys))
            (prompt
             (format
              "Exploration is complete because %s You remain responsible for the assigned task %S. Review the full tool transcript, distinguish successful evidence from failed attempts, and now return your final answer in your required return format. Do not call tools and do not return raw tool output without interpreting it."
@@ -3584,32 +3593,105 @@ leaving the same sub-agent, system prompt and complete evidence context intact."
 
 (defconst gptel-agent--incomplete-tool-response
   '(:message "Incomplete Responses tool-call batch. No tools from this batch were run."
-    :code incomplete-tool-response)
+    :code incomplete-tool-response :retryable t)
   "Local error raised before dispatching an incomplete Responses batch.")
 
-(defun gptel-agent--checkpoint-responses-input (fsm)
-  "Remember the outgoing Responses input for a worker or native chat attempt."
+(defun gptel-agent--model-send (original fsm)
+  "Bracket ORIGINAL's network attempt for Agent workers and native chats.
+Hosts retain control of their own root FSM and its retry policy."
   (let* ((info (gptel-fsm-info fsm))
-         (data (plist-get info :data))
          (gate (gptel-agent--workers-for fsm))
-         (native (and gate (not (plist-get info :agent-supervision))
+         (worker (gptel-agent--run-p (plist-get info :context)))
+         (scope (plist-get info :agent-supervision))
+         (native (and gate (not worker)
+                      (not (and scope (eq (gptel-agent--supervision-buffer scope)
+                                          (plist-get info :buffer))))
                       (memq #'gptel--handle-error
-                            (alist-get 'ERRS (gptel-agent--workers-handlers gate))))))
-    (when (or native (gptel-agent--run-p (plist-get info :context)))
-      ;; The parser appends items by replacing the vector.  Keeping a
-      ;; reference gives us the turn boundary and original input for retries.
-      (let* ((input (plist-get data :input))
+                            (alist-get 'ERRS (gptel-agent--workers-handlers gate)))
+                      (memq (gptel-agent--workers-callback gate)
+                            '(gptel--insert-response gptel-curl--stream-insert-response)))))
+    (if (or (plist-get info :runner-request-managed) (not (or native worker)))
+        (funcall original fsm)
+      (let* ((data (plist-get info :data))
+             (input (plist-get data :input))
              (sent (and (plist-get info :stream) (vectorp input) input)))
-        (setq info (plist-put info :agent-responses-input sent))
+        (plist-put info :agent-responses-input sent)
         (when native
-          (setq info (plist-put info :agent-responses-chat
-                                (and sent (not (or (plist-get data :previous_response_id)
-                                                   (plist-get data :conversation)))
-                                     'silent))))
-        (setf (gptel-fsm-info fsm) info)))))
+          (plist-put info :agent-responses-chat
+                     (and sent (not (or (plist-get data :previous_response_id)
+                                        (plist-get data :conversation)))
+                          'silent)))
+        (plist-put info :agent-model-failure nil)
+        (plist-put info :agent-final-turn nil)
+        (gptel-agent-recovery-start fsm native)
+        (prog1 (funcall original fsm)
+          (gptel-agent-transport-attach fsm))))))
 
-;; Record the payload after managed instructions have rebuilt it.
-(advice-add 'gptel--handle-wait :before #'gptel-agent--checkpoint-responses-input '((depth . 90)))
+;; Record the payload after managed instructions and history repair.
+(advice-add 'gptel--handle-wait :around #'gptel-agent--model-send '((depth . 90)))
+
+(defun gptel-agent--model-boundary (gate state)
+  "Check GATE's model attempt before STATE can accept text or dispatch tools.
+Return non-nil if recovery took over this transition."
+  (let* ((fsm (gptel-agent--workers-fsm gate))
+         (info (gptel-fsm-info fsm))
+         (run (plist-get info :context)))
+    (when (and (memq state '(TPRE TOOL AGCK DONE ERRS))
+               (plist-get info :agent-attempt))
+      (let* ((tool (plist-get info :tool-use))
+             (outcome (gptel-agent-provider-error info))
+             (failure
+              (cond
+               ;; An explicit HTTP 200 error event may already have made
+               ;; gptel choose ERRS.  Keep its provider classification.
+               ((and (eq state 'ERRS)
+                     (not (eq (plist-get outcome :code) 'provider-error)))
+                (or (plist-get info :error) "Model request failed"))
+               ((and tool (or (plist-get info :agent-synthesis)
+                              (and (gptel-agent--run-p run)
+                                   (gptel-agent--run-finalization-started run))))
+                '(:message "Model requested tools during tool-free synthesis." :retryable nil))
+               (outcome)
+               ((and tool (gptel-agent--incomplete-responses-batch-p info))
+                gptel-agent--incomplete-tool-response)))
+             (chat-batch (and (plist-get info :agent-responses-chat)
+                              (eq state 'TPRE) (consp failure)
+                              (eq (plist-get failure :code) 'incomplete-tool-response)
+                              (gptel-agent--incomplete-responses-batch-p info))))
+        (when (and (not failure) (memq state '(AGCK DONE))
+                   (eq (car (plist-get info :history)) 'TYPE))
+          (when-let* ((answer (gptel-agent-provider-final-text info)))
+            (setf (gptel-agent--workers-answer gate) answer)
+            (when (gptel-agent--run-p run)
+              (setf (gptel-agent--run-response run)
+                    (concat (substring (gptel-agent--run-response run) 0
+                                       (gptel-agent--run-response-checkpoint run))
+                            answer))))
+          (when (string-blank-p (or (gptel-agent--workers-answer gate) ""))
+            (plist-put info :agent-final-turn 'empty)))
+        ;; Gemini can append an empty model message even without tools.
+        ;; Start any corrective turn from the last usable transcript.
+        (when failure (plist-put info :error failure))
+        (gptel-agent-recovery-end
+         fsm (or failure (plist-get info :agent-final-turn)) chat-batch)
+        ;; Rollback itself can refuse to discard edited chat output.
+        (when (setq failure (plist-get info :error))
+          (plist-put info :agent-model-failure t)
+          (unless (eq state 'ERRS)
+            (plist-put info :status "Incomplete model response")))
+        (cond
+         (chat-batch
+          ;; Preserve native chat's one silent retry and visible diagnostic.
+          (gptel-agent--recover-chat-tool-response gate info)
+          t)
+         ((and failure (not (gptel-agent--run-p run))
+               (< (or (plist-get info :agent-retries) 0) gptel-agent-max-request-retries)
+               (gptel-agent--transient-request-error-p info))
+          (gptel-agent--retry-request nil fsm)
+          t)
+         ((and failure (not (eq state 'ERRS)))
+          (gptel--fsm-transition fsm 'ERRS)
+          t))))))
 
 (defun gptel-agent--transient-request-error-p (info)
   "Return non-nil when failed request INFO is safe to retry."
@@ -3618,57 +3700,73 @@ leaving the same sub-agent, system prompt and complete evidence context intact."
          (http (cond ((numberp http-raw) http-raw)
                      ((stringp http-raw) (string-to-number http-raw))
                      (t 0))))
-    (and
-     ;; Deterministic client/configuration failures must remain terminal.
-     (not (string-match-p
-           (concat "auth\\|unauthori[sz]ed\\|forbidden\\|invalid api\\|"
-                   "malformed\\|unsupported\\|unknown parameter\\|"
-                   "invalid_request\\|bad request\\|stream must be")
-           text))
-     (or (memq http '(408 409 425 429))
-         (>= http 500)
-         (string-match-p
-          (concat "curl failure\\|curl failed\\|timed? out\\|timeout\\|"
-                  "temporar\\|connection reset\\|connection refused\\|"
-                  "connection closed\\|network\\|dns\\|name resolution\\|"
-                  "empty reply\\|recv failure\\|send failure")
-          text)))))
+    (cond
+     ((or (memq http '(408 409 425 429)) (<= 500 http 599)) t)
+     ((<= 400 http 499) nil)
+     ((and (consp (plist-get info :error)) (plist-member (plist-get info :error) :retryable))
+      (eq (plist-get (plist-get info :error) :retryable) t))
+     (t
+      (and
+       (not (string-match-p
+             (concat "auth\\|unauthori[sz]ed\\|forbidden\\|invalid api\\|"
+                     "malformed\\|unsupported\\|unknown parameter\\|"
+                     "invalid_request\\|bad request\\|stream must be")
+             text))
+       (string-match-p
+        (concat "curl failure\\|curl failed\\|timed? out\\|timeout\\|"
+                "temporar\\|connection reset\\|connection refused\\|"
+                "connection closed\\|network\\|dns\\|name resolution\\|"
+                "empty reply\\|recv failure\\|send failure")
+        text))))))
 
 (defun gptel-agent--retry-request (run fsm)
-  "Retry RUN's current request payload through FSM after backoff."
+  "Retry RUN's current model round through FSM.  RUN is nil for native chats."
   (let* ((info (gptel-fsm-info fsm))
-         (sent (plist-get info :agent-responses-input))
-         (retry (1+ (gptel-agent--run-retries run)))
-         (delay (* gptel-agent-retry-delay (expt 2 (1- retry)))))
-    ;; A parser can append calls before the transport reports failure.
-    ;; Roll back only while receiving, or at our check before tool hooks.
-    (when (and sent (or (eq (car (plist-get info :history)) 'TYPE)
-                        (eq (plist-get info :error) gptel-agent--incomplete-tool-response)))
-      (setf (plist-get (plist-get info :data) :input) sent)
-      (dolist (key '(:partial_json :reasoning-block :stop-reason))
-        (plist-put info key nil)))
-    ;; Streaming failures may have delivered a partial response.  Replaying
-    ;; the same payload must replace those chunks, not duplicate them.
-    (setf (gptel-agent--run-response run)
-          (substring (gptel-agent--run-response run) 0
-                     (gptel-agent--run-response-checkpoint run)))
-    (setf (gptel-agent--run-retries run) retry
-          (gptel-agent--run-state run) 'retry-wait
-          (gptel-agent--run-retry-timer run)
+         (retry (1+ (if run (gptel-agent--run-retries run)
+                      (or (plist-get info :agent-retries) 0))))
+         (delay (gptel-agent-transport-delay info retry))
+         (failure (plist-get info :error))
+         (reason (or (and (consp failure) (plist-get failure :message))
+                     (plist-get info :status) "Connection interrupted"))
+         (notice (format (concat "%s. Retrying automatically in %.1f seconds (%d/%d). "
+                                 "Previous tool results preserved.")
+                         (string-remove-suffix "." (gptel--to-string reason))
+                         delay retry gptel-agent-max-request-retries))
+         timer)
+    (when run
+      (setf (gptel-agent--run-response run)
+            (substring (gptel-agent--run-response run) 0
+                       (gptel-agent--run-response-checkpoint run))
+            (gptel-agent--run-retries run) retry
+            (gptel-agent--run-state run) 'retry-wait)
+      (gptel-agent--run-log run "%s" notice))
+    (unless run
+      ;; Keep the chat live and abortable during backoff.
+      (setf (gptel-fsm-state fsm) 'AGRT)
+      (plist-put info :agent-retries retry))
+    (setq timer
           (run-at-time
            delay nil
-           (lambda (owned-run owned-fsm)
-             (setf (gptel-agent--run-retry-timer owned-run) nil)
-             (when (and (gptel-agent--run-active-p owned-run)
-                        (buffer-live-p
-                         (gptel-agent--run-child-buffer owned-run)))
-               (let ((info (gptel-fsm-info owned-fsm)))
+           (lambda ()
+             (let* ((current (gptel-fsm-info fsm))
+                    (owner (if run (gptel-agent--run-child-buffer run)
+                             (plist-get current :buffer))))
+               (when (and (buffer-live-p owner)
+                          (eq timer (if run (gptel-agent--run-retry-timer run)
+                                      (plist-get current :agent-retry-timer)))
+                          (if run (and (gptel-agent--run-active-p run)
+                                       (eq (gptel-agent--run-state run) 'retry-wait))
+                            (eq (gptel-fsm-state fsm) 'AGRT)))
+                 (if run (setf (gptel-agent--run-retry-timer run) nil)
+                   (plist-put current :agent-retry-timer nil))
                  (dolist (key '(:error :status :http-status))
-                   (plist-put info key nil)))
-               (with-current-buffer
-                   (gptel-agent--run-child-buffer owned-run)
-                 (gptel--fsm-transition owned-fsm 'WAIT))))
-           run fsm))))
+                   (plist-put current key nil))
+                 (with-current-buffer owner (gptel--fsm-transition fsm 'WAIT)))))))
+    (if run (setf (gptel-agent--run-retry-timer run) timer)
+      (plist-put info :agent-retry-timer timer))
+    (when-let* ((gate (gptel-agent--workers-for fsm)))
+      (gptel-agent--workers-status gate notice 'retry-wait))
+    (message "gptel-agent: %s" notice)))
 
 (defun gptel-agent--handle-task-error (fsm)
   "Retry or terminate a sub-agent FSM in ERRS state."
@@ -3680,25 +3778,61 @@ leaving the same sub-agent, system prompt and complete evidence context intact."
        (or (plist-get info :status) "unknown") (plist-get info :error))
       (if (and (< (gptel-agent--run-retries run)
                   gptel-agent-max-request-retries)
-               (or (eq (plist-get info :error) gptel-agent--incomplete-tool-response)
-                   (and (not (memq (car (plist-get info :history)) '(TPRE TOOL TRET TSTR)))
-                        (gptel-agent--transient-request-error-p info))))
-          (progn
-            (gptel-agent--run-log
-             run "RETRY %d/%d scheduled"
-             (1+ (gptel-agent--run-retries run))
-             gptel-agent-max-request-retries)
-            (gptel-agent--retry-request run fsm))
+               ;; A provider error detected at TPRE precedes any tool hooks.
+               ;; Ordinary tool failures must never replay the preceding send.
+               (if (plist-member info :agent-attempt)
+                   (plist-get info :agent-model-failure)
+                 (not (memq (car (plist-get info :history)) '(TPRE TOOL TRET TSTR))))
+               (gptel-agent--transient-request-error-p info))
+          (gptel-agent--retry-request run fsm)
         (gptel-agent--run-finish
          run 'failed
-         (format "Error: Sub-agent request failed. Status: %s, Error: %S"
-                 (or (plist-get info :status) "unknown")
-                 (plist-get info :error))
+         (format "Error: Sub-agent request failed. %s"
+                 (or (and (consp (plist-get info :error))
+                          (plist-get (plist-get info :error) :message))
+                     (plist-get info :error) (plist-get info :status) "Unknown error."))
          (or (plist-get info :error) (plist-get info :status)))))))
 
-(defconst gptel-agent--tool-request-keys
-  '(:tools :tool_choice :toolChoice :tool_config :toolConfig)
-  "Payload fields restored after a tool-free finalization turn.")
+(defun gptel-agent--synthesize-empty (gate)
+  "Request one tool-free answer for GATE when the last model turn was empty."
+  (let* ((fsm (gptel-agent--workers-fsm gate))
+         (info (gptel-fsm-info fsm))
+         (context (plist-get info :context))
+         (run (and (gptel-agent--run-p context) context))
+         (limit (and run (gptel-agent--run-max-request-rounds run)))
+         (reason (cond
+                  ((or (plist-get info :agent-synthesis)
+                       (and run (gptel-agent--run-finalization-requested run)))
+                   "Model returned no final answer after tool-free synthesis.")
+                  ((and limit (>= (gptel-agent--run-rounds run) limit))
+                   "No final answer. The model round budget is exhausted."))))
+    (when (eq (plist-get info :agent-final-turn) 'empty)
+      (cond
+       (reason
+        (plist-put info :agent-model-failure t)
+        (plist-put info :error reason)
+        (plist-put info :status "Incomplete model response")
+        (gptel--fsm-transition fsm 'ERRS)
+        t)
+       (t
+        (plist-put info :agent-synthesis t)
+        (if run
+            (progn
+              (setf (gptel-agent--run-finalization-reason run)
+                    "the last response contained no final answer.")
+              (gptel-agent--begin-finalization run info))
+          (plist-put info :tools nil)
+          (plist-put info :data (gptel-agent--plist-without-keys
+                                 (plist-get info :data) gptel-agent--tool-request-keys))
+          (gptel--inject-prompt
+           (plist-get info :backend) (plist-get info :data)
+           (gptel--parse-list
+            (plist-get info :backend)
+            (list (concat "Return your final answer now using the evidence already "
+                          "collected. Do not call tools. Explain any incomplete work.")))))
+        (message "gptel-agent: No final answer. Requesting one tool-free synthesis.")
+        (gptel--fsm-transition fsm 'WAIT)
+        t)))))
 
 (defun gptel-agent--save-session-response (run info)
   "Retain RUN's complete conversation from INFO for the next task."
@@ -3735,17 +3869,10 @@ leaving the same sub-agent, system prompt and complete evidence context intact."
   "Complete a sub-agent FSM only when it enters DONE."
   (let* ((info (gptel-fsm-info fsm))
          (run (gptel-agent--run-from-fsm fsm))
-         (gate (gptel-agent--workers-for fsm))
-         ;; An attempted final answer held by the gate is interim output.
-         ;; It stays in the conversation and diagnostic buffer, but only the
-         ;; final synthesis belongs in the worker's completion report.
-         (response (and run
-                        (if (and gate (gptel-agent--workers-interim gate))
-                            (substring (gptel-agent--run-response run)
-                                       (gptel-agent--run-response-checkpoint run))
-                          (gptel-agent--run-response run)))))
+         ;; Commentary from earlier tool rounds is evidence, never the answer.
+         (response (and run (substring (gptel-agent--run-response run)
+                                       (gptel-agent--run-response-checkpoint run)))))
     (when (and run (gptel-agent--run-active-p run))
-      (gptel-agent--save-session-response run info)
       (if (string-blank-p (or response ""))
           (gptel-agent--run-finish
            run 'inconclusive
@@ -3753,6 +3880,7 @@ leaving the same sub-agent, system prompt and complete evidence context intact."
             run (format "the model completed with no usable output (status: %s)."
                         (or (plist-get info :status) "unknown")))
            'empty-response)
+        (gptel-agent--save-session-response run info)
         (gptel-agent--run-finish
          run 'completed
          (gptel-agent--task-finish-response
@@ -3848,30 +3976,21 @@ leaving the same sub-agent, system prompt and complete evidence context intact."
 (defun gptel-agent--recover-chat-tool-response (gate info)
   "Retry one silent incomplete native chat response, or end GATE with a diagnostic."
   (let ((fsm (gptel-agent--workers-fsm gate)))
-    (setf (plist-get (plist-get info :data) :input) (plist-get info :agent-responses-input))
     (if (and (eq (plist-get info :agent-responses-chat) 'silent)
              (eq (gptel-agent--workers-callback gate) #'gptel-curl--stream-insert-response)
-             (not (plist-get info :agent-responses-chat-retried)))
+             (not (plist-get info :agent-responses-chat-retried))
+             (< (or (plist-get info :agent-retries) 0) gptel-agent-max-request-retries))
         (progn
           (setf (gptel-fsm-info fsm) (plist-put info :agent-responses-chat-retried t))
-          (dolist (key '(:status :partial_json :reasoning-block :stop-reason))
-            (plist-put info key nil))
-          (gptel--fsm-transition fsm 'WAIT))
+          (if (plist-get info :agent-retry-after)
+              (gptel-agent--retry-request nil fsm)
+            (plist-put info :agent-retries (1+ (or (plist-get info :agent-retries) 0)))
+            (message "gptel-agent: Incomplete tool response. Retrying before running any tools.")
+            (gptel--fsm-transition fsm 'WAIT)))
       (setq info (plist-put info :status "Incomplete tool response"))
       (setf (gptel-fsm-info fsm) (plist-put info :error
                                            "No tools from this batch ran. Send again to continue this chat."))
       (gptel--fsm-transition fsm 'ERRS))))
-
-(defun gptel-agent--handle-task-pre-tool (fsm)
-  "Verify streamed Responses calls before any pre-tool hook runs for FSM."
-  (let ((info (gptel-fsm-info fsm)))
-    (if (gptel-agent--incomplete-responses-batch-p info)
-        (progn
-          (setf (gptel-fsm-info fsm)
-                (plist-put info :error gptel-agent--incomplete-tool-response))
-          (gptel--fsm-transition fsm 'ERRS))
-      (gptel--handle-pre-tool fsm)
-      (gptel--fsm-transition fsm))))
 
 (defun gptel-agent--handle-task-tool (fsm)
   "Run tools for FSM and record that its supervisor is waiting on them."
@@ -3903,7 +4022,7 @@ leaving the same sub-agent, system prompt and complete evidence context intact."
 (defvar gptel-agent-request--handlers
   `((WAIT ,#'gptel-agent--indicate-wait
           ,#'gptel-agent--handle-task-wait)
-    (TPRE ,#'gptel-agent--handle-task-pre-tool)
+    (TPRE ,#'gptel--handle-pre-tool ,#'gptel--fsm-transition)
     (TOOL ,#'gptel-agent--handle-task-tool)
     (TRET ,#'gptel-agent--handle-task-tool-result)
     (TSTR ,#'gptel--handle-tool-steer)
