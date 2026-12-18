@@ -514,6 +514,84 @@ diff --git a/sub/two b/sub/two
                                  (should (string-match-p "final" (buffer-string)))
                                  (should (string-match-p (regexp-quote "[delete file]") (buffer-string))))))
 
+(ert-deftest gptel-edit-batch-rejects-hard-link-aliases-before-apply ()
+  (gptel-edit-test--with-files '(("one" . "old\n"))
+    (add-name-to-file "one" "other")
+    (let* ((args '(:mode "batch" :root_directory "."
+                   :operations [(:operation "write" :file_path "nested/new" :content "first")
+                                (:operation "write" :file_path "one" :content "second")
+                                (:operation "write" :file_path "other" :content "third")]))
+           (err (should-error (gptel-agent-edit-prepare "Edit" args))))
+      (should (string-match-p "one.*other.*same file" (error-message-string err))))
+    ;; Changes can also reach apply after being prepared separately.
+    (should-error
+     (gptel-agent-edit-apply
+      (append (gptel-agent-edit-prepare "Write" '(:file_path "nested/new" :content "first"))
+              (gptel-agent-edit-prepare "Write" '(:file_path "one" :content "second"))
+              (gptel-agent-edit-prepare "Delete" '(:file_path "other")))))
+    (should-not (file-exists-p gptel-agent-history-directory))
+    (should-not (file-exists-p "nested"))
+    (should (file-equal-p "one" "other"))
+    (should (equal (gptel-edit-test--read "one") "old\n"))))
+
+(ert-deftest gptel-edit-directory-patch-rejects-hard-link-aliases ()
+  (gptel-edit-test--with-files '(("one" . "old\n"))
+    (add-name-to-file "one" "other")
+    (let ((err (should-error
+                (gptel-agent-edit-prepare
+                 "Edit" '(:mode "patch" :root_directory "."
+                          :new_str "--- a/one\n+++ b/one\n@@ -1 +1 @@\n-old\n+first\n--- a/other\n+++ b/other\n@@ -1 +1 @@\n-old\n+second\n")))))
+      (should (string-match-p "same file" (error-message-string err))))))
+
+(ert-deftest gptel-edit-batch-respects-filesystem-case-for-existing-and-new-files ()
+  (gptel-edit-test--with-files '(("one" . "old"))
+    (let ((same (file-equal-p "one" "ONE")))
+      (pcase-dolist (`(,lower ,upper) '(("one" "ONE") ("nested/new" "NESTED/NEW")))
+        (let ((args (list :mode "batch" :root_directory "."
+                          :operations (vector (list :operation "write" :file_path lower :content "a")
+                                              (list :operation "write" :file_path upper :content "b")))))
+          (if same
+              (let ((err (should-error (gptel-agent-edit-prepare "Edit" args))))
+                (should (string-match-p "same file" (error-message-string err))))
+            (let ((snapshot (gptel-agent-edit-apply (gptel-agent-edit-prepare "Edit" args) t)))
+              (should (equal (gptel-edit-test--read lower) "a"))
+              (should (equal (gptel-edit-test--read upper) "b"))
+              (gptel-agent-history-restore snapshot)
+              (should-not (file-exists-p upper))))))
+      (should (equal (gptel-edit-test--read "one") "old"))
+      (should-not (file-exists-p "nested/new")))))
+
+(ert-deftest gptel-edit-batch-rejects-case-alias-of-staged-symlink-deletion ()
+  (gptel-edit-test--with-files '(("dir/target" . "old"))
+    (make-symbolic-link "dir/target" "link")
+    (make-symbolic-link "dir" "tree")
+    (skip-unless (file-symlink-p "LINK"))
+    ;; Following the physical link would edit the referent despite the unlink.
+    (pcase-dolist (`(,link ,file) '(("link" "LINK") ("tree" "TREE/target")))
+      (should-error
+       (gptel-agent--edit-files
+        "batch" nil "." nil nil
+        (vector (list :operation "delete" :file_path link)
+                (list :operation "write" :file_path file :content "new"))))
+      (should (file-symlink-p link))
+      (should-not (file-exists-p gptel-agent-history-directory))
+      (should (equal (gptel-edit-test--read "dir/target") "old")))))
+
+(ert-deftest gptel-edit-batch-allows-one-hard-link-and-distinct-file-with-undo ()
+  (gptel-edit-test--with-files '(("one" . "old") ("two" . "old"))
+    (add-name-to-file "one" "other")
+    (let* ((changes (gptel-agent-edit-prepare
+                     "Edit" '(:mode "batch" :root_directory "."
+                              :operations [(:operation "write" :file_path "other" :content "a")
+                                           (:operation "write" :file_path "two" :content "b")])))
+           (snapshot (gptel-agent-edit-apply changes t)))
+      (should (equal (gptel-edit-test--read "one") "a"))
+      (should (equal (gptel-edit-test--read "two") "b"))
+      (gptel-agent-history-restore snapshot)
+      (should (file-equal-p "one" "other"))
+      (should (equal (gptel-edit-test--read "one") "old"))
+      (should (equal (gptel-edit-test--read "two") "old")))))
+
 (ert-deftest gptel-edit-batch-coalesces-symlink-aliases-within-a-patch ()
   (gptel-edit-test--with-files '(("one" . "old\n"))
     (make-symbolic-link "one" "alias")

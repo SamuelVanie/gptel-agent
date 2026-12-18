@@ -42,6 +42,33 @@ Disk execution and final validation use the physical filesystem.")
     (when (file-remote-p parent) (error "File tools require a local path: %s" parent))
     (concat (file-name-as-directory parent) (file-name-nondirectory path))))
 
+(defun gptel-agent-edit--target-key (path)
+  "Identify the resolved entry at PATH, preserving a final symlink.
+For a new file, use the nearest existing directory's identity and the
+remaining path, folding case only on a case-insensitive filesystem."
+  (let ((base path) attrs)
+    (while (and base (not (setq attrs (file-attributes base 'integer))))
+      (setq base (file-name-parent-directory base)))
+    (cond
+     ((null attrs) path)
+     ((equal base path) (file-attribute-file-identifier attrs))
+     (t (let ((suffix (substring path (length base))))
+          (cons (file-attribute-file-identifier attrs)
+                (if (file-name-case-insensitive-p base) (downcase suffix) suffix)))))))
+
+(defun gptel-agent-edit--follow-link (path)
+  "Follow PATH one step unless another spelling of the link is staged.
+Following a staged unlink on disk would silently redirect the edit to
+the old referent before the final targets can be checked for aliases."
+  (when gptel-agent-edit--staged-changes
+    (maphash
+     (lambda (other _)
+       (when (and (string-equal-ignore-case other path)
+                  (equal (gptel-agent-edit--target-key other) (gptel-agent-edit--target-key path)))
+         (error "Cannot follow %s. The same symbolic link is already staged as %s" path other)))
+     gptel-agent-edit--staged-changes))
+  (file-chase-links path 1))
+
 (defun gptel-agent-edit--check-staged-directory (directory &optional seen)
   "Check that each component of DIRECTORY is still a directory when staged.
 Follow directory aliases too, rejecting cycles tracked in SEEN."
@@ -58,7 +85,7 @@ Follow directory aliases too, rejecting cycles tracked in SEEN."
           (when (file-symlink-p entry)
             (when (member entry seen) (error "Cyclic directory symlink: %s" entry))
             (gptel-agent-edit--check-staged-directory
-             (file-chase-links entry 1) (cons entry seen))))
+             (gptel-agent-edit--follow-link entry) (cons entry seen))))
         (setq path (directory-file-name (file-name-directory path)))))))
 
 (defun gptel-agent-edit--file-path (path &optional entry)
@@ -76,7 +103,7 @@ ENTRY selects the named directory entry, even when it is a symlink."
                   (file-symlink-p path))
         (when (member path seen) (error "Cyclic symlink: %s" path))
         (push path seen)
-        (let ((next (file-chase-links path 1)))
+        (let ((next (gptel-agent-edit--follow-link path)))
           (gptel-agent-edit--check-staged-directory (file-name-directory next))
           (setq path (gptel-agent-edit--entry-path next))))
       (let ((staged (and gptel-agent-edit--staged-changes
@@ -654,11 +681,24 @@ If supplied, map each batch operation with a file_path to its entry in OPERANDS.
                   (let ((change (gptel-agent-edit--snapshot path t t)))
                     (setf (plist-get change :after) nil)
                     (list change))))))
+    (gptel-agent-edit--check-aliases changes)
     (setq changes (cl-remove-if
                    (lambda (c) (equal (plist-get c :before) (plist-get c :after))) changes))
     (unless changes (error "No changes: the proposed content is identical to the original"))
     (gptel-agent-edit--validate-file-parents changes)
     changes))
+
+(defun gptel-agent-edit--check-aliases (changes)
+  "Reject duplicate entries in CHANGES after same-path edits have merged."
+  (when (cdr changes)
+    (let ((seen (make-hash-table :test #'equal)))
+      (dolist (change changes)
+        (let* ((path (plist-get change :path))
+               (key (gptel-agent-edit--target-key path)))
+          (when-let* ((previous (gethash key seen)))
+            (error "Edit targets %s and %s refer to the same file. Use one path for all operations on it"
+                   previous path))
+          (puthash key path seen))))))
 
 (defun gptel-agent-edit--validate-file-parents (changes)
   "Reject CHANGES that require a file target to also be a directory."
@@ -731,6 +771,7 @@ If supplied, map each batch operation with a file_path to its entry in OPERANDS.
 Validate every file before history is recorded or working files are written,
 including unsaved visiting buffers.  Return changes with current permissions
 for existing files and the supplied permissions for files to be recreated."
+  (gptel-agent-edit--check-aliases changes)
   (gptel-agent-edit--validate-file-parents changes)
   (let (gptel-agent-edit--staged-changes validated)
     (dolist (change changes (nreverse validated))
