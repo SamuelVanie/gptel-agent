@@ -872,8 +872,12 @@ SOURCE-FSM is a descendant worker's request when its UI is presented in CHAT."
 (defun gptel-agent-discussion--git (directory &rest args)
   "Run Git with ARGS in DIRECTORY and return its output, or signal an error."
   (with-temp-buffer
-    (let* ((default-directory directory)
-           (status (apply #'process-file "git" nil '(t t) nil args))
+    (setq default-directory directory)
+    ;; A file handler resolves programs on the host running the command.
+    (unless (or (find-file-name-handler directory 'process-file)
+                (executable-find "git"))
+      (user-error "Discussion worktrees require Git.  Install Git or add its directory to `exec-path'"))
+    (let* ((status (apply #'process-file "git" nil '(t t) nil args))
            (output (string-trim-right (buffer-string))))
       (unless (eq status 0)
         (user-error "Git %s failed in %s: %s" (car args) directory output))

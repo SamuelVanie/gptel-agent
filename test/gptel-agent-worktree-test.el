@@ -142,6 +142,29 @@
           (should (equal (buffer-local-value 'default-directory (gptel-agent-discussion--chat-buffer chat))
                          (expand-file-name (buffer-local-value 'default-directory parent)))))))))
 
+(ert-deftest gptel-agent-worktree-missing-git-returns-one-error-before-creation ()
+  (gptel-agent-discussion-test--with-chat
+    (let ((exec-path nil) results)
+      (gptel-agent-discussion--dispatch-create
+       (lambda (text) (push text results)) fsm nil "Isolated" "Work here" nil nil t)
+      (should (= (length results) 1))
+      (should (string-match-p "\\`Error: .*worktrees require Git.*exec-path" (car results)))
+      (should-not (buffer-local-value 'gptel-agent-discussion--children parent))
+      (should (= 1 (length requests))))))
+
+(ert-deftest gptel-agent-worktree-leaves-git-resolution-to-file-handler ()
+  (let* ((exec-path nil)
+         (directory "/mock:host:/project/")
+         (file-name-handler-alist
+          (list (cons (regexp-quote directory)
+                      (lambda (operation program &rest _)
+                        (should (eq operation 'process-file))
+                        (should (equal program "git"))
+                        (insert "true\n")
+                        0)))))
+    (should (equal "true" (gptel-agent-discussion--git
+                           directory "rev-parse" "--is-inside-work-tree")))))
+
 (ert-deftest gptel-agent-worktree-invalid-source-and-arguments-create-nothing ()
   (gptel-agent-worktree-test--with-repo
     (let ((empty (expand-file-name "empty/" root))
