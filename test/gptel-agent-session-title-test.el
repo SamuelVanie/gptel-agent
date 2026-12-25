@@ -425,6 +425,50 @@
           (should-not gptel-agent-use-project-instructions)
           (should (default-value 'gptel-agent-use-project-instructions)))))))
 
+(ert-deftest gptel-agent-session-title-strips-provider-state-after-merging ()
+  (gptel-agent-session-test--with-store
+    (let* ((model (make-symbol "title-model"))
+           (backend (gptel-make-openai-responses
+                     "title-provider" :key "unused" :models (list model)
+                     :request-params '(:toolConfig (:mode "ANY") :previous_response_id "prior"
+                                       :parallel_tool_calls t :top_p 0.8)))
+           request)
+      (put model :request-params '(:cachedContent "cached" :toolChoice "auto"
+                                   :max_tool_calls 3 :max_output_tokens 60))
+      (with-current-buffer (gptel-agent-session-test--buffer " *title-source*" "Sent prompt")
+        (setq-local gptel-use-curl t
+                    gptel-agent-session--sent-end (point-marker)
+                    gptel--request-params '(:tools [(:type "web_search")] :tool_choice "required"
+                                            :temperature 0.4)
+                    gptel-agent-session-title-preset
+                    (list :backend "title-provider" :model model
+                          :request-params '(:merge (:conversation "private" :tool_config (:mode "ANY")
+                                                    :functions [(:name "search")] :function_call "auto"
+                                                    :seed 42))))
+        (gptel-agent-session-mode 1)
+        (cl-flet ((settings () (list gptel--request-params gptel-agent-session-title-preset
+                                     (gptel-backend-request-params backend)
+                                     (gptel--model-request-params model))))
+          (let ((original (copy-tree (settings) t)))
+            (cl-letf (((symbol-function 'gptel-curl-get-response)
+                       (lambda (fsm) (setq request fsm)))
+                      ((symbol-function 'gptel--url-get-response)
+                       (lambda (&rest _) (ert-fail "Unexpected URL transport"))))
+              (gptel-agent-session-generate-title))
+            (let* ((info (gptel-fsm-info request)) (data (plist-get info :data)))
+              (should-not (plist-get info :tools))
+              (dolist (key '(:tools :tool_choice :toolChoice :tool_config :toolConfig
+                             :parallel_tool_calls :max_tool_calls :functions :function_call
+                             :conversation :previous_response_id :cachedContent))
+                (should-not (plist-member data key)))
+              (should (equal (mapcar (lambda (key) (plist-get data key))
+                                     '(:temperature :seed :top_p :max_output_tokens))
+                             '(0.4 42 0.8 60)))
+              (should (string-search "Sent prompt" (gptel-agent-workers-test--data request))))
+            (gptel-agent-workers-test--answer request "Independent title")
+            (should (equal "Independent title" gptel-agent-session--title))
+            (should (equal original (settings)))))))))
+
 (ert-deftest gptel-agent-session-title-real-request-completes-without-chat-mutation ()
   (gptel-agent-session-test--with-store
     (gptel-agent-discussion-test--with-chat

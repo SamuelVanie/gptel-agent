@@ -275,6 +275,19 @@ Return (START ROLE TEXT), skipping tool, reasoning and ignored regions."
                     (message "Session title generation failed; keeping the previous name")))))))
       (when (buffer-live-p request) (kill-buffer request)))))
 
+(defun gptel-agent-session--prepare-title (fsm)
+  "Remove provider tools and conversation state from FSM's title request."
+  ;; At WAIT the preset, backend and model parameters have all been merged,
+  ;; including any tool settings supplied independently of `gptel-use-tools'.
+  (let* ((info (gptel-fsm-info fsm))
+         (data (copy-sequence (plist-get info :data))))
+    (dolist (key (append gptel-agent--tool-request-keys
+                         '(:parallel_tool_calls :max_tool_calls :functions :function_call
+                           :conversation :previous_response_id :cachedContent)))
+      (cl-remf data key))
+    (setf (plist-get info :tools) nil
+          (plist-get info :data) data)))
+
 (defun gptel-agent-session--title-finished (fsm)
   "Clean up FSM when an empty response did not invoke its callback."
   (let ((info (gptel-fsm-info fsm)))
@@ -293,6 +306,7 @@ Return (START ROLE TEXT), skipping tool, reasoning and ignored regions."
                (preset gptel-agent-session-title-preset)
                (fsm (gptel-make-fsm :handlers (copy-tree gptel-request--handlers)))
                (request (generate-new-buffer " *gptel-session-title*")))
+          (push #'gptel-agent-session--prepare-title (alist-get 'WAIT (gptel-fsm-handlers fsm)))
           (dolist (state '(DONE ERRS ABRT))
             (setf (alist-get state (gptel-fsm-handlers fsm))
                   (append (alist-get state (gptel-fsm-handlers fsm))
