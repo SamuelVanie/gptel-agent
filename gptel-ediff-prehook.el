@@ -19,6 +19,7 @@
 (declare-function lsp-mode "lsp-mode")
 (declare-function gptel-agent-edit-prepare "gptel-agent-edit")
 (declare-function gptel-agent-edit-apply "gptel-agent-edit")
+(declare-function gptel-agent--supervision-auto-approve-tools-p "gptel-agent-tools" (fsm))
 (defvar gptel-confirm-tool-calls)
 (defvar gptel-agent-instructions--request)
 
@@ -358,7 +359,8 @@ Updates reuse the same buffers and control window; no recursive edit is used."
 (defun smv/gptel-ediff-tool-call (plist)
   "Prepare file tool PLIST without waiting for review, or read staged content.
 Return an immediate :result so gptel can continue with more proposals."
-  (let* ((name (if-let* ((fsm (bound-and-true-p gptel-agent-instructions--request)))
+  (let* ((fsm (bound-and-true-p gptel-agent-instructions--request))
+         (name (if fsm
                    (gptel-agent--builtin-tool-name
                     (gptel-agent--find-builtin-tool (plist-get plist :name) (plist-get (gptel-fsm-info fsm) :tools)))
                  (plist-get plist :name)))
@@ -368,8 +370,11 @@ Return an immediate :result so gptel can continue with more proposals."
         (cond
          ((equal name "Read")
           (gptel-agent-review-read (plist-get plist :args) owner))
-         ((and (or gptel-confirm-tool-calls queue)
-               (member name smv/gptel-ediff-tool-names))
+         ((and (member name smv/gptel-ediff-tool-names)
+               (or queue
+                   (and gptel-confirm-tool-calls
+                        (not (and fsm (fboundp 'gptel-agent--supervision-auto-approve-tools-p)
+                                  (gptel-agent--supervision-auto-approve-tools-p fsm))))))
           (list :confirm nil :result
                 (gptel-agent-review-enqueue name (plist-get plist :args) (plist-get plist :buffer)))))
       (quit (list :block "Proposal preparation cancelled. No changes were applied."))

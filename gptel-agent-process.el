@@ -15,6 +15,7 @@
 
 (defvar gptel-agent--supervised-run)
 (declare-function gptel-agent--run-parent-buffer "gptel-agent-tools")
+(declare-function gptel-agent--request-live-p "gptel-agent-tools" (info))
 
 (defcustom gptel-agent-process-output-limit 200000
   "Maximum characters retained in memory per background shell job.
@@ -83,15 +84,58 @@ Prevent nested pumps: one write's timeout must not unwind another write.")
 (cl-defstruct (gptel-agent--process-send
                (:constructor gptel-agent--make-process-send))
   job source callback bytes (offset 0) (attempted-end 0) deadline timer
-  fsm cleanup running reason cancelled error)
+  request cleanup running reason cancelled error)
 
 (cl-defstruct (gptel-agent--process-waiter
                (:constructor gptel-agent--make-process-waiter))
-  job source callback offset max-chars view timer fsm cleanup)
+  job source callback offset max-chars view timer request cleanup)
 
 (cl-defstruct (gptel-agent--process-eof
                (:constructor gptel-agent--make-process-eof))
-  job source callback send deadline timer fsm cleanup reason)
+  job source callback send deadline timer request cleanup reason)
+
+(cl-defstruct (gptel-agent--process-request
+               (:constructor gptel-agent--make-process-request))
+  "The exact tool batch that owns a pending action on a chat-owned job."
+  fsm info gate batch)
+
+(defun gptel-agent--process-action-live-p (source request)
+  "Whether SOURCE and optional REQUEST may still perform an action.
+An FSM can be rearmed with a new gate or enter TOOL for a later batch."
+  (and (buffer-live-p source)
+       (or (null request)
+           (let ((fsm (gptel-agent--process-request-fsm request))
+                 (info (gptel-agent--process-request-info request))
+                 (gate (gptel-agent--process-request-gate request)))
+             (and (eq (gptel-fsm-state fsm) 'TOOL)
+                  (eq info (gptel-fsm-info fsm))
+                  (eq source (plist-get info :buffer))
+                  (eq gate (plist-get info :agent-workers))
+                  (eq (gptel-agent--process-request-batch request)
+                      (plist-get info :tool-use))
+                  (or (null gate) (gptel-agent--request-live-p info)))))))
+
+(defun gptel-agent--process-schedule-action (request cleanup delay function &rest args)
+  "Schedule FUNCTION with ARGS after DELAY for REQUEST and return its timer.
+Run CLEANUP on setup failure, source buffer death or request retirement."
+  (let (timer)
+    (unwind-protect
+        (progn
+          (add-hook 'kill-buffer-hook cleanup nil t)
+          (when-let* ((request)
+                      (info (gptel-agent--process-request-info request)))
+            ;; Preserve INFO's identity even if the request had no :post.
+            (plist-put info :post (cons cleanup (plist-get info :post))))
+          (setq timer (apply #'run-at-time delay nil function args)))
+      (unless timer (funcall cleanup)))))
+
+(defun gptel-agent--process-unregister-action (source request cleanup)
+  "Detach CLEANUP from SOURCE and the original REQUEST, even on FSM reuse."
+  (when request
+    (let ((info (gptel-agent--process-request-info request)))
+      (plist-put info :post (remq cleanup (plist-get info :post)))))
+  (when (buffer-live-p source)
+    (with-current-buffer source (remove-hook 'kill-buffer-hook cleanup t))))
 
 (defun gptel-agent--process-owner ()
   "Return the live top-level conversation owning the current tool call."
@@ -453,7 +497,7 @@ Offsets count decoded characters."
   "Resolve WAITER once with REASON, or cancel silently when REASON is nil."
   (let* ((job (gptel-agent--process-waiter-job waiter))
          (source (gptel-agent--process-waiter-source waiter))
-         (fsm (gptel-agent--process-waiter-fsm waiter))
+         (request (gptel-agent--process-waiter-request waiter))
          (cleanup (gptel-agent--process-waiter-cleanup waiter)))
     (when (memq waiter (gptel-agent--job-waiters job))
       ;; Invalidate before calling back: callbacks may remove the job or reenter.
@@ -462,25 +506,21 @@ Offsets count decoded characters."
       (when-let* ((timer (gptel-agent--process-waiter-timer waiter)))
         (cancel-timer timer)
         (setf (gptel-agent--process-waiter-timer waiter) nil))
-      (when fsm
-        (setf (plist-get (gptel-fsm-info fsm) :post)
-              (remq cleanup (plist-get (gptel-fsm-info fsm) :post))))
-      (when (buffer-live-p source)
+      (gptel-agent--process-unregister-action source request cleanup)
+      (when (and reason (gptel-agent--process-action-live-p source request))
         (with-current-buffer source
-          (remove-hook 'kill-buffer-hook cleanup t)
-          (when (and reason (or (null fsm) (eq (gptel-fsm-state fsm) 'TOOL)))
-            (let ((result
-                   (condition-case err
-                       (concat "wait_reason: " reason "\n"
-                               (gptel-agent--process-read
-                                job (gptel-agent--process-waiter-offset waiter)
-                                (gptel-agent--process-waiter-max-chars waiter)
-                                (gptel-agent--process-waiter-view waiter)))
-                     (error (concat "Error: " (error-message-string err))))))
-              (condition-case err
-                  (funcall (gptel-agent--process-waiter-callback waiter) result)
-                (error (message "Process wait callback failed: %s"
-                                (error-message-string err)))))))))))
+          (let ((result
+                 (condition-case err
+                     (concat "wait_reason: " reason "\n"
+                             (gptel-agent--process-read
+                              job (gptel-agent--process-waiter-offset waiter)
+                              (gptel-agent--process-waiter-max-chars waiter)
+                              (gptel-agent--process-waiter-view waiter)))
+                   (error (concat "Error: " (error-message-string err))))))
+            (condition-case err
+                (funcall (gptel-agent--process-waiter-callback waiter) result)
+              (error (message "Process wait callback failed: %s"
+                              (error-message-string err))))))))))
 
 (defun gptel-agent--process-sentinel (job process _event)
   "Resolve JOB's waits when PROCESS terminates, after its output is drained."
@@ -500,7 +540,7 @@ Offsets count decoded characters."
   "Resolve SEND once with REASON, after its active write has unwound."
   (let* ((job (gptel-agent--process-send-job send))
          (source (gptel-agent--process-send-source send))
-         (fsm (gptel-agent--process-send-fsm send))
+         (request (gptel-agent--process-send-request send))
          (cleanup (gptel-agent--process-send-cleanup send)))
     (when (eq send (gptel-agent--job-send job))
       ;; Invalidate and release resources before calling out to request code.
@@ -523,19 +563,15 @@ Offsets count decoded characters."
       (when-let* ((timer (gptel-agent--process-send-timer send)))
         (cancel-timer timer)
         (setf (gptel-agent--process-send-timer send) nil))
-      (when fsm
-        (setf (plist-get (gptel-fsm-info fsm) :post)
-              (remq cleanup (plist-get (gptel-fsm-info fsm) :post))))
-      (when (buffer-live-p source)
+      (gptel-agent--process-unregister-action source request cleanup)
+      (when (and (not (gptel-agent--process-send-cancelled send))
+                 (gptel-agent--process-action-live-p source request))
         (with-current-buffer source
-          (remove-hook 'kill-buffer-hook cleanup t)
-          (when (and (not (gptel-agent--process-send-cancelled send))
-                     (or (null fsm) (eq (gptel-fsm-state fsm) 'TOOL)))
-            (condition-case err
-                (funcall (gptel-agent--process-send-callback send)
-                         (gptel-agent--process-summary job))
-              (error (message "Process send callback failed: %s"
-                              (error-message-string err))))))))))
+          (condition-case err
+              (funcall (gptel-agent--process-send-callback send)
+                       (gptel-agent--process-summary job))
+            (error (message "Process send callback failed: %s"
+                            (error-message-string err)))))))))
 
 (defun gptel-agent--process-stop-send (send reason &optional silently)
   "Stop SEND with REASON, suppressing its callback when SILENTLY is non-nil.
@@ -551,6 +587,8 @@ During a pipe write, let the watchdog unwind it before delivering a result."
 Never nest pipe writes.  Emacs may service timers inside a blocked write;
 a nested pump could otherwise be unwound by the outer pump's watchdog."
   (let* ((job (gptel-agent--process-send-job send))
+         (source (gptel-agent--process-send-source send))
+         (request (gptel-agent--process-send-request send))
          (process (gptel-agent--job-process job)))
     (when (eq send (gptel-agent--job-send job))
       (setf (gptel-agent--process-send-timer send) nil)
@@ -568,9 +606,8 @@ a nested pump could otherwise be unwound by the outer pump's watchdog."
                (end (min (+ offset 4096)
                          (length (gptel-agent--process-send-bytes send))))
                (tag (make-symbol "process-write-stop"))
-               watchdog outcome)
-          (setf (gptel-agent--process-send-running send) t
-                (gptel-agent--process-send-attempted-end send) end)
+               watchdog outcome attempted)
+          (setf (gptel-agent--process-send-running send) t)
           (unwind-protect
               (setq outcome
                     (catch tag
@@ -581,8 +618,17 @@ a nested pump could otherwise be unwound by the outer pump's watchdog."
                                (cond
                                 ((gptel-agent--process-send-reason send)
                                  (throw tag (gptel-agent--process-send-reason send)))
+                                ((not (gptel-agent--process-action-live-p source request))
+                                 (throw tag "cancelled"))
                                 ((>= (float-time) (gptel-agent--process-send-deadline send))
                                  (throw tag "timeout"))))))
+                      ;; Check every chunk, including the first one.  A queued
+                      ;; timer can run after cancellation or request reuse.
+                      (unless (and (not (gptel-agent--process-send-reason send))
+                                   (gptel-agent--process-action-live-p source request))
+                        (throw tag "cancelled"))
+                      (setf attempted t
+                            (gptel-agent--process-send-attempted-end send) end)
                       (condition-case err
                           (progn
                             ;; Encode the entire input once, so chunk boundaries
@@ -606,7 +652,7 @@ a nested pump could otherwise be unwound by the outer pump's watchdog."
               ;; It is NOT flushed by process-output polling or signals.
               ;; Any future EOF action must respect this latch too: Emacs's
               ;; process-send-eof flushes the hidden suffix before closing.
-              (setf (gptel-agent--job-input-disabled job) t)
+              (when attempted (setf (gptel-agent--job-input-disabled job) t))
               (unless outcome
                 (gptel-agent--process-stop-send send "cancelled" t))))
           (if (eq outcome 'written)
@@ -621,17 +667,16 @@ a nested pump could otherwise be unwound by the outer pump's watchdog."
         (setf (gptel-agent--process-send-timer send)
               (run-at-time 0.001 nil #'gptel-agent--process-pump-send send))))))
 
-(defun gptel-agent--process-input-context-p (job fsm operation &optional closed-ok)
-  "Validate JOB's input transport for OPERATION and its calling FSM.
-Return nil if the calling buffer or FSM was cancelled during validation.
+(defun gptel-agent--process-input-context-p (job request operation &optional closed-ok)
+  "Validate JOB's input transport for OPERATION and its calling REQUEST.
+Return nil if the calling buffer or REQUEST was cancelled during validation.
 CLOSED-OK permits an already closed job without checking its transport."
   (let* ((source (current-buffer))
          (closed (and closed-ok (gptel-agent--job-input-closed job)))
          ;; Filename handlers may service events while classifying a path.
          (remote (unless closed
                    (file-remote-p (gptel-agent--job-directory job)))))
-    (when (and (buffer-live-p source)
-               (or (null fsm) (eq (gptel-fsm-state fsm) 'TOOL)))
+    (when (gptel-agent--process-action-live-p source request)
       (when (or (gptel-agent--job-disposed job)
                 (gptel-agent--job-cleanup-pending job)
                 (and (not closed)
@@ -644,13 +689,13 @@ CLOSED-OK permits an already closed job without checking its transport."
         (error "%s requires a local POSIX pipe job" operation))
       t)))
 
-(defun gptel-agent--process-send-input (callback job input timeout-ms fsm)
+(defun gptel-agent--process-send-input (callback job input timeout-ms request)
   "Queue bounded INPUT for JOB and report its outcome to CALLBACK.
 TIMEOUT-MS bounds writes (default 5000, maximum 60000), including time
 waiting for another job's active write.  Result delivery can be delayed
 until that active write unwinds.
-FSM owns cancellation.  Only one send per job may be outstanding."
-  (when (gptel-agent--process-input-context-p job fsm "Bounded send")
+REQUEST owns cancellation.  Only one send per job may be outstanding."
+  (when (gptel-agent--process-input-context-p job request "Bounded send")
     (when (gptel-agent--job-input-disabled job)
       (error "Input is disabled after an interrupted write; start a new job for further input"))
     (when (gptel-agent--job-input-closed job)
@@ -674,19 +719,16 @@ FSM owns cancellation.  Only one send per job may be outstanding."
                     (substring-no-properties input)))
            (send (gptel-agent--make-process-send
                   :job job :source (current-buffer) :callback callback :bytes bytes
-                  :deadline (+ (float-time) (/ timeout-ms 1000.0)) :fsm fsm))
+                  :deadline (+ (float-time) (/ timeout-ms 1000.0)) :request request))
            (cleanup (lambda (&rest _)
                       (gptel-agent--process-stop-send send "cancelled" t))))
       (when (> (length bytes) gptel-agent-process-input-limit)
         (error "Encoded input exceeds the %d-byte send limit" gptel-agent-process-input-limit))
       (setf (gptel-agent--process-send-cleanup send) cleanup
             (gptel-agent--job-send job) send)
-      (add-hook 'kill-buffer-hook cleanup nil t)
-      (when fsm
-        (setf (plist-get (gptel-fsm-info fsm) :post)
-              (cons cleanup (plist-get (gptel-fsm-info fsm) :post))))
       (setf (gptel-agent--process-send-timer send)
-            (run-at-time 0.001 nil #'gptel-agent--process-pump-send send)))
+            (gptel-agent--process-schedule-action
+             request cleanup 0.001 #'gptel-agent--process-pump-send send)))
     nil))
 
 (defun gptel-agent--process-finish-eof (eof reason &optional silently detail)
@@ -694,7 +736,7 @@ FSM owns cancellation.  Only one send per job may be outstanding."
 SILENTLY suppresses the callback for cancellation or source destruction."
   (let* ((job (gptel-agent--process-eof-job eof))
          (source (gptel-agent--process-eof-source eof))
-         (fsm (gptel-agent--process-eof-fsm eof))
+         (request (gptel-agent--process-eof-request eof))
          (cleanup (gptel-agent--process-eof-cleanup eof)))
     (when (eq eof (gptel-agent--job-eof job))
       (setf (gptel-agent--job-eof job) nil
@@ -704,19 +746,15 @@ SILENTLY suppresses the callback for cancellation or source destruction."
       (when-let* ((timer (gptel-agent--process-eof-timer eof)))
         (cancel-timer timer)
         (setf (gptel-agent--process-eof-timer eof) nil))
-      (when fsm
-        (setf (plist-get (gptel-fsm-info fsm) :post)
-              (remq cleanup (plist-get (gptel-fsm-info fsm) :post))))
-      (when (buffer-live-p source)
+      (gptel-agent--process-unregister-action source request cleanup)
+      (when (and (not silently)
+                 (gptel-agent--process-action-live-p source request))
         (with-current-buffer source
-          (remove-hook 'kill-buffer-hook cleanup t)
-          (when (and (not silently)
-                     (or (null fsm) (eq (gptel-fsm-state fsm) 'TOOL)))
-            (condition-case err
-                (funcall (gptel-agent--process-eof-callback eof)
-                         (gptel-agent--process-summary job))
-              (error (message "Process EOF callback failed: %s"
-                              (error-message-string err))))))))))
+          (condition-case err
+              (funcall (gptel-agent--process-eof-callback eof)
+                       (gptel-agent--process-summary job))
+            (error (message "Process EOF callback failed: %s"
+                            (error-message-string err)))))))))
 
 (defun gptel-agent--process-pump-eof (eof)
   "Close EOF's pipe only after its preceding send succeeds.
@@ -728,6 +766,10 @@ Never enter native EOF or deliver callbacks inside another write's watchdog."
       (setf (gptel-agent--process-eof-timer eof) nil)
       (cond
        (gptel-agent--process-writing nil)
+       ((not (gptel-agent--process-action-live-p
+              (gptel-agent--process-eof-source eof)
+              (gptel-agent--process-eof-request eof)))
+        (gptel-agent--process-finish-eof eof "cancelled" t))
        ((gptel-agent--process-eof-reason eof)
         (gptel-agent--process-finish-eof eof (gptel-agent--process-eof-reason eof)))
        ((gptel-agent--job-input-closed job)
@@ -760,15 +802,15 @@ Never enter native EOF or deliver callbacks inside another write's watchdog."
         (setf (gptel-agent--process-eof-timer eof)
               (run-at-time 0.001 nil #'gptel-agent--process-pump-eof eof))))))
 
-(defun gptel-agent--process-close-input (callback job timeout-ms fsm)
-  "Queue closing JOB's stdin and report to CALLBACK, owned by FSM.
+(defun gptel-agent--process-close-input (callback job timeout-ms request)
+  "Queue closing JOB's stdin and report to CALLBACK, owned by REQUEST.
 TIMEOUT-MS (default 5000, maximum 60000) includes preceding input delivery.
 Timeout or cancellation removes only EOF, leaving any send unchanged."
   (setq timeout-ms (or timeout-ms 5000))
   (unless (and (integerp timeout-ms) (<= 0 timeout-ms 60000))
     (error "timeout_ms must be between 0 and 60000"))
   ;; Repeating successful EOF is harmless, even after the job has exited.
-  (when (gptel-agent--process-input-context-p job fsm "EOF" t)
+  (when (gptel-agent--process-input-context-p job request "EOF" t)
     (when (gptel-agent--job-input-disabled job)
       (error "Input is disabled after an interrupted write; EOF cannot safely close stdin because it would flush retained bytes. Start a new job"))
     (when (gptel-agent--job-eof job)
@@ -776,26 +818,23 @@ Timeout or cancellation removes only EOF, leaving any send unchanged."
     (let* ((eof (gptel-agent--make-process-eof
                  :job job :source (current-buffer) :callback callback
                  :send (gptel-agent--job-send job)
-                 :deadline (+ (float-time) (/ timeout-ms 1000.0)) :fsm fsm))
+                 :deadline (+ (float-time) (/ timeout-ms 1000.0)) :request request))
            (cleanup (lambda (&rest _)
                       (gptel-agent--process-finish-eof eof "cancelled" t))))
       (setf (gptel-agent--process-eof-cleanup eof) cleanup
             (gptel-agent--job-eof job) eof)
-      (add-hook 'kill-buffer-hook cleanup nil t)
-      (when fsm
-        (setf (plist-get (gptel-fsm-info fsm) :post)
-              (cons cleanup (plist-get (gptel-fsm-info fsm) :post))))
       (setf (gptel-agent--process-eof-timer eof)
-            (run-at-time 0.001 nil #'gptel-agent--process-pump-eof eof)))
+            (gptel-agent--process-schedule-action
+             request cleanup 0.001 #'gptel-agent--process-pump-eof eof)))
     nil))
 
 (defun gptel-agent--process-wait
-    (callback job offset max-chars view until timeout-ms fsm)
+    (callback job offset max-chars view until timeout-ms request)
   "Wait asynchronously for JOB to exit, delivering its output to CALLBACK.
 OFFSET, MAX-CHARS and VIEW select output; VIEW defaults to tail, or unread
 when OFFSET is supplied.  UNTIL must be exit.  TIMEOUT-MS defaults to 30000
-and is bounded to 0..60000; expiry does not stop the job.  FSM, when non-nil,
-owns the wait so cancellation cannot revive an obsolete request."
+and is bounded to 0..60000; expiry does not stop the job.  REQUEST owns
+the wait so cancellation cannot revive an obsolete request."
   (setq view (or view (if offset "unread" "tail"))
         timeout-ms (or timeout-ms 30000))
   (unless (member until '(nil "exit")) (error "until must be exit"))
@@ -804,22 +843,18 @@ owns the wait so cancellation cannot revive an obsolete request."
   (setq max-chars (gptel-agent--process-validate-read job offset max-chars view))
   (let* ((waiter (gptel-agent--make-process-waiter
                   :job job :source (current-buffer) :callback callback
-                  :offset offset :max-chars max-chars :view view :fsm fsm))
+                  :offset offset :max-chars max-chars :view view :request request))
          (cleanup (lambda (&rest _) (gptel-agent--process-finish-wait waiter nil))))
     (setf (gptel-agent--process-waiter-cleanup waiter) cleanup)
     (push waiter (gptel-agent--job-waiters job))
-    (add-hook 'kill-buffer-hook cleanup nil t)
-    (when fsm
-      (setf (plist-get (gptel-fsm-info fsm) :post)
-            (cons cleanup (plist-get (gptel-fsm-info fsm) :post))))
     (cond
      ((not (process-live-p (gptel-agent--job-process job)))
       (gptel-agent--process-finish-wait waiter "exit"))
      ((zerop timeout-ms) (gptel-agent--process-finish-wait waiter "timeout"))
      (t
       (setf (gptel-agent--process-waiter-timer waiter)
-            (run-at-time
-             (/ timeout-ms 1000.0) nil
+            (gptel-agent--process-schedule-action
+             request cleanup (/ timeout-ms 1000.0)
              (lambda ()
                (gptel-agent--process-finish-wait
                 waiter (if (process-live-p (gptel-agent--job-process job))
@@ -838,32 +873,39 @@ Report operation errors through CALLBACK so the model can correct its call."
   ;; Some gptel versions only catch errors from synchronous tools.  Process is
   ;; asynchronous even for read/list, so validation must not escape into the
   ;; request error handler (which may still carry a successful HTTP status).
-  (let ((source (current-buffer))
-        (result
-         (condition-case err
-             (if (member action '("wait" "send" "eof"))
-                 (let ((job (with-current-buffer (gptel-agent--process-owner)
-                              (cl-find process-id gptel-agent--processes
-                                       :key #'gptel-agent--job-id :test #'equal))))
-                   (unless job
-                     (error "Unknown process_id in this session: %s (completed jobs may expire or be evicted by retention limits)" process-id))
-                   (pcase action
-                     ("send"
-                      (gptel-agent--process-send-input callback job input timeout-ms fsm))
-                     ("eof"
-                      (when (or input offset max-chars view until)
-                        (error "eof accepts only process_id and timeout_ms; omit input and read/wait arguments"))
-                      (gptel-agent--process-close-input callback job timeout-ms fsm))
-                     ("wait"
-                      (gptel-agent--process-wait
-                       callback job offset max-chars view until timeout-ms fsm))))
-               (gptel-agent--manage-process
-                action process-id input offset max-chars view))
-           (error (concat "Error: " (error-message-string err))))))
+  (let* ((source (current-buffer))
+         (request
+          (when fsm
+            (let ((info (gptel-fsm-info fsm)))
+              (gptel-agent--make-process-request
+               :fsm fsm :info info :gate (plist-get info :agent-workers)
+               :batch (plist-get info :tool-use)))))
+         (result
+          (condition-case err
+              (cond
+               ((not (gptel-agent--process-action-live-p source request)) nil)
+               ((member action '("wait" "send" "eof"))
+                (let ((job (with-current-buffer (gptel-agent--process-owner)
+                             (cl-find process-id gptel-agent--processes
+                                      :key #'gptel-agent--job-id :test #'equal))))
+                  (unless job
+                    (error "Unknown process_id in this session: %s (completed jobs may expire or be evicted by retention limits)" process-id))
+                  (pcase action
+                    ("send"
+                     (gptel-agent--process-send-input callback job input timeout-ms request))
+                    ("eof"
+                     (when (or input offset max-chars view until)
+                       (error "eof accepts only process_id and timeout_ms; omit input and read/wait arguments"))
+                     (gptel-agent--process-close-input callback job timeout-ms request))
+                    ("wait"
+                     (gptel-agent--process-wait
+                      callback job offset max-chars view until timeout-ms request)))))
+               (t (gptel-agent--manage-process
+                   action process-id input offset max-chars view)))
+            (error (concat "Error: " (error-message-string err))))))
     ;; Wait/send/eof deliver their own results and return nil.  Keep callbacks
     ;; outside the error handler: a downstream failure must not deliver twice.
-    (when (and result (buffer-live-p source)
-               (or (null fsm) (eq (gptel-fsm-state fsm) 'TOOL)))
+    (when (and result (gptel-agent--process-action-live-p source request))
       (with-current-buffer source (funcall callback result))))
   nil)
 

@@ -75,6 +75,47 @@
         (gptel-agent-bash-dispatch-test--assert-error fsm (car case) (cadr case))
         (gptel-agent-bash-dispatch-test--assert-recovery fsm)))))
 
+(ert-deftest gptel-agent-bash-missing-executable-reports-once-before-launch ()
+  (dolist (background '(nil t))
+    (with-temp-buffer
+      (let ((exec-path nil)
+            (gptel-agent--process-registry nil)
+            (gptel-agent--process-retention-timer nil)
+            launched results)
+        (cl-letf (((symbol-function 'make-process)
+                   (lambda (&rest _) (setq launched t) nil)))
+          (should-not (gptel-agent--execute-bash
+                       (lambda (text) (push text results)) "true" "Read output" background)))
+        (should-not launched)
+        (should (= (length results) 1))
+        (should (string-match-p "\\`Error: .*Bash.*exec-path" (car results)))
+        (should-not gptel-agent--bash-jobs)
+        (should-not gptel-agent--processes)
+        (should-not gptel-agent--process-registry)
+        (should-not gptel-agent--process-retention-timer)))))
+
+(ert-deftest gptel-agent-bash-leaves-executable-resolution-to-file-handler ()
+  (dolist (background '(nil t))
+    (with-temp-buffer
+      (let* ((exec-path nil)
+             (default-directory "/mock:host:/workspace/")
+             (gptel-agent--process-registry nil)
+             (gptel-agent--process-retention-timer nil)
+             results
+             (file-name-handler-alist
+              (list (cons (regexp-quote default-directory)
+                          (lambda (operation &rest args)
+                            (when (eq operation 'make-process)
+                              (should (equal "bash" (car (plist-get args :command))))
+                              (error "Remote launch failed")))))))
+        (should-not (gptel-agent--execute-bash
+                     (lambda (text) (push text results)) "true" "Read output" background))
+        (should (equal results '("Error: Remote launch failed")))
+        (should-not gptel-agent--bash-jobs)
+        (should-not gptel-agent--processes)
+        (should-not gptel-agent--process-registry)
+        (should-not gptel-agent--process-retention-timer)))))
+
 (ert-deftest gptel-agent-bash-launch-failures-remain-tool-results ()
   (dolist (localized '(nil t))
     (dolist (background '(nil t))

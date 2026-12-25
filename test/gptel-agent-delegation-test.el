@@ -140,6 +140,44 @@
         (should (equal (gptel-agent-delegation-test--names (plist-get info :tools)) '("Read"))))
       (gptel-agent-followup-test--finish (car requests) "Done"))))
 
+(ert-deftest gptel-agent-delegation-nested-worker-inherits-shared-preset ()
+  (gptel-agent-delegation-test--with-chat
+    (with-current-buffer parent
+      (setf (gptel-backend-models gptel-backend) '(test-model worker-model))
+      (setq-local gptel-agent-preset '(:model worker-model :max-tokens 321)))
+    ;; An explicit model for the first worker only applies to that worker.
+    (gptel-agent-delegation-test--start deliver parent-fsm snapshot "followup-test:test-model")
+    (let ((first (car requests)))
+      (should (eq (plist-get (gptel-fsm-info first) :model) 'test-model))
+      (gptel-agent--task deliver "test-worker" "Review" "Review the evidence" first snapshot)
+      (should (= (length requests) 2))
+      (let ((data (plist-get (gptel-fsm-info (car requests)) :data)))
+        (should (equal (plist-get data :model) "worker-model"))
+        (should (= (plist-get data :max_tokens) 321)))
+      (gptel-agent-followup-test--finish (car requests) "Reviewed")
+      (gptel-agent-followup-test--finish first "Done"))))
+
+(ert-deftest gptel-agent-delegation-preset-resolves-backend-model-by-name ()
+  (gptel-agent-delegation-test--with-chat
+    (let ((worker (make-symbol "worker-model")))
+      (with-current-buffer parent
+        (setf (gptel-backend-models gptel-backend) (list 'test-model worker))
+        (setq-local gptel-agent-preset '(:model worker-model)))
+      (gptel-agent-delegation-test--start deliver parent-fsm snapshot)
+      (let ((info (gptel-fsm-info (car requests))))
+        (should (eq (plist-get info :model) worker))
+        (should (equal (plist-get (plist-get info :data) :model) "worker-model")))
+      (gptel-agent-followup-test--finish (car requests) "Done"))))
+
+(ert-deftest gptel-agent-delegation-missing-preset-model-does-not-send-to-fallback ()
+  (gptel-agent-delegation-test--with-chat
+    (with-current-buffer parent
+      (setq-local gptel-agent-preset '(:model unavailable-worker)))
+    (gptel-agent-delegation-test--start deliver parent-fsm snapshot)
+    (should-not requests)
+    (should (string-match-p "unavailable-worker" (car received)))
+    (should (string-match-p "followup-test" (car received)))))
+
 (ert-deftest gptel-agent-delegation-invalid-overrides-never-launch ()
   (gptel-agent-delegation-test--with-chat
     (dolist (model '("Missing:test" "followup-test:missing" "test-model" " " 42 t))

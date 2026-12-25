@@ -179,8 +179,12 @@ and can be inspected with DiscussionControl read without waking the owner."
       (gptel-agent-discussion--refresh-list))
     (when (memq kind '(question approval review failed closed))
       (if (eq kind 'approval)
-          (message "Tool approval waiting in %s — approve or reject in that discussion buffer"
-                   (buffer-name (gptel-agent-discussion--chat-buffer chat)))
+          (unless (and interaction
+                       (gptel-agent--supervision-auto-approve-tools-p
+                        (or (gptel-agent-discussion--interaction-source-fsm interaction)
+                            (gptel-agent-discussion--interaction-fsm interaction))))
+            (message "Tool approval waiting in %s — approve or reject in that discussion buffer"
+                     (buffer-name (gptel-agent-discussion--chat-buffer chat))))
         (message "Discussion %s: %s — M-x gptel-agent-discussions"
                  (gptel-agent-discussion--chat-title chat) kind)))))
 
@@ -406,9 +410,15 @@ Inspect the full buffer, including text hidden by narrowing."
             (plist-put info :discussion-config
                        (mapcar (lambda (symbol)
                                  (cons symbol
-                                       (if (eq symbol 'gptel-agent-use-project-instructions)
-                                           (gptel-agent-instructions--configuration fsm)
-                                         (and (boundp symbol) (symbol-value symbol)))))
+                                       (cond
+                                        ((eq symbol 'gptel-agent-use-project-instructions)
+                                         (gptel-agent-instructions--configuration fsm))
+                                        ;; gptel's temporary prompt copies only its own options.
+                                        ((and (eq symbol 'gptel-agent-preset)
+                                              (not (local-variable-p symbol))
+                                              (buffer-live-p buffer))
+                                         (buffer-local-value symbol buffer))
+                                        ((boundp symbol) (symbol-value symbol)))))
                                gptel-agent--request-config-variables))))
     ;; Never inherit another discussion's reporting closure.  Bind this
     ;; capability only to a live managed child, even with a custom preset or
@@ -862,8 +872,12 @@ SOURCE-FSM is a descendant worker's request when its UI is presented in CHAT."
 (defun gptel-agent-discussion--git (directory &rest args)
   "Run Git with ARGS in DIRECTORY and return its output, or signal an error."
   (with-temp-buffer
-    (let* ((default-directory directory)
-           (status (apply #'process-file "git" nil '(t t) nil args))
+    (setq default-directory directory)
+    ;; A file handler resolves programs on the host running the command.
+    (unless (or (find-file-name-handler directory 'process-file)
+                (executable-find "git"))
+      (user-error "Discussion worktrees require Git.  Install Git or add its directory to `exec-path'"))
+    (let* ((status (apply #'process-file "git" nil '(t t) nil args))
            (output (string-trim-right (buffer-string))))
       (unless (eq status 0)
         (user-error "Git %s failed in %s: %s" (car args) directory output))

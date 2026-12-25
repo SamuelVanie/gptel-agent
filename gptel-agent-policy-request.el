@@ -12,6 +12,10 @@
 (require 'gptel)
 (require 'gptel-agent-policy)
 
+(declare-function gptel-agent--request-live-p "gptel-agent-tools" (info))
+(defvar gptel-agent-edit--preflight-changes)
+(defvar gptel-agent-edit--preflight-disk-hooks)
+
 (defvar gptel-agent-policy--active-check nil
   "During an admitted tool or hook, check a plist of argument overrides.
 The optional second argument requires a positive constraint on that field.")
@@ -208,11 +212,89 @@ reached final request construction yet.  Capture its existing limits first."
           (funcall original fsm))))))
 
 (cl-defstruct (gptel-agent-policy--pending (:constructor gptel-agent-policy--make-pending))
-  "A protected confirmation associated with gptel's per-call result callback."
-  fsm call tool approved exported started)
+  "Ownership of a call and its optional confirmation.
+Managed requests also retain the issuing INFO, gate and tool batch."
+  fsm call tool approved exported started info gate batch)
 
 (defvar gptel-agent-policy--pending (make-hash-table :test #'eq :weakness 'key)
   "Map a protected pending callback to the request that issued it.")
+
+(defun gptel-agent-policy--pending-live-p (state)
+  "Whether STATE still owns an unfinished call in its original request."
+  (let* ((fsm (gptel-agent-policy--pending-fsm state))
+         (call (gptel-agent-policy--pending-call state))
+         (info (gptel-agent-policy--pending-info state)))
+    (and (eq (gptel-fsm-state fsm) 'TOOL)
+         (memq call (plist-get (gptel-fsm-info fsm) :tool-use))
+         (not (plist-get call :result))
+         (or (not info)
+             (and (eq info (gptel-fsm-info fsm))
+                  (eq (gptel-agent-policy--pending-gate state) (plist-get info :agent-workers))
+                  (eq (gptel-agent-policy--pending-batch state) (plist-get info :tool-use))
+                  (eq state (cdr (assq call (plist-get info :agent-dispatches))))
+                  (gptel-agent--request-live-p info))))))
+
+(defun gptel-agent-policy--unclaimed-p (state)
+  "Whether STATE may still be accepted or rejected."
+  (and (not (gptel-agent-policy--pending-started state))
+       (gptel-agent-policy--pending-live-p state)))
+
+(defun gptel-agent-policy--deliver (state result)
+  "Deliver RESULT to STATE once, failing a broken managed request safely."
+  (when (gptel-agent-policy--pending-live-p state)
+    (let ((fsm (gptel-agent-policy--pending-fsm state))
+          (info (gptel-agent-policy--pending-info state)))
+      (condition-case err
+          (gptel--process-tool-call fsm (gptel-agent-policy--pending-tool state)
+                                    (gptel-agent-policy--pending-call state) result)
+        ((error quit)
+         ;; A tool may already have performed a mutation.  Never turn a
+         ;; callback failure into a second delivery or retry the tool.
+         (if (not (and info (gptel-agent--request-live-p info)))
+             (signal (car err) (cdr err))
+           (plist-put info :error
+                      (format "Tool result delivery failed: %s" (error-message-string err)))
+           (gptel--fsm-transition fsm 'ERRS)))))))
+
+(defun gptel-agent-policy--execute (state tool values callback)
+  "Claim STATE and invoke TOOL with VALUES, optionally using CALLBACK.
+Deliver a startup failure once.  A tool can call back synchronously and
+then signal, by which time the request may already be in another round."
+  (let ((call (gptel-agent-policy--pending-call state))
+        (function (gptel-tool-function tool))
+        delivering finished)
+    (when (gptel-agent-policy--unclaimed-p state)
+      (setf (gptel-agent-policy--pending-started state) t)
+      (condition-case err
+          (if (not callback) (apply function values)
+            (apply function
+                   (lambda (result)
+                     (unless finished
+                       (setq finished t delivering t)
+                       (prog1 (funcall callback result)
+                         (setq delivering nil))))
+                   values))
+        (error
+         (cond
+          (delivering (signal (car err) (cdr err)))
+          (finished (message "gptel-agent: %s signalled after returning: %S"
+                             (gptel-tool-name tool) err))
+          (t
+           (setq finished t)
+           (plist-put call :error t)
+           (let ((result (format "Error: %s failed: %s. Check for side effects before retrying."
+                                 (gptel-tool-name tool) (error-message-string err))))
+             (if callback (funcall callback result) result)))))))))
+
+(defun gptel-agent-policy--invoke (state tool args delegate values callback)
+  "Run STATE's DELEGATE for TOOL and named ARGS in the owning buffer.
+VALUES and CALLBACK are the positional arguments supplied by gptel."
+  (let* ((fsm (gptel-agent-policy--pending-fsm state))
+         (execute (lambda () (gptel-agent-policy--execute state delegate values callback))))
+    (if (gptel-agent-policy-request-ceiling fsm)
+        (gptel-agent-policy--in-context fsm tool args execute)
+      (with-current-buffer (plist-get (gptel-fsm-info fsm) :buffer)
+        (funcall execute)))))
 
 (defun gptel-agent-policy-request-keep-approval (fsm call pending approved)
   "Keep APPROVED's validation for FSM's CALL if Inspect replaces PENDING's tool.
@@ -224,6 +306,22 @@ Requests with a policy already have an entry, finalized by
                (gptel-agent-policy--make-pending
                 :fsm fsm :call call :tool (car pending) :approved approved :exported approved)
                gptel-agent-policy--pending))))
+
+(defun gptel-agent-policy--confirmation-allowed-p (fsm tool args outside-approved)
+  "Check edited TOOL and ARGS in FSM, preserving OUTSIDE-APPROVED checks."
+  ;; Without a policy the request-local file dispatcher checks the
+  ;; directory and targets itself, with specific errors for the user.
+  (or (not (gptel-agent-policy-request-ceiling fsm))
+      (and (eq tool (gptel-agent-policy--tool fsm (gptel-tool-name tool)))
+           (gptel-agent-policy--check fsm tool args)
+           ;; An edit may introduce a new outside operation after the
+           ;; original preparation.  Require a fresh approval in that case.
+           (or outside-approved
+               (condition-case nil
+                   (not (and (fboundp 'gptel-agent-access--outside-p)
+                             (with-current-buffer (plist-get (gptel-fsm-info fsm) :buffer)
+                               (gptel-agent-access--outside-p (gptel-tool-name tool) args fsm))))
+                 (error nil))))))
 
 (defun gptel-agent-policy--guard-confirmation (state selected args)
   "Protect execution of SELECTED with named ARGS for confirmation STATE."
@@ -243,30 +341,17 @@ Requests with a policy already have an entry, finalized by
           (lambda (&rest supplied)
             (let (gptel-agent-edit--preflight-changes gptel-agent-edit--preflight-disk-hooks
                   (callback (and (gptel-tool-async delegate) (pop supplied)))
-                  (pending (and (eq (gptel-fsm-state fsm) 'TOOL)
-                                (memq call (plist-get (gptel-fsm-info fsm) :tool-use))
-                                (not (plist-get call :result))
-                                (not (gptel-agent-policy--pending-started state)))))
-              (if (and pending (eq tool (gptel-agent-policy--tool fsm name))
+                  (pending (gptel-agent-policy--unclaimed-p state)))
+              (if (and pending
                        (equal supplied (gptel--map-tool-args tool named))
-                       (gptel-agent-policy--check fsm tool named)
-                       ;; An edit may introduce a new outside operation after
-                       ;; the original preparation.  Request a fresh approval.
-                       (or (and old (not (eq approved original)))
-                           (condition-case nil
-                               (not (and (fboundp 'gptel-agent-access--outside-p)
-                                         (with-current-buffer (plist-get (gptel-fsm-info fsm) :buffer)
-                                           (gptel-agent-access--outside-p name named fsm))))
-                             (error nil))))
-                  (gptel-agent-policy--in-context
-                   fsm tool named
-                   (lambda ()
-                     (setf (gptel-agent-policy--pending-started state) t)
-                     (apply (gptel-tool-function delegate)
-                            (if callback (cons callback supplied) supplied))))
+                       (gptel-agent-policy--confirmation-allowed-p
+                        fsm tool named (and old (not (eq approved original)))))
+                  (gptel-agent-policy--invoke state tool named delegate supplied callback)
                 ;; A second click must not finish an in-flight asynchronous
                 ;; call with a denial, or deliver to a later batch.
-                (when (or pending (not callback))
+                (when (and (not pending) (not callback))
+                  (error "This tool approval is no longer pending"))
+                (when pending
                   (plist-put call :error t)
                   (let ((denial (gptel-agent-policy--denial name)))
                     (if callback (funcall callback denial) denial)))))))
@@ -288,7 +373,8 @@ Use this before adding a known dispatcher's own wrapper to an edited tool."
   (if-let* ((state (gethash callback gptel-agent-policy--pending)))
       ;; With no policy, the original outside wrapper already checks the
       ;; exact arguments and resolved targets.  Restore it after Inspect.
-      (if (and (not (gptel-agent-policy-request-ceiling (gptel-agent-policy--pending-fsm state)))
+      (if (and (not (gptel-agent-policy--pending-info state))
+               (not (gptel-agent-policy-request-ceiling (gptel-agent-policy--pending-fsm state)))
                (or (eq tool (gptel-agent-policy--pending-tool state))
                    (eq tool (gptel-agent-policy--pending-approved state))))
           (gptel-agent-policy--pending-approved state)
@@ -311,8 +397,11 @@ Use this before adding a known dispatcher's own wrapper to an edited tool."
 (defun gptel-agent-policy--tool-use (original fsm)
   "Scan before ORIGINAL prepares FSM and capture finalized pending tuples."
   (let (gptel-agent-policy--active-tool gptel-agent-policy--active-check)
-    (if (not (gptel-agent-policy--dispatch-ceiling fsm)) (funcall original fsm)
-      (gptel-agent-policy--scan fsm)
+    (if (not (or (gptel-agent-policy--dispatch-ceiling fsm)
+                 (plist-get (gptel-fsm-info fsm) :agent-workers)))
+        (funcall original fsm)
+      (when (gptel-agent-policy-request-ceiling fsm)
+        (gptel-agent-policy--scan fsm))
       (let* ((info (gptel-fsm-info fsm))
              (callback (plist-get info :callback)))
         (unwind-protect
@@ -333,61 +422,72 @@ Use this before adding a known dispatcher's own wrapper to an edited tool."
              (let ((confirm (gptel-tool-confirm tool)))
                (if (functionp confirm) (apply confirm args) confirm))))))
 
-(defun gptel-agent-policy--invoke (fsm tool args done)
-  "Invoke an admitted TOOL with ARGS in its owner and finish via DONE."
-  (let ((values (gptel--map-tool-args tool args)))
-    (if (gptel-tool-async tool)
-        (gptel-agent-policy--in-context
-         fsm tool args (lambda () (apply (gptel-tool-function tool) done values)))
-      (funcall done
-               (condition-case err
-                   (gptel-agent-policy--in-context
-                    fsm tool args (lambda () (apply (gptel-tool-function tool) values)))
-                 (error (mapconcat #'gptel--to-string err " ")))))))
-
 (defun gptel-agent-policy--dispatch-call (fsm call)
   "Process one real CALL or return its pending confirmation tuple."
   (let* ((name (plist-get call :name))
          (tool (gptel-agent-policy--tool fsm name))
          (args (plist-get call :args))
-         (done (apply-partially #'gptel--process-tool-call fsm tool call))
+         (info (gptel-fsm-info fsm))
+         (managed (plist-get info :agent-workers))
+         (state (gptel-agent-policy--make-pending
+                 :fsm fsm :call call :tool tool :info (and managed info)
+                 :gate managed :batch (plist-get info :tool-use)))
+         (done (apply-partially #'gptel-agent-policy--deliver state))
          (admitted (gptel-agent-policy--check fsm tool args))
-         (confirm (and admitted
-                       (gptel-agent-policy--confirm-p tool call (gptel--map-tool-args tool args)))))
+         confirm)
+    ;; Re-entering TOOL via the menu must never launch a pending async
+    ;; operation a second time.  Reserve the call before running user Lisp.
+    (when managed (push (cons call state) (plist-get info :agent-dispatches)))
+    (setq confirm (and admitted
+                       (gptel-agent-policy--confirm-p tool call (gptel--map-tool-args tool args))))
     ;; Functional confirmation predicates run arbitrary trusted Lisp.  Re-read
     ;; the proposal and registry before queuing or executing the operation.
     (setq args (plist-get call :args))
     (cond
+     ((not (gptel-agent-policy--pending-live-p state)) nil)
+     ((not tool)
+      (plist-put call :error t)
+      (funcall done (format "Error: Tool '%s' is not available." name)) nil)
      ((not (and admitted (equal name (plist-get call :name))
                 (eq tool (gptel-agent-policy--tool fsm name))
                 (gptel-agent-policy--check fsm tool args)))
       (plist-put call :error t)
       (funcall done (gptel-agent-policy--denial name)) nil)
      (confirm
-      (puthash done (gptel-agent-policy--make-pending :fsm fsm :call call :tool tool)
-               gptel-agent-policy--pending)
+      (puthash done state gptel-agent-policy--pending)
       (list tool args done))
-     (t (gptel-agent-policy--invoke fsm tool args done) nil))))
+     (t
+      (let ((result (gptel-agent-policy--invoke
+                     state tool args tool (gptel--map-tool-args tool args)
+                     (and (gptel-tool-async tool) done))))
+        (unless (gptel-tool-async tool) (funcall done result)))
+      nil))))
 
 (defun gptel-agent-policy--dispatch (original fsm)
   "Dispatch protected FSM calls with their owning buffer and named arguments."
-  (if (not (gptel-agent-policy-request-ceiling fsm)) (funcall original fsm)
+  (if (not (or (gptel-agent-policy-request-ceiling fsm)
+               (plist-get (gptel-fsm-info fsm) :agent-workers)))
+      (funcall original fsm)
     (let* ((info (gptel-fsm-info fsm))
            (calls (cl-remove-if (lambda (call) (plist-get call :result))
                                 (plist-get info :tool-use)))
            pending)
       (with-current-buffer (plist-get info :buffer)
         (dolist (call calls)
-          (let ((name (plist-get call :name)))
-            (if (and (equal name gptel--ersatz-json-tool) (not (gptel-agent-policy--tool fsm name)))
-                ;; This is structured model output, not a registered function.
-                (progn
-                  (funcall (plist-get info :callback) (gptel--json-encode (plist-get call :args)) info)
-                  (setf (plist-get info :tool-use) (delq call (plist-get info :tool-use)))
-                  (when (plist-get info :stream) (funcall (plist-get info :callback) t info)))
-              (when-let* ((confirmation (gptel-agent-policy--dispatch-call fsm call)))
-                (push confirmation pending)))))
-        (when pending
+          (when (and (not (assq call (plist-get info :agent-dispatches)))
+                     (or (not (plist-get info :agent-workers))
+                         (gptel-agent--request-live-p info)))
+            (let ((name (plist-get call :name)))
+              (if (and (equal name gptel--ersatz-json-tool) (not (gptel-agent-policy--tool fsm name)))
+                  ;; This is structured model output, not a registered function.
+                  (progn
+                    (funcall (plist-get info :callback) (gptel--json-encode (plist-get call :args)) info)
+                    (setf (plist-get info :tool-use) (delq call (plist-get info :tool-use)))
+                    (when (plist-get info :stream) (funcall (plist-get info :callback) t info)))
+                (when-let* ((confirmation (gptel-agent-policy--dispatch-call fsm call)))
+                  (push confirmation pending))))))
+        (when (and pending (or (not (plist-get info :agent-workers))
+                               (gptel-agent--request-live-p info)))
           (plist-put info :tool-pending t)
           (funcall (plist-get info :callback) (cons 'tool-call pending) info))))))
 

@@ -1124,6 +1124,31 @@ CLOSE-FIRST closes monitoring while the editable transcript is still live."
          (should (eq (plist-get info :backend) (gptel-get-backend backend)))
          (should (eq (plist-get info :model) 'shared)))))))
 
+(ert-deftest gptel-agent-discussion-inherits-worker-preset-without-applying-it-to-chat ()
+  (gptel-agent-discussion-test--with-chat
+    (gptel-agent-workers-test--answer fsm "Ready")
+    (with-current-buffer parent
+      (setf (gptel-backend-models gptel-backend) '(test worker-model))
+      (setq-local gptel-agent-preset '(:model worker-model)
+                  gptel-agent--agent-snapshot '(("worker" :system "Investigate")))
+      (push (gptel-get-tool "Agent") gptel-tools)
+      (goto-char (point-max))
+      (insert "Open a discussion")
+      (gptel-send)
+      (setq fsm gptel-agent-discussion--fsm))
+    (setq chat (gptel-agent-discussion-test--spawn fsm parent))
+    (let ((discussion (gptel-agent-discussion--chat-fsm chat)))
+      (should (eq (plist-get (gptel-fsm-info discussion) :model) 'test))
+      (with-current-buffer (gptel-agent-discussion--chat-buffer chat)
+        (setq-local gptel-confirm-tool-calls nil))
+      (gptel-agent-workers-test--tool
+       discussion "Agent" '(:subagent_type "worker" :description "Check" :prompt "Inspect"))
+      (let ((worker (car requests)))
+        (should-not (eq worker discussion))
+        (should (eq (plist-get (gptel-fsm-info worker) :model) 'worker-model))
+        (gptel-agent-workers-test--answer worker "Evidence"))
+      (gptel-agent-workers-test--answer discussion "Done"))))
+
 (ert-deftest gptel-agent-discussion-model-overrides-preset-and-hooks ()
   (let* ((gptel--known-backends nil)
          (gptel--known-presets nil)
@@ -1483,11 +1508,21 @@ CLOSE-FIRST closes monitoring while the editable transcript is still live."
        (let ((run (car (hash-table-values gptel-agent--runs))))
          (should (gptel-agent--run-active-p run))
          (should (eq child-fsm (gptel-agent--run-parent-fsm run)))
-         ;; The ordinary discussion's transport failure stops its active
-         ;; worker, even when the worker's own request has not failed.
-         (setf (plist-get (gptel-fsm-info child-fsm) :status) "Transport failure"
-               (plist-get (gptel-fsm-info child-fsm) :error) "connection reset")
-         (gptel--fsm-transition child-fsm 'ERRS)
+         ;; A retry preserves the same live worker.  Exhausting retries
+         ;; stops it even though its own request has not failed.
+         (let ((gptel-agent-max-request-retries 1))
+           (dotimes (attempt 2)
+             (setf (plist-get (gptel-fsm-info child-fsm) :status) "Transport failure"
+                   (plist-get (gptel-fsm-info child-fsm) :error) "connection reset")
+             (gptel--fsm-transition child-fsm 'ERRS)
+             (when (zerop attempt)
+               (let ((timer (plist-get (gptel-fsm-info child-fsm) :agent-retry-timer)))
+                 (should (timerp timer))
+                 (cancel-timer timer)
+                 (apply (timer--function timer) (timer--args timer)))
+               (should (eq (gptel-fsm-state child-fsm) 'WAIT))
+               (should (equal (hash-table-values gptel-agent--runs) (list run)))
+               (should (gptel-agent--run-active-p run)))))
          (should (eq (gptel-agent--run-state run) 'cancelled))
          (should (eq (gptel-agent--run-terminal-reason run) 'parent-stopped))
          (should (equal (gptel-agent--run-result run) "Error: Owning request stopped."))

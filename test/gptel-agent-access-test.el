@@ -160,6 +160,66 @@
      (gptel-agent-supervision-stop scope)
      (with-current-buffer parent (should (gptel-agent-access--outside-p "Read" args fsm))))))
 
+(ert-deftest gptel-agent-access-auto-approval-without-agent-transforms ()
+  (dolist (start '(setup pending retry))
+    (gptel-agent-access-test--with-project
+      (let ((scope (gptel-agent-supervise parent))
+            (gptel-agent-history-directory (expand-file-name "history/" root))
+            (gptel-agent-review-apply-immediately nil))
+        (with-current-buffer parent
+          (setq-local gptel-confirm-tool-calls t
+                      gptel-agent-use-project-instructions nil
+                      gptel-pre-tool-call-functions '(smv/gptel-ediff-tool-call))
+          (setq fsm
+                (gptel-request "Edit" :buffer parent :stream nil :callback #'ignore
+                  :transforms (when (eq start 'setup)
+                                (list (lambda (request)
+                                        (gptel-agent-supervision-set-auto-approve-tools
+                                         scope t request))))
+                  :fsm (gptel-make-fsm :table gptel-send--transitions
+                                       :handlers gptel-send--handlers)))
+          (when (eq start 'retry)
+            (should-not (gptel-agent--workers-for fsm))
+            (setf (plist-get (gptel-fsm-info fsm) :error) "Unavailable"
+                  (plist-get (gptel-fsm-info fsm) :http-status) "503")
+            (gptel--fsm-transition fsm 'ERRS)
+            (gptel-agent-supervision-set-auto-approve-tools scope t)
+            (gptel-agent-supervision-retry scope fsm)
+            (setf (plist-get (gptel-fsm-info fsm) :error) nil)
+            (gptel--fsm-transition fsm 'WAIT))
+          ;; An outside write defers its pre-tool hooks until acceptance.
+          (dolist (path (list (concat back "outside") (concat front "inside")))
+            (let* ((calls (gptel-agent-access-test--ask
+                           fsm "Write" (list :file_path path :content "approved")))
+                   (info (gptel-fsm-info fsm)))
+              (should calls)
+              (should-not (file-exists-p path))
+              (when (eq start 'pending)
+                (gptel-agent-supervision-set-auto-approve-tools scope t fsm)
+                (should (eq info (gptel-fsm-info fsm))))
+              (gptel--accept-tool-calls calls)
+              (should (file-exists-p path))
+              (should-not gptel-agent-review--queue)
+              (should-not gptel-agent-access--grant)
+              (should (eq gptel-confirm-tool-calls t))))
+          ;; Switching modes cannot discard or apply an existing review.
+          (gptel-agent-supervision-set-auto-approve-tools scope nil)
+          (should-not (gptel-agent-access-test--ask
+                       fsm "Write" '(:file_path "staged" :content "first")))
+          (let ((queue gptel-agent-review--queue))
+            (should queue)
+            (gptel-agent-supervision-set-auto-approve-tools scope t)
+            (should-not (gptel-agent-access-test--ask
+                         fsm "Write" '(:file_path "staged" :content "second")))
+            (should (eq gptel-agent-review--queue queue))
+            (should (equal (plist-get (car (gptel-agent-review--queue-files queue)) :after)
+                           "second"))
+            (should-not (file-exists-p "staged")))
+          (gptel-agent-supervision-stop scope)
+          (should-not (gptel-agent--supervision-auto-approve-tools-p fsm))
+          (should-error (gptel-agent-supervision-set-auto-approve-tools scope t)
+                        :type 'user-error))))))
+
 (ert-deftest gptel-agent-access-remember-across-calls-and-turns ()
   (dolist (instructions '(nil t))
     (gptel-agent-access-test--with-project

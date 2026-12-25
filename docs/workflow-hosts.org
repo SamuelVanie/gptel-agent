@@ -46,6 +46,7 @@ transcript content without including them in the final result.
 | =gptel-agent-supervision-question-live-p= | Check whether a question batch still awaits an answer from this supervisor |
 | =gptel-agent-supervision-answer-questions= | Deliver one answer per question or cancel the batch and continue the request |
 | =gptel-agent-supervision-allow-outside-reads= | Attach the initializing root request to its handle and allow local outside reads during supervision |
+| =gptel-agent-supervision-set-auto-approve-tools= | Follow the host's automatic tool approval setting for new file reviews and discussion notices |
 | =gptel-agent-supervision-retry= | Rearm a failed root request's completion gate before the host resumes that same FSM |
 | =gptel-agent-supervision-stop= | Idempotently release supervision and cancel descendants while retaining inspection buffers |
 
@@ -57,7 +58,22 @@ native display. Before accepting saved calls, check
 =gptel-agent-supervision-request-live-p=, that the FSM still awaits tools, and
 that its request info is the same object that produced the approval. Approval
 callbacks and handles must never be persisted.
-File reviews use their native interface.
+The host receives these calls before any native prompt, even when a
+read-only discussion would normally ask in the minibuffer.
+
+When the user opts into automatic tool approval, call
+=(gptel-agent-supervision-set-auto-approve-tools handle t fsm)= with the
+live root request. Passing the root FSM also attaches it when a preset
+omitted the usual prompt transforms. For subsequent changes to an attached
+invocation, pass the handle and =t= or =nil=. The setting covers live
+workers and managed discussions. It skips new file review queues and
+suppresses the discussion's pending approval notice. An existing queue
+keeps its review decisions and staging behavior.
+
+The host still needs to accept each pending tool call through gptel,
+including outside file operations. This preserves the checks on the
+request, arguments and target paths. The setting does not grant lasting
+file access, override tool policies or answer questions.
 
 Use =:on-question= to show an =AskUserQuestion= batch in a host interface.
 The callback receives =(handle fsm questions batch)= when the model waits for
