@@ -16,6 +16,7 @@
 (declare-function gptel-agent--family-name "gptel-agent-tools")
 (declare-function gptel-agent--new-chat-buffer "gptel-agent-tools")
 (declare-function gptel-agent-instructions--transform "gptel-agent-instructions")
+(declare-function gptel-agent-session--history-end "gptel-agent-session")
 (declare-function smv/gptel-ediff-open "gptel-ediff-prehook")
 (defvar gptel-agent-instructions-context-paths)
 (defvar gptel-agent-instructions--targets)
@@ -105,17 +106,29 @@
   "Abort only this aside's request when its buffer is killed."
   (gptel-abort (current-buffer)))
 
+(defun gptel-agent-review-aside--snapshot (info)
+  "Copy the parent's submitted history through its latest response in INFO."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (let ((end (plist-get info :tracking-marker))
+            (mark-active nil))
+        ;; Before the first response and after recovery there may be no
+        ;; tracking marker.  A chat with no sent history contributes nothing.
+        (narrow-to-region
+         (point-min)
+         (or (and (markerp end) (eq (marker-buffer end) (current-buffer)) end)
+             (progn (require 'gptel-agent-session) (gptel-agent-session--history-end))
+             (point-min)))
+        (gptel--create-prompt-buffer (point-max))))))
+
 (defun gptel-agent-review-aside--create (queue file)
   "Create an independent chat for QUEUE's FILE, copying the owner's context."
   (let* ((owner (gptel-agent-review--queue-owner queue))
          (path (plist-get file :path))
          (fsm (buffer-local-value 'gptel--fsm-last owner))
          (info (and fsm (gptel-fsm-info fsm)))
-         (snapshot
-          (with-current-buffer owner
-            (save-excursion
-              (goto-char (point-max))
-              (let ((mark-active nil)) (gptel--create-prompt-buffer (point))))))
+         (snapshot (with-current-buffer owner (gptel-agent-review-aside--snapshot info)))
          (owner-label (gptel-agent--family-name
                        (buffer-name owner) nil
                        (buffer-local-value 'gptel-agent--family-id owner)))

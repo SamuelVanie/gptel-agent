@@ -94,6 +94,7 @@
       (gptel-send)
       ;; The author has already reached a tool boundary in a real review.
       (setq-local gptel--fsm-last (car requests))
+      (insert "PRIVATE-DRAFT")
       (let* ((parent-fsm gptel--fsm-last)
              (parent-text (buffer-string))
              (parent-data (copy-tree (plist-get (gptel-fsm-info parent-fsm) :data) t)))
@@ -108,6 +109,7 @@
           (dolist (text '("Initial parent question" "Earlier parent answer" "Latest parent request"
                           "Parent system instructions" "revision 1" "old" "new" "Why this change?"))
             (should (string-match-p (regexp-quote text) data)))
+          (should-not (string-search "PRIVATE-DRAFT" data))
           (should (eq gptel-backend (plist-get (gptel-fsm-info fsm) :backend)))
           (should (eq 'test (plist-get (gptel-fsm-info fsm) :model)))
           (should (= 0.3 (plist-get (plist-get (gptel-fsm-info fsm) :data) :temperature)))
@@ -126,6 +128,45 @@
         ;; Asking must not require a revision before acceptance.
         (gptel-edit-test--key "q")
         (should (eq 'accepted (plist-get (gptel-review-test--file 1) :status)))))))
+
+(ert-deftest gptel-aside-excludes-parent-draft-after-answer-or-recovery ()
+  (dolist (restored '(nil t))
+    (gptel-aside-test--with-chat
+      (gptel-send)
+      (gptel-agent-workers-test--answer (car requests) "Completed answer")
+      (when restored
+        ;; Legacy sessions have response properties but no live request.
+        (setq gptel--fsm-last nil gptel-agent-discussion--fsm nil))
+      (goto-char (point-max))
+      (insert "PRIVATE-DRAFT")
+      (setq aside (gptel-agent-review-aside
+                   gptel-agent-review--queue (gptel-review-test--file 1) "Explain"))
+      (dolist (text (list (with-current-buffer aside (buffer-string))
+                          (gptel-aside-test--data (car requests))))
+        (should (string-search "Latest parent request" text))
+        (should (string-search "Completed answer" text))
+        (should-not (string-search "PRIVATE-DRAFT" text))))))
+
+(ert-deftest gptel-aside-respects-saved-send-boundary-and-draft-only-chats ()
+  (dolist (submitted '(nil t))
+    (gptel-aside-test--with-chat
+      (erase-buffer)
+      (when submitted
+        (insert "Recovered request")
+        (setq-local gptel-agent-session--sent-end (point-marker)))
+      (let ((start (point)))
+        (insert "PRIVATE-DRAFT")
+        (narrow-to-region start (point-max))
+        (backward-char)
+        (setq aside (gptel-agent-review-aside
+                     gptel-agent-review--queue (gptel-review-test--file 1) "Explain"))
+        (should (= (point-min) start))
+        (should (= (point) (1- (point-max))))
+        (should (equal (buffer-string) "PRIVATE-DRAFT"))
+        (let ((data (gptel-aside-test--data (car requests))))
+          (should (string-search "Question: Explain" data))
+          (when submitted (should (string-search "Recovered request" data)))
+          (should-not (string-search "PRIVATE-DRAFT" data)))))))
 
 (ert-deftest gptel-aside-captures-selected-revision-before-minibuffer-updates ()
   ;; Modal editors such as Meow bind A in an emulation map, above minor modes.
