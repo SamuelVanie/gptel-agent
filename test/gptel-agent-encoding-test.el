@@ -9,6 +9,72 @@
     (insert-file-contents-literally path)
     (buffer-string)))
 
+(ert-deftest gptel-edit-dos-read-write-preview-and-restore ()
+  (gptel-edit-test--with-files '(("one" . "one\r\ntwo\r\n"))
+    (let* ((original (gptel-agent--read-file-lines "one" nil nil))
+           (changed (string-replace "two" "three" original))
+           (page (gptel-agent--read-range "one" 1 nil 1 4)))
+      ;; A byte page may end between CR and LF.  Both bytes belong to Read.
+      (should (equal (plist-get page :text) "one\r"))
+      (should (equal (concat (plist-get page :text)
+                             (gptel-agent--read-file-lines
+                              "one" (plist-get page :line) nil (plist-get page :column)))
+                     original))
+      (should (string-match-p "No changes"
+                              (error-message-string
+                               (should-error (gptel-agent--write-file "one" original)))))
+      (should-not (file-exists-p gptel-agent-history-directory))
+      (cl-letf (((symbol-function 'gptel-agent--confirm-overlay) #'ignore))
+        (gptel-agent--write-file-preview-setup (list "one" changed) nil))
+      (should (string-suffix-p "\none\nthree\n\n" (buffer-string)))
+      (gptel-agent--write-file "one" changed)
+      (should (equal (gptel-encoding-test--bytes "one") "one\r\nthree\r\n"))
+      (gptel-agent-history-restore (car (gptel-agent-history--entries)))
+      (should (equal (gptel-encoding-test--bytes "one") "one\r\ntwo\r\n")))))
+
+(ert-deftest gptel-edit-dos-batch-normalizes-arguments-before-staging ()
+  (gptel-edit-test--with-files '(("one" . "head\r\nnext\r\n"))
+    (let* ((operations
+            [(:operation "replace" :file_path "one" :old_str "ad\r\nne" :new_str "AD\r\nNE")
+             (:operation "replace" :file_path "one" :old_str "heAD" :new_str "x\r\ny")
+             (:operation "insert" :file_path "one" :line_number 1 :new_str "in\rside\r\n")
+             (:operation "patch" :file_path "one"
+              :new_str "--- one\n+++ one\n@@ -4 +4 @@\n-NExt\r\n+last\r\n")])
+           (changes (gptel-agent-edit-prepare
+                     "Edit" (list :mode "batch" :root_directory "." :operations operations))))
+      (should (equal (plist-get (car changes) :after) "x\nin\rside\ny\nlast\n"))
+      (gptel-agent-edit-apply changes)
+      (should (equal (gptel-encoding-test--bytes "one") "x\r\nin\rside\r\ny\r\nlast\r\n"))
+      (gptel-agent-history-restore (car (gptel-agent-history--entries)))
+      (should (equal (gptel-encoding-test--bytes "one") "head\r\nnext\r\n")))))
+
+(ert-deftest gptel-edit-history-preserves-literal-carriage-returns ()
+  (gptel-edit-test--with-files '(("dos" . "old\r\r\n") ("unix" . "old\n") ("bare" . "old\r\n"))
+    ;; The first CR in the DOS file is data.  Unix writes can also contain
+    ;; literal CRs, even if a fresh read would detect DOS line endings.
+    (gptel-agent--edit-files
+     "batch" nil "." nil nil
+     [(:operation "replace" :file_path "dos" :old_str "old" :new_str "new")
+      (:operation "write" :file_path "unix" :content "new\r\n")
+      (:operation "write" :file_path "bare" :content "new\r")
+      (:operation "write" :file_path "created" :content "new\r\n")])
+    (should (equal (gptel-encoding-test--bytes "dos") "new\r\r\n"))
+    (should (equal (gptel-encoding-test--bytes "unix") "new\r\n"))
+    (should (equal (gptel-encoding-test--bytes "bare") "new\r"))
+    (should (equal (gptel-encoding-test--bytes "created") "new\r\n"))
+    (gptel-agent-history-restore (car (gptel-agent-history--entries)))
+    (should (equal (gptel-encoding-test--bytes "dos") "old\r\r\n"))
+    (should (equal (gptel-encoding-test--bytes "unix") "old\n"))
+    (should (equal (gptel-encoding-test--bytes "bare") "old\r\n"))
+    (should-not (file-exists-p "created"))))
+
+(ert-deftest gptel-edit-dos-restore-rejects-later-mixed-line-endings ()
+  (gptel-edit-test--with-files '(("one" . "old\r\n"))
+    (gptel-agent--write-file "one" "first\r\nsec\rond\r\n")
+    (with-temp-file "one" (insert "first\nsec\rond\r\n"))
+    (should-error (gptel-agent-history-restore (car (gptel-agent-history--entries))))
+    (should (equal (gptel-encoding-test--bytes "one") "first\nsec\rond\r\n"))))
+
 (ert-deftest gptel-edit-unencodable-write-preserves-file-and-history ()
   (gptel-edit-test--with-files nil
     (let* ((original ";; -*- coding: iso-latin-1-unix -*-\ncafé\n")

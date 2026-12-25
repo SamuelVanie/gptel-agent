@@ -173,14 +173,24 @@ Preserve relative indentation in NEW and the source block's base prefix."
                      (substring line end)))))
        (split-string new "\n") "\n"))))
 
+(defun gptel-agent-edit--input-text (change text)
+  "Convert tool argument TEXT to the line endings of CHANGE's decoded snapshot.
+Read preserves CRLF for byte pagination.  A DOS coding system
+supplies the CR on write, so remove it once from incoming pairs only."
+  (if (eq (coding-system-eol-type (plist-get change :coding)) 1)
+      (string-replace "\r\n" "\n" text)
+    text))
+
 (defun gptel-agent-edit--replace (change old new)
   "Replace OLD with NEW in CHANGE, using a unique whitespace fallback.
 Exact matches take precedence.  Never guess changed words or punctuation."
   (with-temp-buffer
     (insert (plist-get change :before))
     (let* ((path (plist-get change :path))
-           (bounds (gptel-agent-edit--unique-match (regexp-quote old) path)))
-      (unless bounds
+           (bounds (gptel-agent-edit--unique-match
+                    (regexp-quote (gptel-agent-edit--input-text change old)) path)))
+      (if bounds
+          (setq new (gptel-agent-edit--input-text change new))
         (setq old (string-replace "\r\n" "\n" old))
         (when (string-match-p "[^ \t\n]" old)
           (setq bounds (gptel-agent-edit--unique-match
@@ -376,7 +386,7 @@ starting with additional plus or minus signs.  Never count file headers."
     (unwind-protect
         (progn
           (with-temp-file patch-file
-            (insert "--- target\n+++ target\n" hunks))
+            (insert "--- target\n+++ target\n" (gptel-agent-edit--input-text change hunks)))
           (with-temp-buffer
             (let (status)
               ;; Try exact context first.  The original tool allowed patch's
@@ -640,7 +650,7 @@ If supplied, map each batch operation with a file_path to its entry in OPERANDS.
                       (gptel-agent-edit--goto-insertion line)
                       (when (and (> line 0) (not (bolp)) (not (string-empty-p new)))
                         (insert "\n"))
-                      (insert new)
+                      (insert (gptel-agent-edit--input-text change new))
                       (unless (or (eobp) (string-suffix-p "\n" new)) (insert "\n"))
                       (setf (plist-get change :after) (buffer-string)))
                     (list change)))
@@ -648,7 +658,8 @@ If supplied, map each batch operation with a file_path to its entry in OPERANDS.
                   (unless (stringp (plist-get args :content))
                     (error "Write requires complete string content; use an empty string for an empty file"))
                   (let ((change (gptel-agent-edit--snapshot path)))
-                    (setf (plist-get change :after) (plist-get args :content))
+                    (setf (plist-get change :after)
+                          (gptel-agent-edit--input-text change (plist-get args :content)))
                     (list change)))
                  ("Delete"
                   (let ((change (gptel-agent-edit--snapshot path t t)))
@@ -746,8 +757,19 @@ for existing files and the supplied permissions for files to be recreated."
         (error "Cannot encode U+%04X in %s using %s; use compatible text or explicitly change the file encoding before retrying. No changes were applied"
                (aref content position) (plist-get change :path) coding))
       (gptel-agent-edit--check-entry change)
-      (let ((current (gptel-agent-edit--snapshot (plist-get change :path) nil t)))
-        (unless (equal (plist-get current :before) (plist-get change :before))
+      ;; A Unix write can contain literal CRLF, and a final bare CR can
+      ;; look like a Mac newline.  Keep automatic detection for DOS lines
+      ;; so a later edit introducing mixed line endings is still visible.
+      (let* ((before (plist-get change :before))
+             (coding (plist-get change :coding))
+             (coding-system-for-read
+              (if (and (stringp before) (string-search "\r" before)
+                       (or (eq (coding-system-eol-type coding) 0)
+                           (not (string-search "\n" before))))
+                  coding
+                coding-system-for-read))
+             (current (gptel-agent-edit--snapshot (plist-get change :path) nil t)))
+        (unless (equal (plist-get current :before) before)
           (error "File changed since preview; review again: %s" (plist-get change :path)))
         (push (if-let* ((modes (plist-get current :modes)))
                   (plist-put (copy-sequence change) :modes modes)

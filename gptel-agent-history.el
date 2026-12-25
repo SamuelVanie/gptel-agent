@@ -49,7 +49,8 @@ if history must be retained indefinitely.  Snapshots are not pruned by gptel."
   (let ((directory (make-temp-file
                     (expand-file-name (format-time-string "%Y%m%dT%H%M%S-")
                                       gptel-agent-history-directory) t))
-        (coding-system-for-write 'utf-8-emacs)
+        ;; Snapshot text has already been decoded.  Preserve literal CRs.
+        (coding-system-for-write 'utf-8-emacs-unix)
         (index 0) files)
     (dolist (change changes)
       (let ((entry (list :path (plist-get change :path)
@@ -97,7 +98,7 @@ literally in the manifest.  Nil represents an absent entry."
    ((null side) nil)
    ((eq (car-safe side) 'symlink) side)
    (t (with-temp-buffer
-        (let ((coding-system-for-read 'utf-8-emacs))
+        (let ((coding-system-for-read 'utf-8-emacs-unix))
           (insert-file-contents (expand-file-name side directory)))
         (buffer-string)))))
 

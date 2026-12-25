@@ -1474,7 +1474,7 @@ Use 0 to prepend lines and -1 to append text verbatim."
   (pcase-let* ((`(,file ,content) arg-values) (from (point))
                (change (car (gptel-agent--preview-changes
                              info "Write" (list :file_path file :content content)))))
-    (insert (format "Write %S\n%s\n" (plist-get change :path) content))
+    (insert (format "Write %S\n%s\n" (plist-get change :path) (plist-get change :after)))
     (gptel-agent--confirm-overlay from (point) t)))
 
 (defun gptel-agent--write-file (file-path content)
