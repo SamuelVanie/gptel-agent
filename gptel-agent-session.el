@@ -433,8 +433,9 @@ Uses `gptel-agent-session-title-context-function' and
         gptel-agent-chat--request-token nil gptel-agent--child-chat-p nil))
 
 (defun gptel-agent-session--track-clone ()
-  "Register a cloned ordinary chat without copying session identity."
-  (when (gptel-agent-session--eligible-p (current-buffer))
+  "Detach a copied session and register the clone if saving is enabled."
+  (when (or gptel-agent-session--id
+            (gptel-agent-session--eligible-p (current-buffer)))
     (gptel-agent-session--clone)
     (gptel-agent-session--track)))
 
@@ -452,8 +453,9 @@ Uses `gptel-agent-session-title-context-function' and
     (with-current-buffer base (gptel-agent-session--changed))))
 (put 'gptel-agent-session--indirect-changed 'permanent-local-hook t)
 
-;; Clear copied identities even while the global mode is disabled.  Enabling
-;; it later must not let the view's kill hook unregister its base chat.
+;; Clear copied identities even while saving is disabled.  The original
+;; may have closed by the time saving resumes, leaving no live ID collision.
+(add-hook 'clone-buffer-hook #'gptel-agent-session--track-clone -70)
 (add-hook 'clone-indirect-buffer-hook #'gptel-agent-session--detach-indirect -70)
 
 (defun gptel-agent-session--track-all ()
@@ -1525,7 +1527,6 @@ family on demand; enabling this mode never opens archives or starts requests."
               (add-variable-watcher symbol #'gptel-agent-session--setting-changed))
             (add-hook 'gptel-mode-hook #'gptel-agent-session--changed)
             (add-hook 'change-major-mode-hook #'gptel-agent-session--before-mode-change)
-            (add-hook 'clone-buffer-hook #'gptel-agent-session--track-clone)
             (add-hook 'kill-buffer-query-functions #'gptel-agent-session--before-kill)
             (add-hook 'kill-buffer-hook #'gptel-agent-session--unregister t)
             (add-hook 'kill-emacs-hook #'gptel-agent-session--shutdown)
@@ -1543,7 +1544,6 @@ family on demand; enabling this mode never opens archives or starts requests."
       (remove-variable-watcher symbol #'gptel-agent-session--setting-changed))
     (remove-hook 'gptel-mode-hook #'gptel-agent-session--changed)
     (remove-hook 'change-major-mode-hook #'gptel-agent-session--before-mode-change)
-    (remove-hook 'clone-buffer-hook #'gptel-agent-session--track-clone)
     (remove-hook 'kill-buffer-query-functions #'gptel-agent-session--before-kill)
     (remove-hook 'kill-buffer-hook #'gptel-agent-session--unregister)
     (remove-hook 'kill-emacs-hook #'gptel-agent-session--shutdown)

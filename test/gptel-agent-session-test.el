@@ -878,6 +878,38 @@
                      (plist-get (gptel-agent-session--read
                                  (buffer-local-value 'gptel-agent-session--id clone)) :text))))))
 
+(ert-deftest gptel-agent-session-clone-while-disabled-cannot-overwrite-original ()
+  (dolist (chat-enabled '(t nil))
+    (gptel-agent-session-test--with-store
+      (let ((original (gptel-agent-session-test--buffer " *saved-chat*" "Original"))
+            original-id clone)
+        (with-current-buffer original
+          (setq gptel-agent-session--title "Saved title"
+                gptel-agent-session--sent-end (point-marker))
+          (gptel-agent-session-save)
+          (setq original-id gptel-agent-session--id)
+          (gptel-agent-session-mode -1)
+          (unless chat-enabled (gptel-mode -1))
+          (setq clone (clone-buffer " *independent-copy*"))
+          (should (equal original-id gptel-agent-session--id))
+          (should (equal "Saved title" gptel-agent-session--title))
+          (should (eq original (marker-buffer gptel-agent-session--sent-end))))
+        (with-current-buffer clone
+          (should-not gptel-agent-session-mode)
+          (should-not gptel-agent-session--id)
+          (should-not gptel-agent-session--title)
+          (should (eq clone (marker-buffer gptel-agent-session--sent-end)))
+          ;; No live owner will be left to detect an ID collision at save.
+          (kill-buffer original)
+          (unless chat-enabled (gptel-mode 1))
+          (goto-char (point-max))
+          (insert " with edits")
+          (gptel-agent-session-save)
+          (should-not (equal original-id gptel-agent-session--id))
+          (should (equal "Original" (plist-get (gptel-agent-session--read original-id) :text)))
+          (should (equal "Original with edits"
+                         (plist-get (gptel-agent-session--read gptel-agent-session--id) :text))))))))
+
 (ert-deftest gptel-agent-session-locks-when-ordinary-file-locking-disabled ()
   (gptel-agent-session-test--with-store
     (let ((create-lockfiles nil)
