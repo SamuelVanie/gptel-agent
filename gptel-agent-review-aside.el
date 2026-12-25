@@ -123,19 +123,21 @@
   (gptel-abort (current-buffer)))
 
 (defun gptel-agent-review-aside--snapshot (info)
-  "Copy the parent's submitted history through its latest response in INFO."
+  "Copy only the accessible part of the parent's sent history using INFO."
   (save-excursion
-    (save-restriction
-      (widen)
-      (let ((end (plist-get info :tracking-marker))
-            (mark-active nil))
-        ;; Before the first response and after recovery there may be no
-        ;; tracking marker.  A chat with no sent history contributes nothing.
-        (narrow-to-region
-         (point-min)
-         (or (and (markerp end) (eq (marker-buffer end) (current-buffer)) end)
-             (progn (require 'gptel-agent-session) (gptel-agent-session--history-end))
-             (point-min)))
+    (let ((end (plist-get info :tracking-marker))
+          (mark-active nil))
+      ;; Widen only to locate a missing boundary, e.g. a recovered response
+      ;; beyond the visible prompt.  `goto-char' clips it to the original range.
+      (goto-char
+       (or (and (markerp end) (eq (marker-buffer end) (current-buffer)) end)
+           (save-restriction
+             (widen)
+             (require 'gptel-agent-session)
+             (gptel-agent-session--history-end))
+           (point-min)))
+      ;; Keep Org topic lookup inside the same limits.
+      (with-restriction (point-min) (point) :label 'gptel-agent-review-aside
         (gptel--create-prompt-buffer (point-max))))))
 
 (defun gptel-agent-review-aside--create (queue file)
