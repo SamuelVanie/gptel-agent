@@ -84,6 +84,60 @@
         (should (equal (buffer-name aside)
                        (format "*Review aside: [%s] one — *gptel:Patch review**" id)))))))
 
+(defun gptel-aside-test--check-header ()
+  "Check that the current header contains exactly one aside hint."
+  (should (= 1 (cl-count-if (lambda (part)
+                              (and (stringp part) (string-search "Aside: C-c RET" part)))
+                            (flatten-tree header-line-format)))))
+
+(ert-deftest gptel-aside-header-keeps-view-ownership-and-native-controls ()
+  (gptel-aside-test--with-chat
+    ;; Reproduce an optional view saving the native header on startup.  It
+    ;; restores status only if its installed list is still the active one.
+    (let* ((gptel-use-header-line t)
+           native controls installed
+           (gptel-mode-hook
+            (list (lambda ()
+                    (setq native header-line-format
+                          controls (nth 2 native)
+                          installed (list "Compact" (nth 1 native))
+                          header-line-format installed)))))
+      (setq aside (gptel-agent-review-aside
+                   gptel-agent-review--queue (gptel-review-test--file 1) ""))
+      (with-current-buffer aside
+        (dolist (view '(initial compact detailed))
+          (unless (eq view 'initial)
+            (setq installed (list (if (eq view 'detailed)
+                                      (list "Details" (car native)) "Compact")
+                                  (nth 1 native))
+                  header-line-format installed)
+            (run-hooks 'gptel-ui-mode-hook))
+          (gptel--update-status " Waiting..." 'warning)
+          (should (eq header-line-format installed))
+          (gptel-aside-test--check-header)
+          (setf (nth 1 native) (nth 1 installed))
+          (setq header-line-format native)
+          (run-hooks 'gptel-ui-mode-hook)
+          (should (eq header-line-format native))
+          (should (equal (nth 1 native) " Waiting..."))
+          (should (eq (nth 2 native) controls))
+          (gptel-aside-test--check-header)
+          (gptel--update-status " Ready" 'success))))))
+
+(ert-deftest gptel-aside-header-survives-native-mode-toggle ()
+  (dolist (gptel-use-header-line '(nil t))
+    (gptel-aside-test--with-chat
+      (setq aside (gptel-agent-review-aside
+                   gptel-agent-review--queue (gptel-review-test--file 1) ""))
+      (with-current-buffer aside
+        (gptel-aside-test--check-header)
+        (gptel-mode -1)
+        (gptel-mode 1)
+        (gptel--update-status " Waiting..." 'warning)
+        (should (equal (if gptel-use-header-line (nth 1 header-line-format) mode-line-process)
+                       " Waiting..."))
+        (gptel-aside-test--check-header)))))
+
 (ert-deftest gptel-aside-ediff-question-keeps-review-and-parent-independent ()
   (dolist (applied '(nil t))
     (gptel-aside-test--with-chat

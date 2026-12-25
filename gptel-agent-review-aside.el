@@ -40,6 +40,22 @@
 \\[quit-window] hides the aside.  Its transcript is never sent to the main chat."
   :lighter " Review aside")
 
+(defconst gptel-agent-review-aside--header-label
+  "  Aside: C-c RET send · C-c C-r review · C-c C-q hide")
+
+(defun gptel-agent-review-aside--update-header ()
+  "Keep one aside label when a conversation view replaces or restores the header."
+  (when (and gptel-agent-review-aside-mode
+             (not (memq gptel-agent-review-aside--header-label
+                        (flatten-tree header-line-format))))
+    (if (and gptel-mode gptel-use-header-line (consp header-line-format))
+        ;; Preserve the view's header identity, gptel's mutable status in
+        ;; slot 1 and the native controls that follow it.
+        (setcar header-line-format
+                (list (car header-line-format) gptel-agent-review-aside--header-label))
+      (setq-local header-line-format
+                  (list gptel-agent-review-aside--header-label header-line-format)))))
+
 (defun gptel-agent-review-aside-send ()
   "Send the aside's prompt, retaining it for retry if startup fails."
   (interactive)
@@ -178,10 +194,9 @@
           (gptel-mode 1)
           (gptel-agent-review-aside-mode 1)
           (setq-local gptel-agent-review-aside--draft-start (point-marker))
-          (setq-local header-line-format
-                      (append (if (listp header-line-format) header-line-format
-                                (list header-line-format))
-                              '("  Aside: C-c RET send · C-c C-r review · C-c C-q hide")))
+          (add-hook 'gptel-mode-hook #'gptel-agent-review-aside--update-header nil t)
+          (add-hook 'gptel-ui-mode-hook #'gptel-agent-review-aside--update-header nil t)
+          (gptel-agent-review-aside--update-header)
           (setq-local gptel-agent-review-aside--queue queue
                       gptel-agent-review-aside--path path)
           (add-hook 'kill-buffer-hook #'gptel-agent-review-aside--kill nil t)
