@@ -693,27 +693,12 @@ Resolve function-valued system prompts in the chat's current context."
 
 (defun gptel-agent-session--write-record (record file)
   "Atomically publish a private session RECORD at local FILE."
-  (let* ((temporary (make-temp-file
-                     (expand-file-name ".snapshot-" (file-name-directory file))))
-         (print-length nil) (print-level nil) (print-circle nil)
-         (print-escape-newlines t) (print-escape-control-characters t))
-    (unwind-protect
-        (progn
-          (set-file-modes temporary #o600)
-          (with-temp-buffer
-            ;; A bounded header lets the picker find families without reading
-            ;; archived transcripts, prompts or tool histories.
-            (prin1 (list :version 1 :id (plist-get record :id)
-                         :parent (plist-get record :parent)
-                         :name (truncate-string-to-width (plist-get record :name) 160)
-                         :updated (plist-get record :updated)) (current-buffer))
-            (insert "\n")
-            (prin1 record (current-buffer))
-            (insert "\n")
-            (gptel-agent-session-store--write-verified temporary))
-          (rename-file temporary file t)
-          file)
-      (when (file-exists-p temporary) (delete-file temporary)))))
+  ;; A bounded header lets the picker find families without reading transcripts.
+  (let ((header (list :version 1 :id (plist-get record :id)
+                      :parent (plist-get record :parent)
+                      :name (truncate-string-to-width (plist-get record :name) 160)
+                      :updated (plist-get record :updated))))
+    (gptel-agent-session-store--write-atomic file ".snapshot-" (list header record))))
 
 (defun gptel-agent-session--save-buffer (buffer)
   "Stage BUFFER and publish its family only when the checkpoint is complete."

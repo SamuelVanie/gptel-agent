@@ -4,6 +4,7 @@
 (require 'cl-lib)
 (require 'gptel-agent)
 (require 'gptel-agent-results)
+(require 'gptel-agent-test-results)
 
 (cl-defmacro gptel-agent-result-retention-test--with-resources
     ((owner root) &body body)
@@ -31,17 +32,7 @@
 
 (defun gptel-agent-result-retention-test--create (owner &optional text completed)
   "Create tracked output for OWNER, optionally TEXT and COMPLETED."
-  (pcase-let ((`(,file . ,identity) (gptel-agent--create-tool-result "test")))
-    (condition-case err
-        (gptel-agent--result-register file identity owner)
-      (error
-       (gptel-agent--delete-tool-result file identity)
-       (signal (car err) (cdr err))))
-    (when text (gptel-agent--result-append file text))
-    (when completed
-      (gptel-agent--result-publish file "Extract evidence" "test"
-                                   (length (or text "")) 1))
-    file))
+  (gptel-agent-test--create-result owner text (and completed "Extract evidence")))
 
 (defun gptel-agent-result-retention-test--read (file)
   "Read private FILE as UTF-8."

@@ -3,6 +3,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'gptel-agent)
+(require 'gptel-agent-test-results)
 
 (cl-defmacro gptel-agent-result-storage-test--with-root ((scratch root) &body body)
   "Run BODY with a disposable SCRATCH and shared temporary ROOT.
@@ -15,8 +16,8 @@ other tests.  All hostile paths and their targets stay inside SCRATCH."
           (default-directory (file-name-as-directory ,scratch))
           (gptel-agent--tool-results-storage nil)
           (gptel-agent--saved-tool-results (make-hash-table :test #'equal))
-         (gptel-agent--result-resources (make-hash-table :test #'equal))
-         (gptel-agent--results-timer nil))
+          (gptel-agent--result-resources (make-hash-table :test #'equal))
+          (gptel-agent--results-timer nil))
      (unwind-protect
          (progn
            (make-directory ,root)
@@ -51,11 +52,8 @@ other tests.  All hostile paths and their targets stay inside SCRATCH."
     (buffer-string)))
 
 (defun gptel-agent-result-storage-test--save (&optional prefix)
-  "Save sample evidence using PREFIX and the real generic result writer."
-  (let ((owner (current-buffer)))
-    (with-temp-buffer
-      (insert "saved evidence\n")
-      (gptel-agent--save-tool-result (or prefix "test") "Find evidence" owner))))
+  "Save sample evidence using PREFIX and real result storage."
+  (gptel-agent-test--create-result (current-buffer) "saved evidence\n" "Find evidence" prefix))
 
 (ert-deftest gptel-agent-result-storage-ignores-untrusted-legacy-paths ()
   (dolist (symlink '(nil t))

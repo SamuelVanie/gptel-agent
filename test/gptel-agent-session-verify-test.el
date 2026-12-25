@@ -37,6 +37,8 @@
         (gptel-agent-session-checkpoint-test--append child " updated")
         (gptel-agent-session-verify-test--damage-write
          prefix (lambda () (should (zerop (gptel-agent-session-save)))))
+        (should-not (directory-files-recursively
+                     gptel-agent-session-directory "^\\.\\(?:snapshot\\|checkpoint\\)-"))
         (should (= 1 (gptel-agent-session-checkpoint--pending-families)))
         ;; Refresh from disk before reading either payload.
         (should (equal previous (gptel-agent-session--catalog)))
@@ -56,6 +58,7 @@
       (gptel-agent-session-verify-test--damage-write
        ".snapshot-" (lambda () (should-error (gptel-agent-session-export-buffer chat file)
                                              :type 'file-error)))
+      (should-not (directory-files gptel-agent-session-directory nil "^\\.snapshot-"))
       (should (equal "Original" (plist-get (gptel-agent-session--read-record file) :text))))))
 
 (provide 'gptel-agent-session-verify-test)

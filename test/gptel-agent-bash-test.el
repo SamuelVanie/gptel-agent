@@ -3,6 +3,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'gptel-agent)
+(require 'gptel-agent-test-results)
 (require 'gptel-openai-responses)
 
 (defun gptel-agent-bash-test--wait (predicate)
@@ -371,9 +372,7 @@
             (gptel-agent--child-buffer-created source child 'discussion)
             (with-current-buffer child
               (text-mode)
-              (with-temp-buffer
-                (insert "family evidence")
-                (setq file (gptel-agent--save-tool-result "test" "Find evidence" child))))
+              (setq file (gptel-agent-test--create-result child "family evidence" "Find evidence")))
             (should-not (gptel-agent--result-explorer-contract-error file "Find evidence" source))
             (should-not (gptel-agent--result-explorer-contract-error file "Find evidence" child))
             (should (string-match-p "different" (gptel-agent--result-explorer-contract-error file "Find evidence" other)))
@@ -422,9 +421,7 @@
       (unwind-protect
           (progn
             (gptel-agent--child-buffer-created source child 'discussion)
-            (with-temp-buffer
-              (insert "evidence")
-              (setq file (gptel-agent--save-tool-result "test" "Find evidence" source)))
+            (setq file (gptel-agent-test--create-result source "evidence" "Find evidence"))
             (gptel-agent--result-pin file child)
             (kill-buffer source)
             (should (file-exists-p file))

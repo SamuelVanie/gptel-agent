@@ -5,7 +5,7 @@
 ;; Version: 0.0.1
 ;; Package-Requires: ((emacs "29.1") (gptel "0.9.9.6"))
 ;; Keywords: comm
-;; URL: https://github.com/karthink/gptel-agent
+;; URL: https://github.com/SamuelVanie/gptel-agent
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -87,10 +87,7 @@
 (declare-function org-element-type "org-element")
 (declare-function gptel-org--get-topic-start "gptel-org")
 (declare-function gptel-agent--update-skill-tool "gptel-agent-tools")
-(declare-function gptel-agent--update-agent-tool "gptel-agent-tools")
 (declare-function gptel-agent--full-agent-definitions "gptel-agent-tools")
-(declare-function gptel-agent--skill-tool-base-desc "gptel-agent-tools")
-(declare-function gptel-tool-description "gptel-request")
 (defvar org-inhibit-startup)
 (defvar project-prompter)
 (defvar gptel-org-branching-context)
@@ -224,7 +221,7 @@ Use `gptel-agent-toggle-agent' to manage this list interactively.")
   "Agent file versions and their parsed definitions or discovery failures.")
 
 (defconst gptel-agent--metadata-read-chunk-size 8192
-  "Number of bytes to read at a time when scanning file metadata.")
+  "Initial number of bytes to read when scanning file metadata.")
 
 (defun gptel-agent--path-version (path)
   "Return a filesystem signature for PATH, or nil when it cannot be inspected."
@@ -412,36 +409,35 @@ discovery.  Agent preset keys such as pre and post are never evaluated."
     (unless (and version (equal version (plist-get entry :version)))
       (setq entry (list :version version)))
     (or (plist-get entry slot)
-        (let* ((header (gptel-agent--read-markdown-frontmatter file))
-               (data (and header (gptel-agent--frontmatter-data header)))
-               (name (or (plist-get data :name) (file-name-base file)))
-               (metadata (append
-                          (list :description (plist-get data :description))
-                          (when (eq (plist-get data :disable-model-invocation) t)
-                            (list :disable-model-invocation t))))
-               (parsed
-                (cons name
-                      (if (not full) metadata
-                        (with-temp-buffer
-                          (insert-file-contents file)
-                          (goto-char (point-min))
-                          (when header
-                            (forward-line 1)
-                            (re-search-forward "^---[ \t]*$")
-                            (forward-line 1))
-                          (append metadata
-                                  (when (plist-member data :allowed-tools)
-                                    (list :allowed-tools (plist-get data :allowed-tools)))
-                                  (list :system (buffer-substring-no-properties
-                                                 (point) (point-max)))))))))
-          (unless (and (stringp name) (not (string-blank-p name)))
-            (error "Skill name must be a nonempty string"))
-          (let ((description (plist-get metadata :description)))
+        (with-temp-buffer
+          (let* ((header (gptel-agent--insert-definition file 'markdown (not full)))
+                 (start (point))
+                 (data (and header (gptel-agent--frontmatter-data header)))
+                 (name (or (plist-get data :name) (file-name-base file)))
+                 (description (plist-get data :description))
+                 (metadata (list :description description)))
+            (unless (and (stringp name) (not (string-blank-p name)))
+              (error "Skill name must be a nonempty string"))
             (unless (and (stringp description) (not (string-blank-p description)))
-              (error "Skill description must be a nonempty string")))
-          (setq entry (plist-put entry slot parsed))
-          (setf (alist-get file gptel-agent--skill-file-cache nil nil #'equal) entry)
-          parsed))))
+              (error "Skill description must be a nonempty string"))
+            (when (eq (plist-get data :disable-model-invocation) t)
+              (setq metadata (plist-put metadata :disable-model-invocation t)))
+            (when full
+              (when (plist-member data :allowed-tools)
+                (setq metadata (plist-put metadata :allowed-tools (plist-get data :allowed-tools))))
+              (setq metadata (plist-put metadata :system
+                                        (buffer-substring-no-properties start (point-max)))))
+            (let ((parsed (cons name metadata)))
+              (setq entry (plist-put entry slot parsed))
+              (setf (alist-get file gptel-agent--skill-file-cache nil nil #'equal) entry)
+              parsed))))))
+
+(defun gptel-agent--definition-file-p (file)
+  "Whether FILE is a Markdown or Org agent definition."
+  ;; file-name-extension strips backup suffixes such as "~".
+  (and (not (backup-file-name-p file))
+       (member (file-name-extension file) '("md" "org"))
+       (file-regular-p file)))
 
 ;;;###autoload
 (defun gptel-agent-read-file (agent-file &optional templates metadata-only)
@@ -460,8 +456,8 @@ the markdown body will be replaced with VAR-VALUE.
 If METADATA-ONLY is non-nil, only the header/metadata of the
 preset/agent will be returned.  If TEMPLATES and METADATA-ONLY are
 both non-nil, TEMPLATES will be ignored."
-  (if (not (and (file-readable-p agent-file)
-                (file-regular-p agent-file)))
+  (if (not (and (gptel-agent--definition-file-p agent-file)
+                (file-readable-p agent-file)))
       (prog1 nil
         (message "gptel-agent: File %s is not parseable" agent-file))
     (let* ((agent-plist
@@ -487,8 +483,8 @@ Return an alist of file-discovered (agent-name . file-path) entries."
   (let ((agent-files nil))               ; Alist of (agent-name . file-path)
     (mapc (lambda (dir)
             (when (file-directory-p dir)
-              (dolist (agent-file (cl-delete-if-not #'file-regular-p
-                                                    (directory-files dir 'full)))
+              (dolist (agent-file (cl-delete-if-not #'gptel-agent--definition-file-p
+                                                    (directory-files dir t)))
                 (pcase-let ((`(,name . ,agent-plist)
                              (gptel-agent--cached-read-file agent-file nil)))
                   (when name
@@ -662,18 +658,6 @@ The parent definition's `agents' list is enforced separately."
   (or (null gptel-agent--enabled-agents)
       (and (listp gptel-agent--enabled-agents)
            (member name gptel-agent--enabled-agents))))
-
-(defun gptel-agent--agents-tool-message (agents)
-  "Parse AGENTS and return the message describing available sub-agents.
-
-The current parent definition and interactive selection determine inclusion.
-
-AGENTS is an alist of agent names and associated plist as value
- (See `gptel-agent--agents').  The plist is expected to have
-:description as a key."
-  (let ((gptel-agent--registry-snapshot agents))
-    (gptel-agent--agent-snapshot-message
-     (gptel-agent--snapshot-agent-definitions))))
 
 (defun gptel-agent--refresh-registry (&optional metadata-only)
   "Return a fresh registry of file and Elisp definitions.
@@ -887,7 +871,6 @@ when its last set of agent directories stops publishing that name."
   ;; Update skills and tools
   (gptel-agent--update-skills 'retry)
   (gptel-agent--update-skill-tool)
-  (gptel-agent--update-agent-tool)
 
   (gptel-agent--register-project-presets gptel-agent--registry-snapshot)
   gptel-agent--agents)
@@ -913,7 +896,6 @@ their original schema and registry snapshot."
            all-agents nil t
            (mapconcat #'identity current ","))))
     (setq-local gptel-agent--enabled-agents (or selected 'none))
-    (gptel-agent--update-agent-tool)
     (message "Agents updated: %s enabled."
              (length selected))))
 
@@ -1190,38 +1172,52 @@ silently drop a tool policy or an explicit delegation restriction."
         (setq current-plist (cddr current-plist))))
     parsed-yaml))
 
-(defun gptel-agent--read-markdown-frontmatter (file-path)
-  "Return FILE-PATH's YAML frontmatter without reading the full file."
-  (with-temp-buffer
-    (let* ((read-path (file-truename file-path))
-           (size (file-attribute-size (file-attributes read-path)))
-           (offset 0)
-           found
-           frontmatter-end
-           no-frontmatter)
-      (while (and (< offset size) (not found) (not no-frontmatter))
-        (let ((end (min size (+ offset gptel-agent--metadata-read-chunk-size))))
-          (goto-char (point-max))
-          (insert-file-contents read-path nil offset end)
-          (setq offset end))
-        (save-excursion
-          (goto-char (point-min))
-          (if (not (looking-at-p "^---[ \t]*$"))
-              (setq no-frontmatter t)
+(defun gptel-agent--insert-definition (file-path format &optional metadata-only)
+  "Insert FILE-PATH in an empty buffer, returning its header or nil.
+FORMAT is markdown or org.  Leave point at the beginning of the body.
+With METADATA-ONLY, stop reading as soon as the header is known."
+  (let* ((org-p (eq format 'org))
+         (marker (if org-p ":PROPERTIES:" "---"))
+         (opening (concat marker "[ \t]*$"))
+         (closing (if org-p "^[ \t]*:END:[ \t]*$" (concat "^" opening)))
+         (file (if metadata-only (file-truename file-path) file-path))
+         (size (and metadata-only (file-attribute-size (file-attributes file))))
+         ;; Even a tiny initial prefix must include a possible UTF-8 BOM.
+         (limit (and size (min size (max 3 gptel-agent--metadata-read-chunk-size))))
+         (case-fold-search t))
+    (catch 'header
+      (while t
+        ;; Grow the prefix geometrically.  Decoding each byte range separately
+        ;; would split multibyte characters and CRLF across reads.
+        (erase-buffer)
+        (insert-file-contents file nil 0 limit)
+        (when org-p (skip-chars-forward " \t\n"))
+        (let ((more (and limit (< limit size))))
+          (cond
+           ((not (looking-at-p opening))
+            ;; Avoid reading a long, single-line prompt unless this prefix
+            ;; could still turn out to be the opening delimiter.
+            (unless (and more (= (line-end-position) (point-max))
+                         (string-prefix-p (string-trim-right
+                                           (buffer-substring-no-properties (point) (point-max)))
+                                          marker t))
+              (goto-char (point-min))
+              (throw 'header nil)))
+           (t
             (forward-line 1)
-            (when (re-search-forward "^---[ \t]*$" nil t)
-              (setq found t
-                    frontmatter-end (match-beginning 0))))))
-      (cond
-       (no-frontmatter nil)
-       (found
-        (save-excursion
-          (goto-char (point-min))
-          (forward-line 1)
-          (buffer-substring-no-properties (point) frontmatter-end)))
-       (t
-        (error "Malformed frontmatter in \"%s\" : \
-opening delimiter '---' found but no closing delimiter" file-path))))))
+            (let ((start (point)))
+              ;; A delimiter at a partial line boundary can have a suffix.
+              (when (and (re-search-forward closing nil t)
+                         (not (and more (eobp))))
+                (let ((header (buffer-substring-no-properties start (match-beginning 0))))
+                  (forward-line 1)
+                  (throw 'header header))))
+            (unless more
+              (error (if org-p
+                         "Malformed Org property drawer in \"%s\": opening :PROPERTIES: found but no :END:"
+                       "Malformed frontmatter in \"%s\": opening delimiter '---' found but no closing delimiter")
+                     file-path)))))
+        (setq limit (min size (* 2 limit)))))))
 
 (defun gptel-agent--org-properties-alist-to-plist (props-alist validator)
   "Convert Org PROPS-ALIST to a validated agent plist."
@@ -1284,44 +1280,22 @@ opening delimiter '---' found but no closing delimiter" file-path))))))
 (defun gptel-agent--read-org-properties-metadata (file-path validator)
   "Read FILE-PATH's top Org property drawer as metadata only."
   (with-temp-buffer
-    (let* ((read-path (file-truename file-path))
-           (size (file-attribute-size (file-attributes read-path)))
-           (offset 0)
-           found
-           no-properties
-           props-start
-           props-end)
-      (while (and (< offset size) (not found) (not no-properties))
-        (let ((end (min size (+ offset gptel-agent--metadata-read-chunk-size))))
-          (goto-char (point-max))
-          (insert-file-contents read-path nil offset end)
-          (setq offset end))
-        (save-excursion
-          (goto-char (point-min))
-          (while (and (not (eobp)) (looking-at-p "^\\s-*$"))
-            (forward-line 1))
-          (if (not (looking-at-p "^\\s-*:PROPERTIES:\\s-*$"))
-              (setq no-properties t)
-            (setq props-start (line-end-position))
-            (when (re-search-forward "^\\s-*:END:\\s-*$" nil t)
-              (setq found t
-                    props-end (match-beginning 0))))))
-      (cond
-       (no-properties nil)
-       (found
-        (let (props-alist)
-          (save-excursion
-            (goto-char props-start)
-            (while (< (point) props-end)
-              (forward-line 1)
-              (when (looking-at "^\\s-*:\\([^: \t\n]+\\):\\s-*\\(.*\\)$")
-                (push (cons (match-string 1) (match-string 2))
-                      props-alist))))
-          (gptel-agent--org-properties-alist-to-plist
-           (nreverse props-alist) validator)))
-       (t
-        (error "Malformed Org property drawer in \"%s\": \
-opening :PROPERTIES: found but no :END:" file-path))))))
+    (when-let* ((header (gptel-agent--insert-definition file-path 'org t)))
+      (let (properties)
+        (dolist (line (split-string header "\n" t))
+          (when (string-match "^[ \t]*:\\([^: \t\n]+\\):[ \t]*\\(.*\\)$" line)
+            (push (cons (match-string 1 line) (match-string 2 line)) properties)))
+        (gptel-agent--org-properties-alist-to-plist (nreverse properties) validator)))))
+
+(defun gptel-agent--definition-body (start templates &optional properties)
+  "Add text from START to PROPERTIES as :system after expanding TEMPLATES.
+Preserve a plain prompt even when empty.  A header with a blank body
+contributes only its properties."
+  (when templates (gptel-agent--expand-templates start templates))
+  (let ((body (buffer-substring-no-properties start (point-max))))
+    (if (and (> start (point-min)) (string-blank-p body))
+        properties
+      (plist-put properties :system body))))
 
 (defun gptel-agent-parse-markdown-frontmatter (file-path &optional validator templates metadata-only)
   "Parse a markdown file with optional YAML frontmatter.
@@ -1351,47 +1325,12 @@ Signals an error if:
 - A key in the frontmatter is not allowed by the validator"
   (unless validator
     (setq validator #'gptel-agent-validator-default))
-  (if metadata-only
-      (when-let* ((frontmatter (gptel-agent--read-markdown-frontmatter file-path)))
-        (gptel-agent--parse-yaml-frontmatter frontmatter validator))
-    (with-temp-buffer
-      (insert-file-contents file-path)
-
-      ;; Check if file starts with frontmatter delimiter
-      (if (not (looking-at-p "^---[ \t]*$"))
-          ;; No frontmatter; return plist with :system key containing entire file
-          ;; content.
-          (progn
-            (when templates             ;Apply template substitutions
-              (gptel-agent--expand-templates (point-min) templates))
-            (list :system (buffer-substring-no-properties
-                           (point-min) (point-max))))
-        ;; Move past opening delimiter
-        (forward-line 1)
-        (let ((frontmatter-start (point)))
-
-          ;; Search for closing delimiter
-          (unless (re-search-forward "^---[ \t]*$" nil t)
-            (error "Malformed frontmatter in \"%s\" : \
-opening delimiter '---' found but no closing delimiter" file-path))
-
-          ;; Extract frontmatter text (from start to beginning of closing delimiter)
-          (let* ((frontmatter-end (match-beginning 0))
-                 (frontmatter-str (buffer-substring-no-properties
-                                   frontmatter-start frontmatter-end))
-                 (body-start (progn (forward-line 1) (point)))
-                 (parsed-yaml
-                  (gptel-agent--parse-yaml-frontmatter
-                   frontmatter-str validator)))
-            (when templates
-              ;; Apply template substitutions in place, then extract body text
-              (gptel-agent--expand-templates body-start templates))
-            ;; Extract the expanded body text
-            (if-let* ((expanded-body (buffer-substring-no-properties
-                                      body-start (point-max)))
-                      ((not (string-blank-p expanded-body))))
-                (plist-put parsed-yaml :system expanded-body)
-              parsed-yaml)))))))
+  (with-temp-buffer
+    (let* ((header (gptel-agent--insert-definition file-path 'markdown metadata-only))
+           (start (point))
+           (properties (and header (gptel-agent--parse-yaml-frontmatter header validator))))
+      (if metadata-only properties
+        (gptel-agent--definition-body start templates properties)))))
 
 (defun gptel-agent-parse-org-properties (file-path &optional validator templates metadata-only)
   "Parse an Org file with properties in a :PROPERTIES: drawer.
@@ -1435,31 +1374,14 @@ Signals an error if:
       ;; Try to get the property block at this position
       (let ((prop-range (org-get-property-block)))
         (if (not prop-range)
-            ;; No property block; return body as :system.
-            (progn
-              (when templates             ;Apply template substitutions
-                (gptel-agent--expand-templates (point-min) templates))
-              (list :system (buffer-substring-no-properties
-                             (point-min) (point-max))))
-          (let* ((props-alist (org-entry-properties (point-min) 'standard))
-                 (props-plist
-                  (gptel-agent--org-properties-alist-to-plist
-                   props-alist validator))
-                 (body-start (save-excursion
-                               (goto-char (cdr prop-range))
-                               (forward-line 1) ; Move past the :END: line
-                               (while (and (not (eobp)) (looking-at-p "^\\s-*$"))
-                                 (forward-line 1))
-                               (point))))
-            (when templates
-              ;; Apply template substitutions in place, then extract body text
-              (gptel-agent--expand-templates body-start templates))
-            ;; Extract the expanded body text
-            (if-let* ((body-text (buffer-substring-no-properties
-                                  body-start (point-max)))
-                      ((not (string-blank-p body-text))))
-                (plist-put props-plist :system body-text)
-              props-plist)))))))
+            (gptel-agent--definition-body (point-min) templates)
+          (let ((properties (gptel-agent--org-properties-alist-to-plist
+                             (org-entry-properties (point-min) 'standard) validator)))
+            (goto-char (cdr prop-range))
+            (forward-line 1)
+            (while (and (not (eobp)) (looking-at-p "^\\s-*$"))
+              (forward-line 1))
+            (gptel-agent--definition-body (point) templates properties)))))))
 
 ;;; Commands
 

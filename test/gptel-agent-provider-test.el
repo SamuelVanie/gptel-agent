@@ -134,11 +134,29 @@
       (should-not (gptel-agent-provider-test--stream
                    'responses done-b done-a (terminal (vector a b))))
       (dolist (output (list (vector a b) (vector b) []
+                            (vector (plist-put (copy-sequence a) :name "Other"))
+                            (vector (plist-put (copy-sequence a) :arguments "{\"path\":\"other\"}"))
                             (vector (plist-put (copy-sequence a) :status "incomplete"))))
         (let ((err (gptel-agent-provider-test--stream 'responses done-a (terminal output))))
           (should (eq (plist-get err :code) 'incomplete-tool-response))))
       (should (gptel-agent-provider-test--stream
-               'responses done-a done-a (terminal (vector a a)))))))
+               'responses done-a done-a (terminal (vector a a))))
+      ;; Some providers omit the repeated output in the terminal event.
+      (should (gptel-agent-provider-test--stream
+               'responses done-a done-a (gptel-agent-provider-test--responses-event
+                                         "completed" :response '(:status "completed")))))))
+
+(ert-deftest gptel-agent-provider-responses-compares-arguments-by-value ()
+  (let* ((item (list :type "function_call" :call_id "a" :name "Tool"
+                     :arguments "{\"input\":{\"a\":1,\"b\":[2,3]}}"))
+         (done (gptel-agent-provider-test--responses-event "output_item.done" :item item)))
+    (dolist (case '(("{\"input\":{\"b\":[2,3],\"a\":1}}" nil)
+                    ("{\"input\":{\"b\":[3,2],\"a\":1}}" incomplete-tool-response)))
+      (let* ((final (plist-put (copy-sequence item) :arguments (car case)))
+             (terminal (gptel-agent-provider-test--responses-event
+                        "completed" :response (list :status "completed" :output (vector final))))
+             (err (gptel-agent-provider-test--stream 'responses done terminal)))
+        (should (eq (plist-get err :code) (cadr case)))))))
 
 (ert-deftest gptel-agent-provider-non-streaming-arguments-must-be-objects ()
   (dolist (args '("{" "null" "null trailing" "[]" ""))

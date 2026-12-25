@@ -276,10 +276,6 @@ MAX-CHARS bounds the serialized result while preserving a readable plist."
                              "Prefer a subagent with browser access that returns only relevant findings and source URLs.")))
            :results (nreverse results)))))
 
-(defun gptel-agent-web-worker--content-type (headers-file)
-  "Read the final HTTP block's content type from HEADERS-FILE."
-  (plist-get (gptel-agent-web-worker--headers headers-file) :content-type))
-
 (defun gptel-agent-web-worker--headers (headers-file)
   "Read status, content type and redirect location from the final HTTP block."
   (when headers-file

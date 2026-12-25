@@ -3,6 +3,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'gptel-agent)
+(require 'gptel-agent-test-results)
 
 (cl-defmacro gptel-agent-result-search-test--with-file
     ((file owner explorer text limit) &body body)
@@ -19,11 +20,7 @@
           (,file nil))
      (unwind-protect
          (progn
-           (pcase-let ((`(,path . ,identity) (gptel-agent--create-tool-result "search")))
-             (setq ,file path)
-             (gptel-agent--result-register path identity ,owner ,limit)
-             (gptel-agent--result-append path ,text)
-             (gptel-agent--result-publish path "Find evidence" "test" (length ,text) 1))
+           (setq ,file (gptel-agent-test--create-result ,owner ,text "Find evidence" "search" ,limit))
            (with-current-buffer ,explorer
              (setq-local gptel-agent--current-agent "result-explorer"
                          gptel-agent--result-owner ,owner

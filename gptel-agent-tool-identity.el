@@ -4,6 +4,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'gptel-request)
 
 (defun gptel-agent--builtin-tool-name (tool)
@@ -27,6 +28,25 @@ another tool with the same name later in the list."
            for tool = (cdr (assoc name entries))
            when (gptel-agent--builtin-tool-name tool) return tool
            finally (error "No registered gptel-agent tool named %s" name)))
+
+(defun gptel-agent--tool-argument-signature (value)
+  "Return VALUE with JSON object fields ordered for exact comparison.
+gptel decodes JSON objects as keyword plists and arrays as vectors.
+Preserve every field and value, including array order, without modifying VALUE."
+  (cond
+   ((consp value)
+    (sort (cl-loop for (key val) on value by #'cddr
+                   collect (cons key (gptel-agent--tool-argument-signature val)))
+          (lambda (a b) (string< (symbol-name (car a))
+                                (symbol-name (car b))))))
+   ((vectorp value)
+    (vconcat (mapcar #'gptel-agent--tool-argument-signature value)))
+   (t value)))
+
+(defun gptel-agent--tool-signature (name args)
+  "Return a signature containing NAME and every argument in ARGS.
+Only JSON object field order is ignored; argument values remain exact."
+  (cons name (gptel-agent--tool-argument-signature args)))
 
 (provide 'gptel-agent-tool-identity)
 ;;; gptel-agent-tool-identity.el ends here

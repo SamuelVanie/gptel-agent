@@ -3,6 +3,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'gptel-agent)
+(require 'gptel-agent-test-results)
 (require 'gptel-agent-web-worker)
 
 (ert-deftest gptel-agent-todos-clear-header-when-completed ()
@@ -386,48 +387,17 @@
     (should (string-match-p "exact question"
                             (plist-get query :description)))))
 
-(ert-deftest gptel-agent-oversized-result-is-persisted-with-explorer-contract ()
-  (let ((gptel-agent-tool-result-max-chars 40)
-        (gptel-agent-tool-result-preview-chars 20)
-        (query "Extract every failing test and its reason")
-        result-file)
-    (unwind-protect
-        (with-temp-buffer
-          (insert "first line\nsecond line\nthird line containing full evidence\n")
-          (let ((full-result (buffer-string)))
-            (gptel-agent--truncate-buffer "bash" nil query)
-            (let ((result (buffer-string)))
-              (setq result-file
-                    (gptel-agent-test--saved-result-path result))
-              (should result-file)
-              (should (string-match-p "subagent_type: \"result-explorer\""
-                                      result))
-              (should (string-match-p (regexp-quote (format "query: %S" query))
-                                      result))
-              (should (equal (plist-get
-                              (gethash result-file
-                                       gptel-agent--saved-tool-results)
-                              :query)
-                             query))
-              (should (equal (with-temp-buffer
-                               (insert-file-contents result-file)
-                               (buffer-string))
-                             full-result)))))
-      (when result-file
-        (remhash result-file gptel-agent--saved-tool-results)
-        (when (file-exists-p result-file)
-          (delete-file result-file))))))
-
 (ert-deftest gptel-agent-bash-bounds-async-output-and-saves-the-full-result ()
   (let ((gptel-agent-tool-result-max-chars 100)
         (gptel-agent-tool-result-preview-chars 40)
+        (query "Find record 080")
         result result-file)
     (unwind-protect
         (let ((process
                (gptel-agent--execute-bash
                 (lambda (value) (setq result value))
                 "for ((i=1; i<=80; i++)); do printf 'record-%03d\\n' \"$i\"; done"
-                "Find record 080")))
+                query)))
           (while (and (not result) (process-live-p process))
             (accept-process-output process 0.1))
           (unless result
@@ -435,22 +405,23 @@
           (should (string-match-p "Preview" result))
           (setq result-file (gptel-agent-test--saved-result-path result))
           (should result-file)
-          (should (string-match-p "record-080"
-                                  (with-temp-buffer
-                                    (insert-file-contents result-file)
-                                    (buffer-string)))))
-      (when result-file
-        (remhash result-file gptel-agent--saved-tool-results)
-        (when (file-exists-p result-file)
-          (delete-file result-file))))))
+          (should (string-match-p "subagent_type: \"result-explorer\"" result))
+          (should (string-search (format "query: %S" query) result))
+          (should (equal (plist-get (gethash result-file gptel-agent--saved-tool-results) :query)
+                         query))
+          (should (equal (with-temp-buffer
+                           (insert-file-contents result-file)
+                           (buffer-string))
+                         (mapconcat (lambda (n) (format "record-%03d\n" n))
+                                    (number-sequence 1 80)))))
+      (when result-file (gptel-agent--result-forget result-file)))))
 
 (ert-deftest gptel-agent-result-explorer-tools-are-locked-and-cite-the-file ()
   (let ((query "Find the error") (owner (current-buffer)) result-file)
     (unwind-protect
         (progn
-          (with-temp-buffer
-            (insert "startup ok\nERROR database unavailable\nshutdown\n")
-            (setq result-file (gptel-agent--save-tool-result "bash" query owner)))
+          (setq result-file (gptel-agent-test--create-result
+                             owner "startup ok\nERROR database unavailable\nshutdown\n" query "bash"))
           (let ((gptel-agent--current-agent "result-explorer")
                 (gptel-agent--result-file-scope result-file))
             (should (string-match-p
@@ -469,37 +440,27 @@
                 (gptel-agent--result-file-scope result-file))
             (should-error (gptel-agent--read-scoped-result 1 1)
                           :type 'error)))
-      (when result-file
-        (remhash result-file gptel-agent--saved-tool-results)
-        (when (file-exists-p result-file)
-          (delete-file result-file))))))
+      (when result-file (gptel-agent--result-forget result-file)))))
 
 (ert-deftest gptel-agent-result-explorer-rejects-a-changed-scope-query ()
   (let ((query "Find failures") (owner (current-buffer)) result-file)
     (unwind-protect
         (progn
-          (with-temp-buffer
-            (insert "failure evidence")
-            (setq result-file (gptel-agent--save-tool-result "bash" query owner)))
+          (setq result-file (gptel-agent-test--create-result owner "failure evidence" query "bash"))
           (should-not (gptel-agent--result-explorer-contract-error
                        result-file query))
           (should (string-match-p
                    "does not exactly match"
                    (gptel-agent--result-explorer-contract-error
                     result-file "Explore the repository instead"))))
-      (when result-file
-        (remhash result-file gptel-agent--saved-tool-results)
-        (when (file-exists-p result-file)
-          (delete-file result-file))))))
+      (when result-file (gptel-agent--result-forget result-file)))))
 
 (ert-deftest gptel-agent-result-explorer-dispatch-enforces-the-contract ()
   (let ((query "Find failures") result-file response
         (parent (generate-new-buffer " *gptel-agent-result-parent*")))
     (unwind-protect
         (progn
-          (with-temp-buffer
-            (insert "failure evidence")
-            (setq result-file (gptel-agent--save-tool-result "bash" query parent)))
+          (setq result-file (gptel-agent-test--create-result parent "failure evidence" query "bash"))
           (let ((fsm (gptel-make-fsm :info (list :buffer parent))))
             (gptel-agent--task
              (lambda (value) (setq response value))
@@ -510,10 +471,7 @@
                                   response)))
       (when (buffer-live-p parent)
         (kill-buffer parent))
-      (when result-file
-        (remhash result-file gptel-agent--saved-tool-results)
-        (when (file-exists-p result-file)
-          (delete-file result-file))))))
+      (when result-file (gptel-agent--result-forget result-file)))))
 
 (ert-deftest gptel-agent-inspect-link-is-clickable ()
   (let* ((run (gptel-agent--make-run))
@@ -904,14 +862,13 @@
        ("test-worker" :agents ("researcher" "introspector") :description "Executes")
        ("researcher" :description "Researches")
        ("introspector" :description "Inspects")))
-    (let* ((snapshot (gptel-agent--snapshot-agent-definitions))
-           (fsm (gptel-make-fsm :info (list :buffer (current-buffer))))
-           (message (gptel-agent--agents-tool-message gptel-agent--registry-snapshot)))
+    (let ((snapshot (gptel-agent--snapshot-agent-definitions))
+          (fsm (gptel-make-fsm :info (list :buffer (current-buffer)))))
       (should (equal (mapcar #'car snapshot) '("test-worker" "researcher")))
-      (should-not (string-match-p "introspector" message))
       (with-temp-buffer
         (setq-local gptel-tools (list (gptel-get-tool "Agent")))
         (gptel-agent--localize-agent-tool fsm)
+        (should-not (string-search "introspector" (gptel-tool-description (car gptel-tools))))
         (let (result)
           (funcall (gptel-tool-function (car gptel-tools))
                    (lambda (value) (setq result value))

@@ -6,6 +6,68 @@
 
 (defvar gptel-agent-hook-discovery-test--events nil)
 
+(ert-deftest gptel-agent-discovery-only-registers-definition-files ()
+  (let* ((root (make-temp-file "gptel-agent-types-" t))
+         (gptel-agent-dirs (list root))
+         gptel-agent--agents gptel-agent--agent-files gptel-agent--file-cache
+         gptel-agent--registered-agents gptel-agent--additional-subagents)
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "worker.agent.md" root)
+            (insert "---\ndescription: Worker\n---\nWork."))
+          (with-temp-file (expand-file-name "reviewer.org" root)
+            (insert ":PROPERTIES:\n:description: Reviewer\n:END:\nReview."))
+          ;; An unrelated file with the same base name must not shadow a worker.
+          (dolist (name '("worker.agent.md~" "reviewer.txt" "LICENSE" ".DS_Store"))
+            (with-temp-file (expand-file-name name root) (insert "Some text")))
+          (gptel-agent--update-agents)
+          (should (equal (sort (mapcar #'car gptel-agent--agents) #'string<)
+                         '("reviewer" "worker")))
+          (should (= (length gptel-agent--agent-files) 2))
+          (should-not (gptel-agent-read-file (expand-file-name "LICENSE" root))))
+      (delete-directory root t))))
+
+(ert-deftest gptel-agent-discovery-decodes-complete-header-lines ()
+  (dolist (markdown '(t nil))
+    (let* ((file (make-temp-file "gptel-agent-unicode-" nil (if markdown ".md" ".org")))
+           (start (if markdown "---\ndescription: " ":PROPERTIES:\n:description: "))
+           (end (if markdown "\nagents: []\n---" "\n:agents:\n:END:")))
+      (unwind-protect
+          (dolist (coding-system-for-write '(utf-8-unix utf-8-dos utf-8-with-signature-dos))
+            (with-temp-file file (insert start "雪📋" end "\nThe prompt."))
+            ;; Exercise partial openers, UTF-8 characters and line endings.
+            (dolist (gptel-agent--metadata-read-chunk-size '(2 6 13 18 19 20 28 29 30))
+              (let ((metadata (cdr (gptel-agent-read-file file nil t))))
+                (should (equal (plist-get metadata :description) "雪📋"))
+                (should (plist-member metadata :agents))
+                (should-not (plist-get metadata :agents))
+                (should-not (plist-member metadata :system)))))
+        (delete-file file)))))
+
+(ert-deftest gptel-agent-discovery-skips-long-single-line-prompts ()
+  (let ((file (make-temp-file "gptel-agent-plain-" nil ".md" (make-string 12000 ?x))))
+    (unwind-protect
+        (dolist (format '(markdown org))
+          (with-temp-buffer
+            (should-not (gptel-agent--insert-definition file format t))
+            (should (<= (buffer-size) gptel-agent--metadata-read-chunk-size))))
+      (delete-file file))))
+
+(ert-deftest gptel-agent-discovery-rejects-partial-closing-delimiters ()
+  (dolist (markdown '(t nil))
+    (let* ((file (make-temp-file "gptel-agent-partial-" nil (if markdown ".md" ".org")))
+           (header (if markdown "---\ndescription: Test\n---"
+                     ":PROPERTIES:\n:description: Test\n:END:"))
+           (gptel-agent--metadata-read-chunk-size (length header)))
+      (unwind-protect
+          (progn
+            (with-temp-file file (insert header "more\n"))
+            (should-error (gptel-agent-read-file file nil t))
+            (with-temp-file file (insert header))
+            (should (equal (plist-get (cdr (gptel-agent-read-file file nil t))
+                                      :description) "Test")))
+        (delete-file file)))))
+
 (ert-deftest gptel-agent-read-org-parents-as-symbols ()
   (let ((file (make-temp-file "gptel-agent-parents-" nil ".org")))
     (unwind-protect

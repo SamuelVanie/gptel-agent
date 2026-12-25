@@ -272,11 +272,6 @@ complete, readable manifests contribute entries."
     (gptel-agent-session-store--check-available index id)
     (gethash id (plist-get index :entries))))
 
-(defun gptel-agent-session-store--owner (directory id)
-  "Return the known committed family root for ID in DIRECTORY, or nil."
-  (gptel-agent-session-store--check-id id)
-  (gethash id (plist-get (gptel-agent-session-store--index directory) :owners)))
-
 (defun gptel-agent-session-store--family (directory root)
   "Return ROOT's committed member headers in DIRECTORY, root first."
   (gptel-agent-session-store--check-id root)
@@ -346,6 +341,26 @@ Check only the new file, before it can replace a committed version."
         (unless (zerop (compare-buffer-substrings source nil nil nil nil nil))
           (signal 'file-error (list "Session write verification failed" temporary)))))))
 
+(defun gptel-agent-session-store--write-atomic (file prefix records &optional before-publish)
+  "Write RECORDS, one per line, to a private temporary file beside FILE.
+Use PREFIX for its name.  Run BEFORE-PUBLISH after verifying the contents
+and immediately before replacing FILE.  Return FILE on success."
+  (let ((temporary (make-temp-file (expand-file-name prefix (file-name-directory file))))
+        (print-length nil) (print-level nil) (print-circle nil)
+        (print-escape-newlines t) (print-escape-control-characters t))
+    (unwind-protect
+        (progn
+          (set-file-modes temporary #o600)
+          (with-temp-buffer
+            (dolist (record records)
+              (prin1 record (current-buffer))
+              (insert "\n"))
+            (gptel-agent-session-store--write-verified temporary))
+          (when before-publish (funcall before-publish))
+          (rename-file temporary file t)
+          file)
+      (when (file-exists-p temporary) (delete-file temporary)))))
+
 (defun gptel-agent-session-store--commit (directory root generation members previous)
   "Publish MEMBERS for ROOT and GENERATION atomically in DIRECTORY.
 Every payload must already exist.  Reused versions may have older generation
@@ -368,31 +383,20 @@ from.  This does not prune old or in-flight snapshot versions."
       (unless (gethash (plist-get record :id) known)
         (error "Checkpoint cannot omit previously saved discussion %s" (plist-get record :id))))
     (let* ((manifests-directory (gptel-agent-session-store--ensure-subdirectory directory "families/"))
-           (file (expand-file-name (concat root ".eld") manifests-directory))
-           (temporary (make-temp-file (expand-file-name ".checkpoint-" manifests-directory)))
-           (print-length nil) (print-level nil) (print-circle nil)
-           (print-escape-newlines t) (print-escape-control-characters t))
-      (unwind-protect
-          (progn
-            (set-file-modes temporary #o600)
-            (with-temp-buffer
-              (prin1 manifest (current-buffer))
-              (insert "\n")
-              (gptel-agent-session-store--write-verified temporary))
-            (gptel-agent-session-store--verify-base directory file root previous)
-            (rename-file temporary file t)
-            ;; Update only this family's index: independent families do not
-            ;; rescan one another's manifests on every commit.
-            (puthash root manifest (plist-get index :families))
-            (remhash root (plist-get index :legacy-families))
-            (dolist (record (plist-get manifest :members))
-              (let ((id (plist-get record :id)))
-                (puthash id record (plist-get index :entries))
-                (puthash id root (plist-get index :owners))
-                (when (file-exists-p (expand-file-name (concat id ".eld") directory))
-                  (puthash id root (plist-get index :superseded)))))
-            manifest)
-        (when (file-exists-p temporary) (delete-file temporary))))))
+           (file (expand-file-name (concat root ".eld") manifests-directory)))
+      (gptel-agent-session-store--write-atomic
+       file ".checkpoint-" (list manifest)
+       (lambda () (gptel-agent-session-store--verify-base directory file root previous))))
+    ;; Update only this family's index after publishing its manifest.
+    (puthash root manifest (plist-get index :families))
+    (remhash root (plist-get index :legacy-families))
+    (dolist (record (plist-get manifest :members))
+      (let ((id (plist-get record :id)))
+        (puthash id record (plist-get index :entries))
+        (puthash id root (plist-get index :owners))
+        (when (file-exists-p (expand-file-name (concat id ".eld") directory))
+          (puthash id root (plist-get index :superseded)))))
+    manifest))
 
 (defun gptel-agent-session-store--prune (directory &optional protected-files)
   "Remove unreferenced versions in DIRECTORY, except PROTECTED-FILES.

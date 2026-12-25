@@ -1,6 +1,7 @@
 ;;; gptel-agent-result-policy-test.el --- Mandatory result scope -*- lexical-binding: t; -*-
 
 (require 'ert)
+(require 'gptel-agent-test-results)
 (require 'gptel-agent-followup-test)
 (require 'gptel-agent-workers-test)
 
@@ -10,9 +11,8 @@
   `(gptel-agent-followup-test--with-chat
      (let* ((gptel-agent-policy--definitions (make-hash-table :test #'eq))
             (gptel--known-tools (copy-tree gptel--known-tools))
-            (file (with-temp-buffer
-                    (insert "Scoped evidence alpha\nScoped evidence beta\n")
-                    (gptel-agent--save-tool-result "policy" "Find evidence" parent))))
+            (file (gptel-agent-test--create-result
+                   parent "Scoped evidence alpha\nScoped evidence beta\n" "Find evidence" "policy")))
        (unwind-protect
            (progn
              (setq snapshot

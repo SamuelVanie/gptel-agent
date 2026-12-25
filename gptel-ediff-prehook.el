@@ -17,8 +17,6 @@
 (require 'gptel-agent-tool-identity)
 
 (declare-function lsp-mode "lsp-mode")
-(declare-function gptel-agent-edit-prepare "gptel-agent-edit")
-(declare-function gptel-agent-edit-apply "gptel-agent-edit")
 (declare-function gptel-agent--supervision-auto-approve-tools-p "gptel-agent-tools" (fsm))
 (defvar gptel-confirm-tool-calls)
 (defvar gptel-agent-instructions--request)

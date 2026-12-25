@@ -41,11 +41,10 @@
 
 ;;; Code:
 
-
-
 (require 'gptel)
 (require 'cl-lib)
 (require 'gptel-agent-text)
+(require 'gptel-agent-tool-identity)
 (require 'gptel-agent-edit)
 (require 'gptel-agent-instructions)
 (require 'gptel-agent-access)
@@ -58,7 +57,6 @@
 (require 'gptel-agent-web)
 
 (declare-function org-escape-code-in-region "org-src")
-(declare-function gptel-agent--cached-read-file "gptel-agent")
 (declare-function gptel-agent--cached-read-skill-file "gptel-agent")
 (declare-function gptel-agent-discussion--localize "gptel-agent-discussion")
 (declare-function gptel-agent-discussion--owner "gptel-agent-discussion")
@@ -75,7 +73,6 @@
 (declare-function gptel-agent--ensure-skills "gptel-agent")
 (declare-function gptel-agent--manual-skill-p "gptel-agent")
 (declare-function gptel-agent--skill-enabled-p "gptel-agent")
-(declare-function gptel-agent--agents-tool-message "gptel-agent")
 
 (defvar gptel-agent--agents)
 (defvar gptel-agent--agent-files)
@@ -83,9 +80,6 @@
 (defvar gptel-agent--skills)
 (defvar gptel-agent--skill-tool-base-desc)
 (defvar gptel-agent--enabled-skills)
-(defvar gptel-agent--enabled-agents)
-(defvar gptel-agent--saved-tool-results (make-hash-table :test #'equal)
-  "Saved tool result paths and the extraction contracts issued for them.")
 (defvar gptel-agent--tool-results-storage nil
   "Private local result directory and its original filesystem identity.
 This is a cons of the directory name and its device/inode identifier.
@@ -297,6 +291,13 @@ A local nil requests discovery in this buffer's working directory.")
 Keep this origin even after closing monitoring or changing major modes, so
 the buffer cannot become a main-chat messaging endpoint.")
 (put 'gptel-agent--child-chat-p 'permanent-local t)
+
+(defun gptel-agent--new-chat-namespace ()
+  "Generate a namespace so newly allocated chat IDs differ from restored IDs."
+  (substring (secure-hash 'sha256
+                          (format "%s:%s:%s:%s" (system-name) (emacs-pid)
+                                  (float-time) (random)))
+             0 16))
 
 (defvar-local gptel-agent--family-id nil
   "Short display ID shared by a chat and its descendants.")
@@ -661,25 +662,6 @@ Each entry is a plist with at least :name, :args and :signature.")
         gptel-agent--tool-call-streak 0
         gptel-agent--tool-call-history nil
         gptel-agent--tool-loop-violations 0))
-
-(defun gptel-agent--tool-argument-signature (value)
-  "Return VALUE with JSON object fields ordered for exact comparison.
-gptel decodes JSON objects as keyword plists and arrays as vectors.
-Preserve every field and value, including array order, without modifying VALUE."
-  (cond
-   ((consp value)
-    (sort (cl-loop for (key val) on value by #'cddr
-                   collect (cons key (gptel-agent--tool-argument-signature val)))
-          (lambda (a b) (string< (symbol-name (car a))
-                                (symbol-name (car b))))))
-   ((vectorp value)
-    (vconcat (mapcar #'gptel-agent--tool-argument-signature value)))
-   (t value)))
-
-(defun gptel-agent--tool-signature (name args)
-  "Return a signature containing NAME and every argument in ARGS.
-Only JSON object field order is ignored; argument values remain exact."
-  (cons name (gptel-agent--tool-argument-signature args)))
 
 (defun gptel-agent--search-tool-p (name)
   "Return non-nil if NAME is a read/search tool tracked across recent history."
@@ -1357,25 +1339,27 @@ delivered through CALLBACK so the agent can correct the call."
 ;;; Code tools
 ;;;; Diagnostics from flymake
 (declare-function flymake--project-diagnostics "flymake")
-(declare-function flymake-diagnostic-beg "flymake")
-(declare-function flymake-diagnostic-type "flymake")
+(declare-function flymake-diagnostic-beg "flymake" (diag) t)
+(declare-function flymake-diagnostic-type "flymake" (diag) t)
 (declare-function flymake-diagnostic-text "flymake")
-(declare-function flymake-diagnostic-buffer "flymake")
+(declare-function flymake-diagnostic-buffer "flymake" (diag) t)
 
 (defun gptel-agent--flymake-diagnostics (&optional all)
-  "Collect flymake errors across all open buffers in the current project.
-
-Errors with low severity are not collected.  With ALL, collect all
-diagnostics."
+  "Collect Flymake errors and warnings from open buffers in this project.
+When ALL is t, include notes as well."
   (let ((project (project-current)))
     (unless project
       (error "Not in a project.  Cannot collect flymake diagnostics"))
     (require 'flymake)
-    (let ((results '()))
+    (let ((severities (if (eq all t) '(:error :warning :note) '(:error :warning)))
+          results)
       (dolist (diag (flymake--project-diagnostics project))
-        (let ((severity (flymake-diagnostic-type diag)))
-          (when (memq severity `(:error :warning ,@(and all '(:note))))
-            (with-current-buffer (flymake-diagnostic-buffer diag)
+        ;; Project backends can also return file names with (line . column)
+        ;; positions.  Do not open files or lose the other diagnostics.
+        (let ((severity (flymake-diagnostic-type diag))
+              (buffer (flymake-diagnostic-buffer diag)))
+          (when (and (memq severity severities) (buffer-live-p buffer))
+            (with-current-buffer buffer
               (save-excursion
                 (save-restriction
                   (widen)
@@ -1604,29 +1588,6 @@ of the tool's capture error to its callback."
         (delete-file file))
     (file-error nil)))
 
-(defun gptel-agent--save-tool-result (prefix query &optional owner)
-  "Save the current buffer as a tool result and return its absolute path.
-
-PREFIX identifies the producing tool.  QUERY defines its explorer contract.
-OWNER defaults to this conversation; callers using a temporary output buffer
-must supply the originating conversation.  Storage quotas may retain only a
-prefix; the registered metadata describes its coverage."
-  (pcase-let* ((`(,file . ,identity) (gptel-agent--create-tool-result prefix))
-               (saved nil))
-    (unwind-protect
-        (progn
-          (gptel-agent--result-register
-           file identity (gptel-agent--tool-result-owner owner))
-          (gptel-agent--result-append file (buffer-string))
-          (gptel-agent--result-publish
-           file query prefix (buffer-size) (line-number-at-pos (point-max)))
-          (setq saved t)
-          file)
-      (unless saved
-        (if (gptel-agent--result-resource file)
-            (gptel-agent--result-forget file)
-          (gptel-agent--delete-tool-result file identity))))))
-
 (defun gptel-agent--result-coverage-notice (file)
   "Describe incomplete capture of FILE, or return an empty string."
   (let ((metadata (gethash file gptel-agent--saved-tool-results)))
@@ -1671,31 +1632,6 @@ describe the preview limits.  QUERY supplies the optional explorer contract."
        (gptel-agent--result-explorer-handoff prefix file query)
      (format "\n\n[Use `Read' with file_path=%S and a narrow line range to inspect the retained result. Saved files expire and may be evicted.]"
              file))))
-
-(defun gptel-agent--truncate-buffer (prefix &optional max-lines query)
-  "Persist and truncate the current buffer when it exceeds the result limit.
-
-PREFIX identifies the producing tool.  MAX-LINES overrides
-`gptel-agent-tool-result-preview-lines'.  QUERY states what a result explorer
-should extract.  When QUERY is non-nil, the returned notice requires a scoped
-`result-explorer' delegation instead of asking the main agent to read the whole
-saved file directly."
-  (when (> (buffer-size) gptel-agent-tool-result-max-chars)
-    (let* ((max-lines (or max-lines gptel-agent-tool-result-preview-lines))
-           (orig-size (buffer-size))
-           (orig-lines (line-number-at-pos (point-max)))
-           (temp-file (gptel-agent--save-tool-result prefix query))
-           (preview-end
-            (save-excursion
-              (goto-char (point-min))
-              (forward-line max-lines)
-              (min (point)
-                   (+ (point-min) gptel-agent-tool-result-preview-chars))))
-           (preview (buffer-substring-no-properties (point-min) preview-end)))
-      (erase-buffer)
-      (insert (gptel-agent--tool-result-preview
-               prefix temp-file query orig-size orig-lines preview max-lines
-               gptel-agent-tool-result-preview-chars)))))
 
 (defun gptel-agent--scoped-result-file ()
   "Return the current result explorer's enforced file scope.
@@ -1997,6 +1933,14 @@ anything.  Scoped expressions are deliberately unsupported."
          tool)))
    (delete-dups (split-string declaration "[ \t\r\n]+" t))))
 
+(defun gptel-agent--localize-conversation-tools (fsm)
+  "Bind the selected Agent, Discussion and MainChat dispatchers to FSM."
+  (gptel-agent--localize-agent-tool fsm)
+  (when (fboundp 'gptel-agent-discussion--localize)
+    (gptel-agent-discussion--localize fsm))
+  (when (fboundp 'gptel-agent-chat--localize)
+    (gptel-agent-chat--localize fsm)))
+
 (defun gptel-agent--skill-activate (declaration fsm registry)
   "Activate DECLARATION for FSM using REGISTRY, returning a diagnostic on error."
   (condition-case err
@@ -2021,11 +1965,7 @@ anything.  Scoped expressions are deliberately unsupported."
                                             :key #'gptel-tool-name :test #'equal))
                                  (mapcar #'gptel-agent--skill-copy-tool templates)))
                     ;; Already bound tools retain their closures and state.
-                    (gptel-agent--localize-agent-tool fsm)
-                    (when (fboundp 'gptel-agent-discussion--localize)
-                      (gptel-agent-discussion--localize fsm))
-                    (when (fboundp 'gptel-agent-chat--localize)
-                      (gptel-agent-chat--localize fsm))
+                    (gptel-agent--localize-conversation-tools fsm)
                     gptel-tools)))
             (let* ((tools
                     (gptel-agent--skill-merge-tools
@@ -4413,11 +4353,7 @@ The value must be nil (unlimited) or a non-negative integer."
                   (and (plist-get info :tools) t)))
     ;; Every request-owned dispatcher must capture this new invocation's FSM.
     (gptel-agent--localize-skill-tool fsm)
-    (gptel-agent--localize-agent-tool fsm)
-    (when (fboundp 'gptel-agent-discussion--localize)
-      (gptel-agent-discussion--localize fsm))
-    (when (fboundp 'gptel-agent-chat--localize)
-      (gptel-agent-chat--localize fsm))
+    (gptel-agent--localize-conversation-tools fsm)
     ;; Localizers may add plist fields; retain their current head.  Configured
     ;; tools remain available in the buffer even when tool use is disabled.
     (setq info (gptel-fsm-info fsm))
@@ -6423,7 +6359,3 @@ none of the predefined options are suitable."
 
 (provide 'gptel-agent-tools)
 ;;; gptel-agent-tools.el ends here
-
-;; Local Variables:
-;; elisp-flymake-byte-compile-load-path: ("~/.local/share/git/elpaca/repos/gptel/" "~/.local/share/git/elpaca/repos/transient/lisp" "~/.local/share/git/elpaca/repos/compat/")
-;; End:

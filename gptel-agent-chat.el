@@ -20,10 +20,7 @@
 
 (defvar gptel-agent-chat--counter 0)
 (defvar gptel-agent-chat--namespace
-  (substring (secure-hash 'sha256
-                          (format "%s:%s:%s:%s" (system-name) (emacs-pid)
-                                  (float-time) (random)))
-             0 16)
+  (gptel-agent--new-chat-namespace)
   "Process namespace preventing new IDs from colliding with restored IDs.
 Keep this value when reloading the module, just like the counter.")
 (defvar-local gptel-agent-chat--id nil)

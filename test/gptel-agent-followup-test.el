@@ -3,6 +3,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'gptel-agent)
+(require 'gptel-agent-test-results)
 (require 'gptel-openai)
 (require 'gptel-anthropic)
 (require 'gptel-gemini)
@@ -209,13 +210,9 @@
 
 (ert-deftest gptel-agent-followup-keeps-result-explorer-scope ()
   (gptel-agent-followup-test--with-chat
-    (let ((first-file (with-temp-buffer
-                        (insert "First evidence")
-                        (gptel-agent--save-tool-result "scope" "Find evidence" parent)))
-          (second-file (with-temp-buffer
-                         (insert "Other evidence")
-                         (gptel-agent--save-tool-result "scope" "Find evidence" parent)))
-          (query "Find evidence"))
+    (let* ((query "Find evidence")
+           (first-file (gptel-agent-test--create-result parent "First evidence" query "scope"))
+           (second-file (gptel-agent-test--create-result parent "Other evidence" query "scope")))
       (unwind-protect
           (progn
             (setq snapshot '(("result-explorer" :system "Extract evidence"
@@ -298,9 +295,7 @@
         (gptel-agent--result-resources (make-hash-table :test #'equal))
         (gptel-agent--results-timer nil))
     (gptel-agent-followup-test--with-chat
-      (let ((file (with-temp-buffer
-                    (insert "evidence")
-                    (gptel-agent--save-tool-result "test" "Find evidence" parent))))
+      (let ((file (gptel-agent-test--create-result parent "evidence" "Find evidence")))
         (setq snapshot '(("result-explorer" :system "Extract evidence"
                           :tools ("ResultRead" "ResultGrep"))))
         (dolist (state '(completed cancelled))

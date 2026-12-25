@@ -3,6 +3,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'gptel-agent)
+(require 'gptel-agent-test-results)
 (require 'gptel-openai)
 (require 'gptel-openai-responses)
 (require 'gptel-anthropic)
@@ -27,9 +28,7 @@
           ,file)
      (unwind-protect
          (progn
-           (with-temp-buffer
-             (insert ,text)
-             (setq ,file (gptel-agent--save-tool-result "read" "Find evidence" ,source)))
+           (setq ,file (gptel-agent-test--create-result ,source ,text "Find evidence" "read"))
            (with-current-buffer ,source
              (setq-local gptel-agent--current-agent "result-explorer"
                          gptel-agent--result-file-scope ,file)

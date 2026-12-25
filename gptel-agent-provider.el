@@ -13,6 +13,7 @@
 
 (require 'cl-lib)
 (require 'gptel-request)
+(require 'gptel-agent-tool-identity)
 (require 'subr-x)
 
 (declare-function gptel-openai-p "gptel-openai")
@@ -25,7 +26,7 @@
   kind stream complete failure tool-stop
   ;; Cursor into curl's accumulating buffer, independent of parser point.
   buffer position event
-  (calls 0) pending reported-ids messages)
+  (calls 0) pending reported-calls messages)
 
 (defun gptel-agent-provider-start (info)
   "Start collecting completion metadata for a new Agent request in INFO."
@@ -132,13 +133,13 @@ the field, in which case we still check each streamed item separately."
   (when (vectorp output)
     ;; The terminal output repeats items previously sent as item.done.
     (setf (gptel-agent-provider--messages attempt) nil)
-    (let (ids)
+    (let ((reported (make-hash-table :test #'equal)))
       (seq-doseq (item output)
         (when-let* ((id (gptel-agent-provider--response-item attempt item)))
-          (when (member id ids)
+          (when (gethash id reported)
             (gptel-agent-provider--reject attempt (gptel-agent-provider--incomplete-tool)))
-          (push id ids)))
-      (setf (gptel-agent-provider--reported-ids attempt) (vconcat ids)))))
+          (puthash id item reported)))
+      (setf (gptel-agent-provider--reported-calls attempt) reported))))
 
 (defun gptel-agent-provider-final-text (info)
   "Return the answer from phased Responses messages in INFO.
@@ -310,10 +311,23 @@ Keep the original provider diagnostic and let the transport finish normally."
               (plistp (plist-get call :args))))))
 
 (defun gptel-agent-provider--batch-matches-p (reported calls)
-  "Match the unique REPORTED IDs against gptel's CALLS in any order."
-  (let ((ids (mapcar (lambda (call) (plist-get call :id)) calls)))
-    (and (= (length reported) (length ids))
-         (cl-every (lambda (id) (member id ids)) reported))))
+  "Match Responses CALLS to the optional REPORTED output in any order.
+The terminal event may omit the output, but call IDs must still be unique."
+  (let ((seen (make-hash-table :test #'equal)))
+    (and (or (null reported) (= (hash-table-count reported) (length calls)))
+         (cl-every
+          (lambda (call)
+            (let ((id (plist-get call :id)))
+              (unless (gethash id seen)
+                (puthash id t seen)
+                (or (null reported)
+                    (when-let* ((item (gethash id reported)))
+                      (equal (gptel-agent--tool-signature
+                              (plist-get item :name)
+                              (gptel--json-read-string (plist-get item :arguments)))
+                             (gptel-agent--tool-signature
+                              (plist-get call :name) (plist-get call :args))))))))
+          calls))))
 
 (defun gptel-agent-provider-error (info)
   "Return a diagnostic plist for incomplete INFO, or nil on success.
@@ -322,11 +336,12 @@ running any tool hooks, even when curl reports a successful exit."
   (when-let* ((attempt (plist-get info :agent-provider)))
     (let ((kind (gptel-agent-provider--kind attempt))
           (calls (plist-get info :tool-use))
-          (reported (gptel-agent-provider--reported-ids attempt))
+          (reported (gptel-agent-provider--reported-calls attempt))
           (complete (gptel-agent-provider--complete attempt)))
       (or (gptel-agent-provider--failure attempt)
           (when (or (and (gptel-agent-provider--tool-stop attempt) (not calls))
-                    (and reported (not (gptel-agent-provider--batch-matches-p reported calls)))
+                    (and (eq kind 'responses)
+                         (not (gptel-agent-provider--batch-matches-p reported calls)))
                     (cl-some #'gptel-agent-provider--malformed-call-p calls))
             (gptel-agent-provider--incomplete-tool))
           (when (gptel-agent-provider--stream attempt)
