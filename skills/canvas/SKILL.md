@@ -58,7 +58,7 @@ with explicit targets so the agent can handle new combinations of requests.
 
 Register `gptel.action(name, description, fn)` handlers at startup. Choose
 app-specific names such as `app.moveCards`. No app actions are predefined.
-Reserve `chat.` and `runner.` for the host. Describe each action's effect,
+Reserve `chat.`, `runner.` and `canvas.screenshot` for the host. Describe each action's effect,
 argument object, types, units, limits, scope and result so a later agent
 can use it from `actions` alone. The host allows 128 actions, names up to
 100 characters and descriptions up to 1,024 characters.
@@ -114,6 +114,11 @@ Before delivery, review the actual CSS colors together. Would you choose
 the same background and accents for an unrelated app? If so, revisit the
 palette using a detail specific to this one. Check contrast again for
 text, controls and selected items.
+
+Use Canvas `screenshot` with the open app ID for a visual check when the
+model supports PNGs. The host captures the visible app automatically on
+request. Don't implement capture yourself. Text fields are masked. Mark
+other private content with `data-private`.
 
 Review the layout for a narrow WebKit split and a wide browser. Let tools
 wrap or collapse before shrinking content. Check icon alignment, long

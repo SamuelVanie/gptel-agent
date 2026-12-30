@@ -38,6 +38,10 @@ the start of a new message in the intended chat with tools enabled.
   read actions for selections, filters, visible results and item details.
   Distinguish the current view from the whole dataset. Follow pagination
   as needed. Say when the app cannot expose something.
+- For visual context use Canvas `screenshot` with the chosen `id`. It
+  works on any connected app with a PNG-capable model. It captures the
+  visible app area and masks editable text. Check the warnings and use
+  structured reads for exact values, hidden items or an unavailable image.
 - Pass the exact advertised name to `invoke` and encode the argument
   object as a JSON string in `data`. Suppose the user asks “Leave five
   minutes free by shortening the selected part.” If the agenda advertises

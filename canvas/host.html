@@ -70,7 +70,7 @@ function install(state, revision, chatAvailable) {
     if (data.type === "invoke") {
       const {id, name, args} = data.request;
       try {
-        const value = await local(name, args);
+        const value = name === "canvas.screenshot" ? await screenshot() : await local(name, args);
         send({type:"result", id, result:JSON.parse(JSON.stringify(value ?? null))});
       } catch(error) { send({type:"result", id, error:String(error)}); }
       return;
@@ -81,6 +81,146 @@ function install(state, revision, chatAvailable) {
     if (data.error) p.reject(Error(data.error));
     else p.resolve(data.result);
   };
+  // Only the private host port can request a screenshot. Repaint an inert copy
+  // of this frame's viewport. Never ask for display, window or camera access.
+  async function screenshot() {
+    const w = window.innerWidth, h = window.innerHeight, captured = revision;
+    if (!(w>0 && h>0)) throw Error("Show the canvas in a visible view before capturing");
+    const warnings = new Set();
+    const inert = document.implementation.createHTMLDocument();
+    const root = inert.importNode(document.documentElement,true);
+    const copies = [root,...root.querySelectorAll("*")];
+    const sources = document.querySelectorAll("*");
+    const css = (el,key,value) => el.style.setProperty(key,value,"important");
+    for (let i=0; i<sources.length; i++) {
+      const el = sources[i], copy = copies[i];
+      if (!root.contains(copy)) continue;
+      if (el.matches("script,meta,link,iframe,object,embed,template")) {
+        copy.remove();
+        continue;
+      }
+      if (el.matches("[data-private]") || el.isContentEditable) {
+        const box = getComputedStyle(el);
+        copy.replaceChildren();
+        css(copy,"width",box.width);
+        css(copy,"height",box.height);
+        css(copy,"visibility","hidden");
+        warnings.add("Private content hidden");
+        continue;
+      }
+      // Form properties, bitmap pixels and scroll offsets do not survive XML
+      // serialization. Copy control states but keep unsubmitted text private.
+      if (el.matches("input,textarea")) {
+        if (el.matches("input[type=checkbox],input[type=radio]")) copy.toggleAttribute("checked",el.checked);
+        else if (el.matches("input[type=range],input[type=color]")) copy.setAttribute("value",el.value);
+        else if (!el.matches("input[type=button],input[type=submit],input[type=reset]")) {
+          copy.removeAttribute("value");
+          copy.replaceChildren();
+          if (el.value && el.getClientRects().length) {
+            copy.setAttribute("placeholder","•••");
+            warnings.add("Text fields hidden");
+          }
+        }
+      } else if (el.matches("option")) copy.toggleAttribute("selected",el.selected);
+      else if (el.matches("canvas,img") && el.getClientRects().length) {
+        const rect = el.getBoundingClientRect();
+        if (rect.right>0 && rect.bottom>0 && rect.left<w && rect.top<h) {
+          try {
+            const bitmap = document.createElement("canvas");
+            bitmap.width = Math.min(4096,Math.ceil(rect.width),el.naturalWidth || el.width);
+            bitmap.height = Math.min(4096,Math.ceil(rect.height),el.naturalHeight || el.height);
+            bitmap.getContext("2d").drawImage(el,0,0,bitmap.width,bitmap.height);
+            const png = bitmap.toDataURL();
+            if (el.matches("img")) {
+              copy.removeAttribute("srcset");
+              copy.setAttribute("src",png);
+            } else {
+              css(copy,"background-image","url("+png+")");
+              css(copy,"background-size","100% 100%");
+            }
+          } catch { warnings.add("A bitmap could not be copied"); }
+        }
+      } else if (el.matches("style") && el.sheet) {
+        // Keep runtime stylesheet edits and the current focus/hover appearance.
+        copy.textContent = Array.from(el.sheet.cssRules, r=>r.cssText).join("\n")
+          .replace(/:root\b/g,"html")
+          .replace(/:(hover|focus-visible|focus-within|focus)\b/g,"[data-gptel-$1]");
+      }
+      for (const state of ["hover","focus-visible","focus-within","focus"])
+        if (el.matches(":"+state)) copy.setAttribute("data-gptel-"+state,"");
+      if (el === document.documentElement) continue;
+      // Scrollers restart at zero in the image. Offset their children,
+      // including bare text in an overflowing transcript or pre element.
+      if ((el.scrollLeft || el.scrollTop) && el !== document.scrollingElement) {
+        for (const text of [...copy.childNodes]) if (text.nodeType===3 && text.data.trim()) {
+          const span = inert.createElement("span");
+          css(span,"position","relative");
+          css(span,"left",-el.scrollLeft+"px");
+          css(span,"top",-el.scrollTop+"px");
+          text.replaceWith(span);
+          span.append(text);
+        }
+      }
+      const style = getComputedStyle(el), parent = el.parentElement;
+      let x = -parent.scrollLeft, y = -parent.scrollTop;
+      if (parent === document.scrollingElement) x=y=0;
+      if (style.position === "sticky" && (window.scrollX || window.scrollY || x || y)) {
+        // Freeze sticky headers at their real position while retaining the
+        // layout space that they occupy in the original document.
+        const rect = el.getBoundingClientRect(), space = copy.cloneNode(false);
+        css(space,"visibility","hidden");
+        copy.before(space);
+        for (const node of [space,copy]) {
+          css(node,"width",style.width);
+          css(node,"height",style.height);
+        }
+        css(copy,"position","fixed");
+        css(copy,"margin","0");
+        css(copy,"top",rect.top+window.scrollY+"px");
+        css(copy,"left",rect.left+window.scrollX+"px");
+        continue;
+      }
+      if (style.position === "fixed") { x=window.scrollX; y=window.scrollY; }
+      if (x || y) {
+        const transform = style.transform;
+        css(copy,"transform","translate("+x+"px,"+y+"px) "+(transform==="none"?"":transform));
+      }
+    }
+    if (document.documentElement.clientWidth !== w)
+      css(root,"width",getComputedStyle(document.documentElement).width);
+    const background = getComputedStyle(document.body).backgroundColor;
+    const html = new XMLSerializer().serializeToString(root);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="'+h+
+      '" style="width:'+w+'px!important;height:'+h+'px!important;stroke:none!important;fill:black!important">'+
+      '<foreignObject x="'+(-window.scrollX)+'" y="'+(-window.scrollY)+'" width="'+w+'" height="'+h+
+      '" style="overflow:visible!important">'+html+'</foreignObject></svg>';
+    // A data URI keeps the SVG origin-clean for readback in a sandboxed frame.
+    const image = new Image();
+    image.src = "data:image/svg+xml;charset=utf-8,"+encodeURIComponent(svg);
+    const out = document.createElement("canvas");
+    try {
+      await image.decode();
+      // Bound the PNG itself, including on noisy or very large displays.
+      for (let scale=Math.min(1,4096/w,4096/h); scale>0; scale*=0.7) {
+        const width = out.width = Math.max(1,Math.floor(w*scale));
+        const height = out.height = Math.max(1,Math.floor(h*scale));
+        const ctx = out.getContext("2d");
+        ctx.fillStyle = "white";
+        ctx.fillRect(0,0,width,height);
+        ctx.fillStyle = background;
+        ctx.fillRect(0,0,width,height);
+        ctx.drawImage(image,0,0,width,height);
+        const png = out.toDataURL();
+        if (!png.startsWith("data:image/png;base64,")) throw Error("PNG encoding failed");
+        if (png.length <= 4*Math.floor(1024*1024/3))
+          return {image:png,width,height,revision:captured,warnings:[...warnings]};
+        if (width===1 && height===1) break;
+      }
+    } catch {
+      throw Error("This view could not render a screenshot. Open it in Chromium or inspect its shared state.");
+    }
+    throw Error("Screenshot exceeds 1 MiB. Try a smaller view.");
+  }
   // Local drawing geometry for the sandbox. Accessing it never registers
   // actions, writes shared data, or contacts the parent window.
   function makeInk() {
@@ -336,7 +476,7 @@ function install(state, revision, chatAvailable) {
     }),
     action(name, description, run) {
       if (typeof name !== "string" || !name || name.length>100 ||
-          /^(chat|runner)\./.test(name) || typeof description !== "string" ||
+          /^(chat|runner)\./.test(name) || name==="canvas.screenshot" || typeof description !== "string" ||
           description.length>1024 || typeof run !== "function" ||
           (!handlers.has(name) && handlers.size>=128))
         throw Error("Invalid action definition or reserved name");
@@ -350,9 +490,13 @@ function install(state, revision, chatAvailable) {
       registrations.set(name, {name, description});
     },
     call(name, args={}) {
+      if (name==="canvas.screenshot") return Promise.reject(Error("Only the host can request a screenshot"));
       return handlers.has(name) ? local(name, args) : rpc("call", {name, args});
     }
   });
+  addEventListener("DOMContentLoaded", () => send({type:"register",actions:[{
+    name:"canvas.screenshot", description:"Capture {} as a PNG of the current app viewport. Text fields and private content are hidden."
+  }]}), {once:true});
   addEventListener("error", event => report(event.message));
   addEventListener("unhandledrejection", event => report(event.reason));
   parent.postMessage("connect", "*", [port2]);
@@ -402,7 +546,9 @@ function install(state, revision, chatAvailable) {
           for (const action of data.actions) {
             if (typeof action?.name === "string" && action.name && action.name.length <= 100 &&
                 typeof action.description === "string" && action.description.length <= 1024 &&
-                !/^(chat|runner)\./.test(action.name) && (actions.has(action.name) || actions.size < 128))
+                !/^(chat|runner)\./.test(action.name) &&
+                (action.name==="canvas.screenshot" || actions.has(action.name) ||
+                 actions.size < (actions.has("canvas.screenshot") ? 129 : 128)))
               actions.set(action.name, action.description);
           }
           return;

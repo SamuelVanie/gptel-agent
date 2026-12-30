@@ -594,7 +594,11 @@ Show the response in a read-only buffer.  Do not retry failed actions."
         (active (eq t (alist-get 'active data)))
         (actions (alist-get 'actions data)))
     (unless (and (stringp client) (<= 1 (length client) 80)
-                 (vectorp actions) (<= (length actions) 128)
+                 (vectorp actions)
+                 (or (<= (length actions) 128)
+                     (and (= (length actions) 129)
+                          (= 1 (cl-count "canvas.screenshot" actions
+                                         :key (lambda (a) (alist-get 'name a)) :test #'equal))))
                  (seq-every-p
                   (lambda (item)
                     (let ((name (alist-get 'name item))

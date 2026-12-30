@@ -67,6 +67,22 @@ Use =M-x gptel-agent-canvas-disable= to withdraw the grant and close
 that chat's generated apps. Saved apps remain in the local library.
 If you opted out of automatic saving, save any new apps you want to keep first.
 
+* Ask about the current view
+
+With the view open, ask “Can you take a screenshot and explain why these
+labels overlap?” A model that accepts PNGs can use the Canvas =screenshot=
+action with the app ID, even on an older app with no custom controls.
+Canvas sends an image of the visible app area with the tool continuation.
+The host controls, other windows and desktop stay outside the capture.
+The tool result retains the app ID, dimensions, revision and any warnings.
+Canvas stores no screenshot in its library or chat text.
+
+The browser reconstructs the viewport from the live document. Text inputs
+and editable fields are masked. Mark other sensitive elements with
+=data-private=. Visible app data, including drawings, can reach the model.
+Complex CSS, video, WebGL or browser restrictions may affect the image.
+Use =inspect= and the app's read actions for exact data and hidden items.
+
 * Try a drawing
 
 In an enabled chat, try “Use the whiteboard to draw two boxes and connect
