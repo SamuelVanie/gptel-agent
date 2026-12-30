@@ -51,12 +51,13 @@ For example, after entering =/canvas=, send this request.
 #+begin_quote
 Build a one-shot board for triaging the tickets I paste below. Let me filter by
 assignee, move cards between columns and ask you to draft a response.
-Make the same filters and card moves available to you. Open the board.
+Open the board.
 #+end_quote
 
-You can now move a card yourself or ask the agent to move it. Try
-“Move ticket 42 to In progress.” You can ask directly in the chat or
-use =/use-canvas= for guidance on using the app's controls.
+Try filtering by assignee and asking “Which of the visible tickets are
+blocked?” Then ask “Move those to Review and leave my filter in place.”
+You can ask directly in the chat or use =/use-canvas= for guidance on
+using the app's controls.
 
 Alternatively run =M-x gptel-agent-canvas-enable= in the chat to grant
 the tool without inserting a skill request. A grant belongs to that
@@ -311,8 +312,14 @@ passes an advertised name and JSON arguments to =invoke= on that ID.
 Action names belong to the app and can change after a reload.
 
 - Register each meaningful operation with =gptel.action(name, description, fn)=.
-  Use the same handler for buttons and for agent actions. Include argument
-  names and types in the description. Return JSON-compatible values.
+  Use the same handler for buttons, gestures and agent actions. Include
+  argument names and types in the description. Return JSON-compatible values.
+- Provide a read-only action for what the current view shows. For example,
+  a board can report the active filter, visible and selected ticket IDs,
+  column totals and revision. The tool's =inspect= sees shared state.
+  Local selections and calculations need a connected view and an action
+  that exposes them. Let the agent look up details by ID without changing
+  the filter or disturbing the user's drafts.
 - Read =gptel.state.value= and its read-only =gptel.state.revision= together.
   Render with =gptel.state.watch(fn)= and update
   with =await gptel.state.patch({selected: id})=. Patches replace top-level

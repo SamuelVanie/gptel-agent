@@ -1,6 +1,6 @@
 ---
 name: canvas
-description: Create a new interactive HTML canvas from scratch for this discussion or for reuse across sessions.
+description: Build a new interactive HTML canvas that the user and agent can inspect and operate together, in this discussion or across sessions.
 disable-model-invocation: true
 ---
 
@@ -11,9 +11,71 @@ access. If the Canvas tool is missing, ask the user to send `/canvas`
 at the start of a new message in the intended chat with tools enabled.
 
 A Canvas is a self-contained HTML document in an Emacs-hosted sandbox.
-Use ordinary HTML controls, CSS, SVG or a 2D canvas as appropriate.
-The host supplies `window.gptel`.
-You define the data model, UI, gestures and callable actions in the document.
+The host supplies `window.gptel`. Build a polished app the user can operate
+alone and hand over to the agent at any point. A later agent with only the
+Canvas tool should be able to explain what the user sees, do the same
+meaningful work and verify the outcome without reading the HTML.
+
+## Plan both sides of each interaction
+
+Before laying out the app, walk through the user's task from first input
+to finished work, including corrections. At each step imagine the user
+stopping to ask “What am I looking at?”, “Why did this change?” or “Can
+you do that for these too?” Map each step to the facts needed to answer,
+the user control or gesture, a named agent action and an observable result.
+Cover every major operation even when the user only describes the UI.
+
+For example, on a ticket board, “Move the selected blockers to Review”
+requires reading the current selection, identifying blockers and the
+destination by ID, moving just those cards and checking their new column.
+If the user can also change the filter, reorder cards by dragging or undo
+the move, expose those operations too. Prefer a few composable actions
+with explicit targets so the agent can handle new combinations of requests.
+
+## Make the work inspectable
+
+- Keep committed work in compact shared JSON with stable IDs, labels and
+  relationships. Canvas `inspect` returns shared state and its revision.
+  It cannot see the DOM, pixels or view-local variables. Keep enough
+  structure to explain a chart point, calculation or drawing by its inputs.
+- Register a read-only action such as `app.context` for the live view.
+  Use the same data and calculations as rendering. Return the revision
+  and relevant context such as active screen, selected IDs, filters, sort,
+  visible range, effective defaults, totals, progress and errors. Explain
+  blocked actions and include the last change when it helps explain a
+  result. Reads must leave the selection, view and data untouched.
+- Make all task content reachable, including items outside the current
+  view. For large collections, return bounded summaries with IDs, counts
+  and a way to fetch the next page and exact details by ID or region.
+  Distinguish visible, selected and all items. Flag incomplete results
+  and changes of revision between pages.
+- Browser actions run in one connected view. Keep independent navigation
+  local unless views should follow each other. A selection can change
+  without a shared revision change. Resolve it to IDs before editing.
+  Keep unsent text, hover and unfinished gestures private to each view.
+
+## Give the agent the same controls
+
+Register `gptel.action(name, description, fn)` handlers at startup. Choose
+app-specific names such as `app.moveCards`. No app actions are predefined.
+Reserve `chat.` and `runner.` for the host. Describe each action's effect,
+argument object, types, units, limits, scope and result so a later agent
+can use it from `actions` alone. The host allows 128 actions, names up to
+100 characters and descriptions up to 1,024 characters.
+
+- Use the same validated function for the UI and the agent. Cover view
+  changes as well as data edits. Translate gestures into intent, e.g.
+  move by ID, destination and position. Avoid simulated clicks, arbitrary
+  code execution and raw state replacement as ways to operate the app.
+- Check IDs, values and preconditions against current data. Reject stale
+  targets with an actionable error. For bulk edits, validate the entire
+  set before committing. Await the change, then return a small JSON result
+  with affected IDs, resulting values and revision. Make destructive
+  changes reviewable or reversible. Keep user-only gestures and approvals
+  such as chat submission out of agent actions.
+- Use native controls for forms, SVG for individually selectable shapes
+  and a drawing surface for dense ink. For dragging, preview locally,
+  commit on release, handle cancellation and offer a keyboard alternative.
 
 ## Give each app its own design
 
@@ -59,24 +121,6 @@ labels, overflow and keyboard access. If you have no visual preview, review
 the HTML and CSS and say what remains unverified. If swapping the title
 would make the design fit any app, revisit the layout around the main task.
 
-## Define the interactions
-
-- Choose stable IDs and a small JSON representation for shared objects.
-  Keep unsent text, hover, camera and gestures in progress local to each
-  view. Decide explicitly whether selection should follow across views.
-- For each operation the agent should perform, define a validated function
-  and register it with `gptel.action(name, description, fn)`. Wire the
-  same function to the corresponding UI control. Use an app-specific
-  prefix such as `app.` to avoid reserved names. Describe the argument
-  object, units and limits. Return a small JSON result with affected IDs.
-  For complex content add a bounded read action for one object, region
-  or selection. Register handlers during startup so the agent can discover
-  them as soon as the view opens. No app-specific action names are predefined.
-- Use native controls for forms, SVG for individually selectable shapes
-  and a drawing surface for dense ink. For dragging, preview locally,
-  commit on release, handle cancellation and offer a keyboard alternative.
-  Make destructive changes reviewable or reversible.
-
 ## Share data and render it
 
 `gptel.state.watch(render)` calls render immediately and on each shared
@@ -93,30 +137,68 @@ win a race. On conflict preserve pending work, show the error, compare
 `gptel.state.value` and `gptel.state.revision`, then reconcile.
 Check stable IDs before retrying an addition.
 
-This intentionally unstyled example shows how a control and an agent
-share one operation. Design the actual interface for the requested task.
+In this unstyled 30-minute agenda, “How much time is left?” depends on
+defaults even when shared state is empty. “Shorten the selected part”
+also needs the local selection. Both answers come from the same function
+that drives the display.
 
 ```html
 <!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<label>Level <input type="range" min="0" max="100"></label>
+<label>Part <select>
+  <option value="demo">Demo</option>
+  <option value="questions">Questions</option>
+</select></label>
+<label>Minutes <input type="range" min="0" max="30"></label>
 <output aria-live="polite"></output>
 <script>
+  const part = document.querySelector("select");
   const slider = document.querySelector("input");
   const status = document.querySelector("output");
-  async function setLevel({value}) {
-    if (!Number.isInteger(value) || value < 0 || value > 100)
-      throw Error("Expected an integer from 0 to 100");
-    await gptel.state.patch({value});
-    return {value};
+  const valid = n => Number.isInteger(n) && n >= 0 && n <= 30;
+  let saveError;
+  function context() {
+    const {value, revision} = gptel.state;
+    const demo = valid(value.demo) ? value.demo : 20;
+    const questions = valid(value.questions) ? value.questions : 10;
+    return {revision, selected: part.value, minutes: {demo, questions},
+            remaining: 30 - demo - questions, saveError};
   }
-  gptel.action("app.setLevel", "Set {value}, an integer from 0 to 100", setLevel);
-  slider.onchange = () => setLevel({value: slider.valueAsNumber})
-    .catch(error => { status.textContent = error.message; });
-  gptel.state.watch(({value}) => {
-    slider.value = Number.isInteger(value) && value >= 0 && value <= 100 ? value : 50;
-    status.textContent = slider.value + "%";
-  });
+  function render() {
+    const {selected, minutes, remaining} = context();
+    slider.value = minutes[selected];
+    status.textContent = slider.value + " min · " + Math.abs(remaining)
+      + (remaining < 0 ? " min over" : " min left");
+    if (saveError) status.textContent += " · " + saveError;
+  }
+  function checkPart(id) {
+    if (id !== "demo" && id !== "questions") throw Error("Unknown part");
+  }
+  function selectPart({id}) {
+    checkPart(id);
+    part.value = id;
+    render();
+    return context();
+  }
+  async function setMinutes({id, minutes, revision}) {
+    checkPart(id);
+    if (!valid(minutes)) throw Error("Expected integer minutes from 0 to 30");
+    if (revision !== undefined && revision !== gptel.state.revision)
+      throw Error("Agenda changed. Read app.context again.");
+    await gptel.state.patch({[id]: minutes});
+    if (saveError) { saveError = undefined; render(); }
+    return {id, ...context()};
+  }
+  gptel.action("app.context",
+    "Read {} for selected ID, minutes by part, remaining minutes (negative if over), revision and any save error", context);
+  gptel.action("app.selectPart",
+    "Select {id} in this view (demo or questions) and return context", selectPart);
+  gptel.action("app.setMinutes",
+    "Set {id, minutes, revision?} for demo or questions, integer 0–30. Optional expected revision. Returns id and context", setMinutes);
+  part.onchange = () => selectPart({id: part.value});
+  slider.onchange = () => setMinutes({id: part.value, minutes: slider.valueAsNumber})
+    .catch(error => { saveError = error.message; render(); });
+  gptel.state.watch(render);
 </script>
 ```
 
@@ -189,14 +271,23 @@ Never send on load, during render, from an agent action or in a retry loop.
    user has no preference. The result reports the effective lifetime.
    Persistent apps save locally in plaintext. A one-shot app skips the
    Canvas library, but ordinary chat history may still include the source.
-3. Use `open` with the returned `id` to launch the new app. Check
-   `actionNames` against your controls. If registration is still pending,
-   query `actions` on the same ID for names, descriptions and errors.
-   Verify that the user and agent can perform the same operation and
-   see the same result.
-4. Never change user data just to test. If a handler fails, fix the
+3. Use `open` with the returned `id`. Compare `actionNames` with the
+   operations you planned. Check `actions` on that ID for descriptions
+   and errors, retrying if registration is pending. Use `invoke` with
+   the advertised read action and JSON-string `data` (e.g. `"{}"`).
+   Can you answer a real follow-up from the result, including on first
+   load? Check for missing context and controls across the whole app.
+4. Trace a handoff in both directions. After a user change, can the agent
+   identify the target, perform the next step by ID and read back the
+   result the UI shows? Exercise writes only on disposable test data or
+   as part of the requested work. After a timeout or conflict, read again
+   before retrying. Never change user data just to test.
+5. If a handler fails or a major operation is missing, fix the
    same app. Use `read` for the source `version`, then `edit` with unique
    `old` and replacement `new` strings in JSON-string `data`, or `update`
    with complete `html`. Pass the version you read. Verify registration
-   after reload. Report unverified behavior and the app's lifetime.
-   Never self-grant access or expose private launch URLs or keys.
+   and repeat the read after reload.
+
+Report the lifetime, any limits or unverified behavior, and an example
+question and action the user can try in chat. Never self-grant access or
+expose private launch URLs or keys.
