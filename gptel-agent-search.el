@@ -227,6 +227,12 @@ emit({'status': status, 'examined': count})
             (gptel-agent--repo-count job) 0))
     reason))
 
+(defun gptel-agent--repo-glob-line (entry)
+  "Render ENTRY exactly as counted against the Glob output limit."
+  (pcase-let ((`(,path ,kind ,link ,_) entry))
+    (format "[%s%s] %S%s\n" kind (if link " symlink" "") path
+            (if link (format " -> %S" link) ""))))
+
 (defun gptel-agent--repo-finish (job status)
   "Deliver JOB once with explicit coverage STATUS and release ownership."
   (unless (gptel-agent--repo-done job)
@@ -237,14 +243,16 @@ emit({'status': status, 'examined': count})
     (when (> (length status) 2048)
       (setq status (concat (substring status 0 2048) "…")))
     (when (equal (gptel-agent--repo-name job) "Glob")
-      (setf (gptel-agent--repo-used job) 0)
-      (dolist (entry (sort (gptel-agent--repo-entries job) #'gptel-agent--repo-newest))
-        (pcase-let* ((`(,path ,kind ,link ,_) entry)
-                     (text (format "[%s%s] %S%s\n" kind (if link " symlink" "") path
-                                   (if link (format " -> %S" link) ""))))
-          (when (<= (+ (gptel-agent--repo-used job) (length text)) (gptel-agent--repo-limit job))
-            (push text (gptel-agent--repo-output job))
-            (cl-incf (gptel-agent--repo-used job) (length text))))))
+      ;; Recheck the rendered length if printer settings changed mid-search.
+      (let ((remaining (gptel-agent--repo-limit job)))
+        (dolist (entry (sort (gptel-agent--repo-entries job) #'gptel-agent--repo-newest))
+          (let ((text (gptel-agent--repo-glob-line entry)))
+            (if (<= (length text) remaining)
+                (progn
+                  (push text (gptel-agent--repo-output job))
+                  (cl-decf remaining (length text)))
+              (cl-decf (gptel-agent--repo-count job))
+              (setq status "incomplete: output limit"))))))
     (let ((result (and (gptel-agent--repo-live-p job)
                        (concat (apply #'concat (nreverse (gptel-agent--repo-output job)))
                                (when (and (equal status "complete") (zerop (gptel-agent--repo-count job)))
@@ -316,17 +324,12 @@ emit({'status': status, 'examined': count})
               (when (equal (gptel-agent--repo-name job) "Glob")
                 (cl-incf (gptel-agent--repo-count job))
                 ;; Charge the exact rendered size before retaining more paths.
-                (pcase-let ((`(,path ,kind ,link ,_) entry))
-                  (cl-incf (gptel-agent--repo-used job)
-                           (length (format "[%s%s] %S%s\n" kind (if link " symlink" "") path
-                                           (if link (format " -> %S" link) "")))))
+                (cl-incf (gptel-agent--repo-used job) (length (gptel-agent--repo-glob-line entry)))
                 (cond ((> (gptel-agent--repo-used job) (gptel-agent--repo-limit job))
                        (pop (gptel-agent--repo-entries job))
                        (cl-decf (gptel-agent--repo-count job))
-                       (setf (gptel-agent--repo-used job) 0)
                        (gptel-agent--repo-walk-end job "incomplete: output limit"))
                       ((>= (gptel-agent--repo-count job) (gptel-agent--repo-max-results job))
-                       (setf (gptel-agent--repo-used job) 0)
                        (gptel-agent--repo-walk-end job "incomplete: result limit")))))))))))
 
 (defun gptel-agent--repo-grep-record (job record)
@@ -592,8 +595,10 @@ Guarded walkers examine one level of admitted directories in each batch."
 
 (defun gptel-agent--repo-prepare (callback name pattern path glob context depth type max-results max-entries fsm backend)
   "Validate arguments and create a NAME search without starting owned resources."
-  (gptel-agent--repo-pattern pattern (equal name "Glob"))
-  (when glob (gptel-agent--repo-pattern glob t))
+  (if (equal name "Glob")
+      (setq glob (gptel-agent--repo-pattern pattern t))
+    (gptel-agent--repo-pattern pattern)
+    (when glob (setq glob (gptel-agent--repo-pattern glob t))))
   (unless (or (null depth) (and (integerp depth) (> depth 0))) (error "depth must be an integer >= 1"))
   (unless (and (integerp context) (<= 0 context 15)) (error "context_lines must be 0..15"))
   (unless (member type '("files" "directories" "all")) (error "type must be files, directories, or all"))
@@ -606,7 +611,7 @@ Guarded walkers examine one level of admitted directories in each batch."
    :backend (or backend (gptel-agent--repo-select-backend)) :root path :regex pattern
    :check-path (and (bound-and-true-p gptel-agent-policy--active-check)
                     (file-directory-p path) gptel-agent-policy--active-check)
-   :glob (and glob (wildcard-to-regexp glob)) :context context :depth depth :type type
+   :glob glob :context context :depth depth :type type
    :max-results (gptel-agent--repo-checked-limit max-results gptel-agent-search-max-results "max_results")
    :max-entries (gptel-agent--repo-checked-limit max-entries gptel-agent-search-max-entries "max_entries")
    :limit (max 0 gptel-agent-tool-result-max-chars)
@@ -657,7 +662,7 @@ Guarded walkers examine one level of admitted directories in each batch."
 DEPTH and TYPE retain Glob semantics.  MAX-RESULTS and MAX-ENTRIES lower the
 configured limits.  FSM owns cancellation; BACKEND captures the advertised
 contract."
-  (gptel-agent--repo-start callback "Glob" pattern (or root ".") pattern 0 depth (or type "files")
+  (gptel-agent--repo-start callback "Glob" pattern (or root ".") nil 0 depth (or type "files")
                            max-results max-entries fsm backend))
 
 (defun gptel-agent--grep (callback regex path &optional glob context depth max-results max-entries fsm backend)
