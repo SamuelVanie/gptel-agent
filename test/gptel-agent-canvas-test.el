@@ -23,12 +23,13 @@
                 (lambda (_) (ert-fail "Unexpected browser launch")))
                ((symbol-function 'gptel-canvas-http-stop) #'ignore))
        (with-temp-buffer
+         (funcall gptel-agent-workers-test--mode)
          (setq-local gptel-mode t gptel-use-tools t
                      gptel-prompt-transform-functions '(gptel-agent--localize-skill-tool)
                      gptel-tools (list (gptel-get-tool "Skill")))
          ,@body))))
 
-(ert-deftest gptel-agent-canvas-manual-completion-only ()
+(ert-deftest gptel-agent-canvas-manual-completion ()
   (gptel-agent-canvas-test--chat
     (let ((gptel-agent-canvas-enabled nil))
       (dolist (name '("canvas" "use-canvas"))
@@ -65,7 +66,7 @@
       (should (equal (buffer-string) (format "Use the Skill tool to load %S." name)))
       (gptel-agent-canvas-disable)
       (should-not gptel-agent-canvas--grant)
-      (should-not (memq #'gptel-agent-canvas--localize gptel-prompt-transform-functions)))
+      (should (equal gptel-prompt-transform-functions '(gptel-agent--localize-skill-tool))))
     (setq-local gptel-agent--child-chat-p t)
     (should-error (gptel-agent-canvas-enable) :type 'user-error)))
 
@@ -88,6 +89,163 @@
             (should (equal (buffer-string) (format "Use the Skill tool to load %S." name)))
             (should (string-search "Personal instructions." (gptel-agent--get-skill name)))
             (should-not gptel-agent-canvas--grant)))))))
+
+(defmacro gptel-agent-canvas-test--send (&rest body)
+  "Capture ordinary interactive chat sends, including their serialized tools."
+  (declare (indent 0))
+  `(gptel-agent-canvas-test--chat
+     (setq-local gptel-backend (gptel-make-openai "canvas-send" :host "example.invalid"
+                                                  :key "unused" :models '(test))
+                 gptel-model 'test gptel-use-curl t gptel-stream nil
+                 gptel-prompt-prefix-alist '((fundamental-mode . "@user\n")))
+     (let ((gptel-post-response-functions nil) (gptel-post-request-hook nil)
+           (gptel-pre-response-hook nil) fsm)
+       (cl-letf (((symbol-function 'gptel--update-status) #'ignore)
+                 ((symbol-function 'gptel--url-get-response)
+                  (lambda (&rest _) (ert-fail "Unexpected URL transport")))
+                 ((symbol-function 'gptel-curl-get-response)
+                  (lambda (request)
+                    (gptel--json-encode (plist-get (gptel-fsm-info request) :data))
+                    (unless (plist-get (gptel-fsm-info request) :callback)
+                      (setf (gptel-fsm-info request)
+                            (plist-put (gptel-fsm-info request) :callback #'gptel--insert-response)))
+                    (setq fsm request)))
+                 ((symbol-function 'yes-or-no-p)
+                  (lambda (&rest _) (ert-fail "Unexpected Canvas prompt"))))
+         ,@body))))
+
+(ert-deftest gptel-agent-canvas-slash-sends-with-and-without-skill ()
+  (dolist (with-skill '(nil t))
+    (dolist (complete '(nil t))
+      (dolist (name '("canvas" "use-canvas"))
+        (gptel-agent-canvas-test--send
+          (unless with-skill (setq-local gptel-tools nil))
+          (insert "@user\n" "/" (if complete (substring name 0 -2) name))
+          (when complete
+            (let ((completion-at-point-functions '(gptel-agent-skill-capf)))
+              (completion-at-point)))
+          (insert " Draw two boxes")
+          (let ((original (buffer-string)))
+            (call-interactively #'gptel-send)
+            (should (equal original (buffer-string))))
+          (let* ((info (gptel-fsm-info fsm))
+                 (data (plist-get info :data))
+                 (message (plist-get (car (last (append (plist-get data :messages) nil))) :content)))
+            (should (gptel-agent-canvas--current))
+            (should (eq fsm (gptel-agent-canvas--grant-request gptel-agent-canvas--grant)))
+            (should (gptel-agent--find-builtin-tool "Canvas" (plist-get info :tools)))
+            (should (seq-some (lambda (item)
+                                (equal "Canvas" (map-nested-elt item '(:function :name))))
+                              (plist-get data :tools)))
+            (should (string-search "Canvas tool" message))
+            (should (string-suffix-p "Draw two boxes" message))
+            (should (eq with-skill (and (string-search "Skill tool" message) t)))
+            (should-not (gptel-agent--find-builtin-tool "Canvas" gptel-tools))
+            (should-not (gptel-canvas-list))))))))
+
+(ert-deftest gptel-agent-canvas-plain-whiteboard-asks-once-before-granting ()
+  (dolist (accept '(nil t))
+    (gptel-agent-canvas-test--send
+      (insert "@user\nPlease use the whiteboard to draw two boxes")
+      (let ((asked 0))
+        (cl-letf (((symbol-function 'yes-or-no-p)
+                   (lambda (question)
+                     (should (string-search "Canvas" question))
+                     (cl-incf asked) accept)))
+          (call-interactively #'gptel-send))
+        (should (= asked 1)))
+      (should (eq accept (and (gptel-agent-canvas--current) t)))
+      (should (eq accept (and (gptel-agent--find-builtin-tool
+                               "Canvas" (plist-get (gptel-fsm-info fsm) :tools)) t)))
+      (when accept
+        (gptel-agent-workers-test--answer fsm "Ready")
+        (goto-char (point-max))
+        (insert "Add a mark to the whiteboard")
+        (call-interactively #'gptel-send)
+        (should (gptel-agent--find-builtin-tool "Canvas" (plist-get (gptel-fsm-info fsm) :tools)))))))
+
+(ert-deftest gptel-agent-canvas-bare-command-with-inherited-transforms ()
+  (gptel-agent-canvas-test--send
+    (setq-local gptel-prompt-transform-functions '(t))
+    (insert "@user\n/use-canvas")
+    (call-interactively #'gptel-send)
+    (let ((info (gptel-fsm-info fsm)))
+      (should (gptel-agent--find-builtin-tool "Canvas" (plist-get info :tools)))
+      (should (string-search "whiteboard" (gptel-agent-workers-test--data fsm)))
+      (should (gptel-agent--find-builtin-tool "Skill" (plist-get info :skill-base-tools)))
+      (should-not (gptel-agent--find-builtin-tool "Canvas" (plist-get info :skill-base-tools))))
+    (gptel-agent-canvas-disable)
+    (should (equal gptel-prompt-transform-functions '(t)))))
+
+(ert-deftest gptel-agent-canvas-org-command-survives-saved-metadata-and-context ()
+  (dolist (prefix '("@user\n" "*** "))
+    (let ((gptel-agent-workers-test--mode #'org-mode))
+      (gptel-agent-canvas-test--send
+        (setq-local gptel-tools nil
+                    gptel-prompt-prefix-alist (list (cons 'org-mode prefix))
+                    gptel-prompt-transform-functions
+                    (list (lambda ()
+                            (goto-char (point-min))
+                            (insert "Context: Use the Skill tool to load \"canvas\".\n"))))
+        (insert ":PROPERTIES:\n:GPTEL_MODEL: test\n:END:\n* Topic\n" prefix "/use-canvas")
+        (call-interactively #'gptel-send)
+        (let* ((data (plist-get (gptel-fsm-info fsm) :data))
+               (text (plist-get (car (last (append (plist-get data :messages) nil))) :content)))
+          (should (string-search "Context: Use the Skill tool to load \"canvas\"." text))
+          (should (string-search "Use the Canvas tool" text))
+          (should (string-search "whiteboard" text))
+          (should-not (string-search "/use-canvas" text)))))))
+
+(ert-deftest gptel-agent-canvas-private-and-revoked-requests-stay-tool-free ()
+  (gptel-agent-canvas-test--send
+    (gptel-agent-canvas-enable)
+    (insert "/use-canvas")
+    (cl-flet ((no-canvas (request)
+                (should-not (gptel-agent--find-builtin-tool
+                             "Canvas" (plist-get (gptel-fsm-info request) :tools)))))
+      (no-canvas (gptel-request nil :dry-run t))
+      (no-canvas (gptel-request "Private summary"))
+      (no-canvas (gptel-request nil))
+      (should-not (gptel-agent-canvas--grant-request gptel-agent-canvas--grant))
+      (setq-local gptel-prompt-transform-functions
+                  (list (lambda (request)
+                          (with-current-buffer (plist-get (gptel-fsm-info request) :buffer)
+                            (gptel-agent-canvas-disable)
+                            (gptel-agent-canvas-enable)))))
+      (gptel-send)
+      (no-canvas fsm)
+      (should-not (gptel-agent-canvas--grant-request gptel-agent-canvas--grant)))))
+
+(ert-deftest gptel-agent-canvas-typed-shadowing-skill-never-grants-access ()
+  (gptel-agent-canvas-test--send
+    (ert-with-temp-directory directory
+      (let ((gptel-agent-skill-dirs (list directory)))
+        (with-temp-file (expand-file-name "SKILL.md" directory)
+          (insert "---\nname: use-canvas\ndescription: Personal skill\n"
+                  "disable-model-invocation: true\n---\nPersonal instructions."))
+        (insert "/use-canvas Draw on the whiteboard")
+        (call-interactively #'gptel-send)
+        (should-not gptel-agent-canvas--grant)
+        (should-not (gptel-agent--find-builtin-tool "Canvas" (plist-get (gptel-fsm-info fsm) :tools)))))))
+
+(ert-deftest gptel-agent-canvas-command-only-in-a-fresh-interactive-prompt ()
+  (dolist (draft '("Explain /use-canvas" "/use-canvas/file" "/use-canvas-extra"
+                   "/Canvas" "`/use-canvas`" "What is a whiteboard?" "Other text\n/use-canvas"))
+    (gptel-agent-canvas-test--send
+      (insert "/use-canvas" (propertize "Use the whiteboard" 'gptel 'response)
+              "\n@user\n" draft)
+      (call-interactively #'gptel-send)
+      (should-not gptel-agent-canvas--grant)))
+  (gptel-agent-canvas-test--send
+    (insert "/use-canvas")
+    (gptel-send)
+    (should-not gptel-agent-canvas--grant))
+  (gptel-agent-canvas-test--send
+    (insert "/use-canvas")
+    (setq-local gptel-agent-session--sent-end (point-marker))
+    (insert " More history")
+    (call-interactively #'gptel-send)
+    (should-not gptel-agent-canvas--grant)))
 
 (ert-deftest gptel-agent-canvas-request-local-tool-and-chat-roundtrip ()
   (gptel-agent-canvas-test--chat
@@ -566,6 +724,8 @@
            (launches 0) app result)
       (with-temp-buffer
         (setq-local gptel-use-tools t)
+        (let ((prompt (current-buffer)))
+          (with-current-buffer owner (gptel-agent-canvas--prepare prompt)))
         (gptel-agent-canvas--localize fsm)
         (let ((tool (gptel-agent--find-builtin-tool "Canvas" gptel-tools)))
           (should (seq-contains-p (plist-get (car (gptel-tool-args tool)) :enum) "whiteboard"))

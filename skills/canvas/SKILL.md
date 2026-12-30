@@ -7,8 +7,8 @@ disable-model-invocation: true
 ## Design a new canvas
 
 Use this guide when the user asks for a new app. Loading it grants no
-access. If the Canvas tool is missing, ask the user to accept the
-`/canvas` completion in the intended chat.
+access. If the Canvas tool is missing, ask the user to send `/canvas`
+at the start of a new message in the intended chat with tools enabled.
 
 A Canvas is a self-contained HTML document in an Emacs-hosted sandbox.
 Use ordinary HTML controls, CSS, SVG or a 2D canvas as appropriate.

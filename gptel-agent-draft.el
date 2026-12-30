@@ -513,10 +513,7 @@ a live whiteboard belonging to the chosen chat."
     (unless (and info (eq (plist-get info :buffer) chat)
                  (eq fsm (buffer-local-value 'gptel--fsm-last chat))
                  (not (plist-get info :in-place))
-                 (memq #'gptel--handle-post-insert
-                       (alist-get 'DONE (if-let* ((gate (gptel-agent--workers-for fsm)))
-                                            (gptel-agent--workers-handlers gate)
-                                          (gptel-fsm-handlers fsm)))))
+                 (gptel-agent-session--chat-request-p fsm))
       (user-error "No active interactive turn in this chat"))
     (when (eq kind 'steer)
       (unless (and (fboundp 'gptel-send--steer)

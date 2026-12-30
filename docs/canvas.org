@@ -25,14 +25,28 @@ GnuTLS and a modern browser. Native Emacs canvas image support is optional.
 
 The setting offers two manual skills. It does not open a port or give a
 model access. In a main gptel chat or an interactive managed discussion
-with tools enabled, accept the completion for the skill you want.
+with tools enabled, accept a completion or type the command at the start
+of a new message and send it with =M-x gptel-send=. Both work in an
+ordinary gptel chat, even without the Agent preset or the Skill tool.
 
 - [[file:../skills/canvas/SKILL.md][=/canvas=]] helps the agent build a new interactive app. Specify whether
   you want a one-shot app or one you can reopen across sessions.
-- [[file:../skills/use-canvas/SKILL.md][=/use-canvas=]] helps the agent find and operate an existing app, including
-  one you created together earlier.
+- [[file:../skills/use-canvas/SKILL.md][=/use-canvas=]] helps the agent operate an existing app or use the shared
+  whiteboard. Sent alone, it asks the agent to list the chat's apps and
+  open a whiteboard if there are none.
 
-For example, after accepting =/canvas=, send this request.
+Try =/use-canvas Draw a blue arrow and handwrite Hello below it.= You can
+also send “Please use the whiteboard to draw a blue arrow.” If Canvas is
+off in this chat, Emacs offers to enable it before sending the request.
+Declining sends the text without granting access. Follow-up requests in
+the same chat can refer to the drawing directly.
+
+Only a leading command in a fresh, directly submitted message enables
+Canvas through typing. Quoted examples, selected regions, conversation
+history and messages from other agents cannot grant access. A personal
+or project skill with the same name keeps its usual behavior.
+
+For example, after entering =/canvas=, send this request.
 
 #+begin_quote
 Build a one-shot board for triaging the tickets I paste below. Let me filter by
@@ -42,7 +56,7 @@ Make the same filters and card moves available to you. Open the board.
 
 You can now move a card yourself or ask the agent to move it. Try
 “Move ticket 42 to In progress.” You can ask directly in the chat or
-accept =/use-canvas= for guidance on using the app's controls.
+use =/use-canvas= for guidance on using the app's controls.
 
 Alternatively run =M-x gptel-agent-canvas-enable= in the chat to grant
 the tool without inserting a skill request. A grant belongs to that

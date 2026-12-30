@@ -4,6 +4,10 @@
 
 ** Saved Canvas apps
 
+- Type or complete =/use-canvas= to operate an app or draw on a shared
+  whiteboard. Direct whiteboard requests can also prompt for access.
+  The agent can open a first board and reuse it across turns, including
+  in ordinary gptel chats without the Skill tool.
 - Generated apps and whiteboards save HTML and shared data locally in
   plaintext by default. Set =gptel-agent-canvas-auto-save= to =nil= to
   keep new apps temporary until you explicitly save them.

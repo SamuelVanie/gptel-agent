@@ -147,9 +147,10 @@ Set user-invocable to true for main presets.  Other definitions are workers."
 
 (defcustom gptel-agent-canvas-enabled nil
   "Offer /canvas for authoring and /use-canvas for existing browser apps.
-Accept either bundled completion or run `gptel-agent-canvas-enable' in an
-interactive chat to grant Canvas tools to that chat.  Loading either skill
-alone never grants tools.  See also `gptel-agent-canvas-disable'."
+Accept a bundled completion, send a leading slash command, or run
+`gptel-agent-canvas-enable' in an interactive chat to grant Canvas there.
+A direct whiteboard request offers to enable Canvas.  Loading a skill
+alone never grants access.  See also `gptel-agent-canvas-disable'."
   :type 'boolean
   :group 'gptel-agent)
 
@@ -978,6 +979,78 @@ requiring `gptel-agent-update'."
     (message "Skills updated: %s enabled."
              (length selected))))
 
+(defconst gptel-agent--canvas-command-regexp
+  (rx (group "/" (group (or "canvas" "use-canvas"))) (or space buffer-end))
+  "Leading Canvas command with its name in group two.")
+
+(defun gptel-agent--canvas-command-p (name)
+  "Whether NAME resolves to a bundled manual Canvas command."
+  (let ((skill (assoc name (gptel-agent--ensure-skills 'completion))))
+    (and (gptel-agent--manual-skill-p skill)
+         (gptel-agent--bundled-canvas-skill-p name (cadr skill)))))
+
+(defun gptel-agent--canvas-skip-prefix (prefix)
+  "Skip chat PREFIX and leading Org metadata at the start of a user turn."
+  (skip-chars-forward " \t\r\n")
+  (let ((prompt (unless (string-empty-p prefix) (regexp-quote prefix))))
+    ;; The default Org prompt itself looks like a heading.
+    (when (derived-mode-p 'org-mode)
+      (while (and (not (and prompt (looking-at-p prompt)))
+                  (or (looking-at (rx bol (+ "*") blank (* nonl) eol))
+                      (and (boundp 'org-property-drawer-re) (looking-at org-property-drawer-re))))
+        (goto-char (match-end 0))
+        (skip-chars-forward " \t\r\n")))
+    (when (and prompt (looking-at prompt))
+      (goto-char (match-end 0))
+      (skip-chars-forward " \t\r\n"))))
+
+(defun gptel-agent--whiteboard-request-p ()
+  "Whether the draft from point suggests offering whiteboard access."
+  (let ((case-fold-search t))
+    (and (not (eq (char-after) ?/))
+         (save-excursion (re-search-forward (rx word-start "whiteboard" word-end) nil t))
+         (re-search-forward
+          (rx word-start (or "use" "open" "draw" "write" "handwrite" "sketch"
+                             "add" "put" "show" "inspect" "interact") word-end)
+          nil t))))
+
+(defun gptel-agent--canvas-input ()
+  "Return the leading slash command name or `whiteboard' for a direct request.
+Only inspect the unsent part of the chat up to the normal send position."
+  (let ((start (or (gptel-agent-session--history-end) (point-min)))
+        (end (gptel--at-word-end (point)))
+        (case-fold-search nil))
+    (when (< start end)
+      (save-excursion
+        (save-restriction
+          (narrow-to-region start end)
+          (goto-char start)
+          (gptel-agent--canvas-skip-prefix (gptel-prompt-prefix-string))
+          (unless (text-property-not-all (point) end 'gptel nil)
+            (cond ((looking-at gptel-agent--canvas-command-regexp)
+                   (match-string-no-properties 2))
+                  ((gptel-agent--whiteboard-request-p) 'whiteboard))))))))
+
+(defun gptel-agent--canvas-before-send (&optional arg)
+  "Offer Canvas before the user submits a fresh draft with `gptel-send'.
+Skip prefix operations with ARG and programmatic sends, including messages
+from apps and other discussions.  Never authorize from a transformed prompt."
+  (when (and gptel-agent-canvas-enabled gptel-mode (not arg)
+             (called-interactively-p 'any) (not (use-region-p))
+             (not (buffer-narrowed-p)) (not (bound-and-true-p gptel-agent-canvas--grant)))
+    (pcase (gptel-agent--canvas-input)
+      ((and name (pred stringp))
+       (when (gptel-agent--canvas-command-p name) (gptel-agent-canvas-enable)))
+      ('whiteboard
+       (when (and gptel-use-tools (gptel-agent--canvas-available-p)
+                  (require 'gptel-agent-canvas)
+                  (gptel-agent-canvas--chat-p (current-buffer))
+                  (yes-or-no-p (format "Enable Canvas in %s to use the whiteboard? "
+                                        (buffer-name))))
+         (gptel-agent-canvas-enable))))))
+
+(advice-add 'gptel-send :before #'gptel-agent--canvas-before-send '((depth . 50)))
+
 (defun gptel-agent-skill-capf ()
   "Complete /skill references to manually invoked skills at point.
 Candidates include the slash so automatic completion can start at /.
@@ -1012,8 +1085,7 @@ instructions and allowed-tools are loaded only when the model calls Skill."
                   (lambda (name status)
                     (when (and (memq status '(finished sole)) (assoc name skills)
                                (equal (buffer-substring-no-properties start (point)) name))
-                      ;; Grant only on accepting our own completion.  A personal
-                      ;; skill with the same name is an ordinary manual skill.
+                      ;; Personal skills with these names remain ordinary skills.
                       (when (gptel-agent--bundled-canvas-skill-p
                              (substring name 1) (cadr (assoc name skills)))
                         (gptel-agent-canvas-enable))

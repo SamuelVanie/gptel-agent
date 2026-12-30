@@ -7,8 +7,8 @@ disable-model-invocation: true
 ## Find the user's canvas
 
 Use the Canvas tool for the requested operation. Loading this guide grants
-no access. If Canvas is missing, ask the user to accept the `/use-canvas`
-completion in the intended chat.
+no access. If Canvas is missing, ask the user to send `/use-canvas` at
+the start of a new message in the intended chat with tools enabled.
 
 1. Honor the ID in the user's message, draft selection or app request.
    For a drawing request without an ID, call `{"action":"whiteboard"}`.

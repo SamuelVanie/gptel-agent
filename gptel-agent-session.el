@@ -171,14 +171,17 @@ attachments, hooks, runtime agent snapshots and approval scopes are excluded.")
   "Return the current session's generated title or buffer-name fallback."
   (or gptel-agent-session--title (buffer-name)))
 
+(defun gptel-agent-session--chat-request-p (fsm)
+  "Whether FSM inserts a response into an interactive conversation."
+  (and (gptel-fsm-p fsm)
+       (memq #'gptel--handle-post-insert
+             (alist-get 'DONE (if-let* ((gate (gptel-agent--workers-for fsm)))
+                                  (gptel-agent--workers-handlers gate)
+                                (gptel-fsm-handlers fsm))))))
+
 (defun gptel-agent-session--sent-position (fsm)
   "Return FSM's submitted prompt end in this chat, or nil before dispatch."
-  (when (and (gptel-fsm-p fsm)
-             (memq #'gptel--handle-post-insert
-                   (alist-get 'DONE
-                              (if-let* ((gate (gptel-agent--workers-for fsm)))
-                                  (gptel-agent--workers-handlers gate)
-                                (gptel-fsm-handlers fsm)))))
+  (when (gptel-agent-session--chat-request-p fsm)
     (let* ((info (gptel-fsm-info fsm)) (position (plist-get info :position)))
       (when (and (eq (plist-get info :buffer) (current-buffer))
                  (markerp position) (eq (marker-buffer position) (current-buffer))
