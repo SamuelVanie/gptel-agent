@@ -1,0 +1,99 @@
+#+title: Edit Canvas HTML and review an Org dependency graph
+
+[[file:canvas.org][Canvas setup and saved apps]] · [[file:../README.org][gptel-agent]]
+
+Both workflows run locally in Emacs. No chat, model request or agent
+grant is needed. Keep the =canvas/= directory beside the Lisp files.
+Use a browser or set =gptel-canvas-display= to =xwidget= for WebKit.
+
+* Edit a live app
+
+Run =M-x gptel-canvas-edit-source= and choose a generated app or whiteboard.
+For a saved app that is closed, first use =M-x gptel-canvas-open-saved=.
+The editor opens an =html-mode= buffer with the current source version
+in the header. Picking the same app again returns to your draft.
+
+| Key | Command | Effect |
+|-----+---------+--------|
+| =C-c C-d= | =gptel-canvas-edit-diff= | Compare the latest live HTML with the entire draft in Diff mode. |
+| =C-c C-p= | =gptel-canvas-edit-preview= | Run the draft in a separate, temporary Canvas. |
+| =C-c C-c= | =gptel-canvas-edit-apply= | Replace the live HTML if the source version still matches. |
+| =C-c C-r= | =gptel-canvas-edit-revert= | Reload the latest live HTML after confirming any discarded edits. |
+
+Preview starts with empty state and no chat owner or Emacs actions.
+The original app's data and grants stay private. A preview can use
+its own JavaScript actions and state. Each new preview revokes the
+previous one. Applying, reverting or killing the editor also disconnects
+the preview. Keep any credentials out of HTML.
+
+Apply keeps the live data, including updates made since editing began.
+Changing the HTML revokes extra grants such as Runner access. The app
+keeps its existing owner and base operations. Review code before applying
+it. A saved app records the change in its version history. For a temporary
+app, use =M-x gptel-canvas-save= to keep it.
+
+If someone else changes the HTML, Apply leaves your draft intact.
+Compare with =C-c C-d=, copy the changes you want, reload with =C-c C-r=
+and reapply those edits. Reloading the editor affects only the draft.
+To restore both source and data from a saved checkpoint, use
+=M-x gptel-canvas-revert= on the live app.
+
+* Graph a selection from one Org buffer
+
+Try this in an ordinary Org buffer.
+
+#+begin_example
+,* TODO Write the brief
+,* TODO Review the brief
+,* TODO Publish the release
+#+end_example
+
+1. Select the three complete heading lines and run =M-x gptel-canvas-org-graph=.
+   Emacs asks before adding any missing =ID= properties. The changes
+   stay unsaved in the Org buffer.
+2. Drag “Review the brief” onto “Write the brief”. The arrow points
+   from the task to its prerequisite. You can also pick *Heading* and
+   *Depends on* and press *Add dependency*. Repeat to propose removing it.
+3. Review the property diff in Emacs and answer =yes= to apply it or
+   =no= to keep the graph unchanged. Press Escape during a drag to cancel.
+4. Drag a task to empty space to propose a position. Approve the diff.
+   Save the Org file normally. Selecting the headings again reads their
+   IDs, dependency links and saved positions.
+
+A graph accepts 2–80 complete, visible headings from the active region,
+including visible subheadings. Folded descendants and partially selected
+lines stay out. Use short titles (up to 512 characters) and unique,
+single-word IDs (up to 128 characters). The browser receives IDs, titles,
+TODO keywords, positions and dependencies within the selection. A link
+with a description contributes its label. A bare link may show its target.
+Bodies, tags, unrelated properties and outside dependencies stay in Emacs.
+
+The graph uses two local properties. =GPTEL_DEPENDS_ON= holds space-separated
+Org IDs. =GPTEL_CANVAS_XY= holds the top-left coordinates in pixels. They
+describe this graph only. They do not enforce TODO ordering. Unselected
+dependencies survive edits. Use normal Emacs undo to reverse a change.
+
+The two browser operations, =org.dependency= and =org.position=, propose
+one change at a time. Emacs checks the displayed generation, the original
+heading markers, the live IDs and the graph properties before and after
+review. If you edit a heading or undo a change in Org, reselect the region
+and run the command again. Reselecting disconnects the previous graph for
+that buffer. Killing the source buffer, leaving Org mode or running
+=M-x gptel-canvas-stop= revokes the graph. The graph stays out of the
+saved Canvas library.
+
+* Use Canvas without loading Agent
+
+With the package on =load-path=, evaluate these forms in Emacs to try
+a small example. The example is temporary until explicitly saved.
+
+#+begin_src emacs-lisp
+(require 'gptel-canvas-edit)
+(require 'gptel-canvas-org)
+(gptel-canvas-edit-source
+ (gptel-canvas-create :title "Local example"
+                      :html "<h1>Review</h1><p>First draft</p>"))
+#+end_src
+
+Change the heading, preview it and apply. Use =M-x gptel-canvas-open=
+to see the live example. Switch to an Org buffer to try the graph.
