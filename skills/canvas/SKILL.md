@@ -40,13 +40,9 @@ libraries, browser storage, credentials, command execution or second server.
    the revision at submission. Another view can change state during either
    operation. On conflict, show the error, preserve the draft and reconcile
    with the refreshed state. Render untrusted text with `textContent`.
-4. For drawing, share strokes as inspectable records with points, colors,
-   widths and stable IDs. Represent other meaningful user input as data too.
-   Register actions for adding, editing and undoing marks. If the user
-   already opened `M-x gptel-agent-canvas-whiteboard`, invoke `board.inspect`
-   to summarize marks or inspect a specific mark by id. Use `board.stroke`,
-   `board.label`, and `board.undo` on the same 1200×720 drawing, with the
-   origin at top left. Patch `answer` for text replies. Keep `marks` intact.
+4. Keep meaningful input as structured records with stable IDs. Expose a
+   bounded way to read just the current selection. Store shared content
+   separately from each view's camera, in-progress gestures and unsent text.
 
 ```html
 <button id="pick">Select T-12</button><output id="selected"></output>
@@ -86,6 +82,39 @@ data, reload views and revoke extra Runner access. Check that the updated
 app handles existing data, that the view reconnects and that the expected
 actions register. Do not copy launch URLs, keys or full HTML into replies.
 
+## Work on the user's whiteboard
+
+Use the board the user opened with `M-x gptel-agent-canvas-whiteboard`.
+Check its advertised actions first. Saved boards can still run an earlier
+version of the drawing tools. Use `invoke` for the following operations.
+
+- If the user refers to a selection, read `board.inspect` with
+  `{"selected":true}`. For an Emacs draft with mark IDs, prefer those IDs
+  over a possibly newer selection. Check `revision` before acting on a
+  snapshot. If a target is gone or changed, clarify before replacing it.
+- Read one exact mark with `{"id":"MARK_ID"}`. Region queries accept
+  `{"region":{"x":80,"y":120,"x2":360,"y2":260}}`. A page summarizes
+  up to 20 marks. Pass `next` as `offset` with the same filters and
+  `revision` for the next page. Start over if the board changed.
+- Coordinates use the 1200×720 board, origin at top left, regardless of
+  zoom. For example, to draw a blue arrow use the following tool arguments.
+
+  ```json
+  {"action":"invoke","id":"APP_ID","name":"board.arrow","data":"{\"x\":80,\"y\":100,\"x2\":180,\"y2\":130,\"color\":\"blue\"}"}
+  ```
+
+- `board.shape` takes the same fields plus `kind` (rect, ellipse, line or
+  arrow). Use `board.label` with x, y and text, or `board.stroke` with
+  points. Colors are chalk, lime, orange and blue. Remember returned IDs.
+- To show a detail on request use `board.select` with `ids` or `region`,
+  then `board.fit` with `{"selected":true}`. Pan, zoom and selection are
+  local to the receiving view. Avoid moving the user's view unsolicited.
+- Use `board.erase` with an exact id for requested removal. `board.undo`
+  and `board.redo` operate on named edits in the current view, separately
+  from the user's toolbar history. Pass the expected id when known. After
+  a conflict or timeout, inspect before retrying. Never replace the whole
+  marks array to change one item. Patch only `answer` for a text reply.
+
 ## Collaborate
 
 - Use `invoke` with `name` and JSON **string** `data`, e.g.
@@ -102,14 +131,22 @@ actions register. Do not copy launch URLs, keys or full HTML into replies.
 - Apps also run standalone. When `gptel.chatAvailable === false`, keep
   local interactions available and replace chat controls with a hint to
   run `M-x gptel-agent-canvas-attach` in a chat.
-- For AI assistance, provide an explicit user control calling
+- Prefer **Add to draft** when the user may want to annotate a selection
+  or continue typing while a turn is running. On a user click call
+  `await gptel.call("chat.draft", {message, revision:gptel.state.revision})`.
+  Put a bounded summary of selected data in `message`. For whiteboards
+  only, also pass `ids` (up to 20 mark IDs) and optionally a user-selected
+  PNG crop in `image`. A successful call means Emacs accepted a draft.
+  The user decides whether to send, steer or queue it. Keep their input on
+  rejection. Never fall back to an immediate send.
+- For an explicit **Ask now** control use
   `await gptel.call("chat.send", {message})` with up to 4096 characters.
   Include the desired result key or action. Emacs shows the message for
   approval and submits it to the original idle discussion. Preserve edits
   made while waiting for approval. Acknowledgment only means submitted.
   Return the actual answer via Canvas patch or invoke
-  on the app ID supplied in the chat. Never trigger chat.send on load,
-  in a loop, or from the agent's own tool call.
+  on the app ID supplied in the chat. Never trigger chat.send or chat.draft
+  on load, in a loop, or from the agent's own tool call.
 - If a user explicitly chooses to attach an image, `chat.send` can accept
   `image` as a PNG data URL up to 1 MiB decoded and 4096 pixels per side.
   Leave it out by default. This requires model PNG support and approval in
