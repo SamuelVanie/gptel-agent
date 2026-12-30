@@ -713,6 +713,63 @@
           (should-error (gptel-agent-canvas-whiteboard t) :type 'user-error)
           (should (= 3 (length (gptel-canvas-list)))))))))
 
+(ert-deftest gptel-agent-canvas-use-canvas-tolerates-filled-optional-fields ()
+  (gptel-agent-canvas-test--send
+    (setq-local gptel-backend (gptel-make-openai-responses "canvas-responses"
+                                                           :key "unused" :models '(test))
+                gptel-confirm-tool-calls nil)
+    (insert "@user\n/use-canvas Handwrite Hello")
+    (call-interactively #'gptel-send)
+    (let ((poll '((client . "tab")
+                  (actions . [((name . "board.inspect") (description . "Read"))
+                              ((name . "board.handwrite") (description . "Add pen lettering"))])))
+          app)
+      (cl-letf (((symbol-function 'gptel-canvas-open)
+                 (lambda (board) (setq app board) (gptel-canvas--poll board poll))))
+        ;; Some providers fill every field of the shared tool schema.
+        (gptel-agent-workers-test--tool
+         fsm "Canvas" '(:action "whiteboard" :id "" :title "" :html "" :name "" :data ""
+                        :revision 0 :version 0 :lifetime "persistent")))
+      (should app)
+      (should-not (gptel-canvas-saved-file app))
+      (let ((id (gptel-canvas-id app)))
+        (should (string-search id (gptel-agent-workers-test--data fsm)))
+        (gptel-agent-workers-test--tool
+         fsm "Canvas" (list :action "actions" :id id :lifetime "one-shot"))
+        (should (string-search "Add pen lettering" (gptel-agent-workers-test--data fsm)))
+        (gptel-agent-workers-test--tool
+         fsm "Canvas" (list :action "invoke" :id id :name "board.handwrite"
+                            :data "{\"x\":20,\"y\":30,\"text\":\"Hello\"}" :lifetime "persistent"))
+        (let ((request (alist-get 'request (gptel-canvas--poll app poll))))
+          (should (equal (alist-get 'name request) "board.handwrite"))
+          (should (equal (alist-get 'args request) '((x . 20) (y . 30) (text . "Hello"))))
+          (gptel-canvas--api id (gptel-canvas-secret app)
+                             `((method . "result") (version . 1) (client . "tab")
+                               (id . ,(alist-get 'id request)) (result . ((id . "mark-1"))))))
+        (should (string-search "mark-1" (gptel-agent-workers-test--data fsm)))
+        (should-not (gptel-canvas-saved-file app))
+        (gptel-agent-workers-test--answer fsm "Done")))))
+
+(ert-deftest gptel-agent-canvas-create-uses-chat-default-for-empty-lifetime ()
+  (ert-with-temp-directory gptel-canvas-directory
+    (gptel-agent-canvas-test--send
+      ;; Anthropic can supply a literal :null in the parsed tool input.
+      (setq-local gptel-backend (gptel-make-anthropic "canvas-anthropic"
+                                                      :key "unused" :models '(test))
+                  gptel-confirm-tool-calls nil)
+      (insert "@user\n/canvas Make a demo")
+      (call-interactively #'gptel-send)
+      (dolist (save '(nil t))
+        (setq-local gptel-agent-canvas-auto-save save)
+        (dolist (lifetime '("default" :null ""))
+          (gptel-agent-workers-test--tool
+           fsm "Canvas" (list :action "create" :title "Demo" :html "<p/>" :lifetime lifetime))
+          (let ((app (car (gptel-canvas-list))))
+            (should app)
+            (should (eq (and (gptel-canvas-saved-file app) t) save))
+            (gptel-canvas-close app))))
+      (gptel-agent-workers-test--answer fsm "Done"))))
+
 (ert-deftest gptel-agent-canvas-tool-opens-and-reuses-the-bundled-whiteboard ()
   (gptel-agent-canvas-test--chat
     (gptel-agent-canvas-enable)
@@ -729,6 +786,10 @@
         (gptel-agent-canvas--localize fsm)
         (let ((tool (gptel-agent--find-builtin-tool "Canvas" gptel-tools)))
           (should (seq-contains-p (plist-get (car (gptel-tool-args tool)) :enum) "whiteboard"))
+          (let ((lifetime (seq-find (lambda (arg) (equal (plist-get arg :name) "lifetime"))
+                                    (gptel-tool-args tool))))
+            (should (plist-get lifetime :optional))
+            (should (seq-contains-p (plist-get lifetime :enum) "default")))
           (should (funcall (gptel-tool-confirm tool) "whiteboard"))
           (cl-letf (((symbol-function 'gptel-canvas-open)
                      (lambda (board)
@@ -750,7 +811,8 @@
                 (should (equal (alist-get 'lifetime opened) "one-shot"))
                 (should (equal (alist-get 'id opened) (gptel-canvas-id app)))
                 (gptel-canvas-patch app '((answer . "keep")))
-                (should (equal opened (json-parse-string (open-board) :object-type 'alist)))
+                (dolist (empty '(nil "" :null))
+                  (should (equal opened (json-parse-string (open-board empty) :object-type 'alist))))
                 (should (= launches 1))
                 (setf (gptel-canvas-last-seen app) 0)
                 (should (equal opened (json-parse-string (open-board) :object-type 'alist)))
@@ -783,7 +845,8 @@
         (dolist (state '(TOOL ABRT))
           (setq result nil)
           (gptel-agent-canvas--dispatch grant fsm (lambda (value) (setq result value))
-                                        "invoke" (gptel-canvas-id app) nil nil "board.inspect")
+                                        "invoke" (gptel-canvas-id app) nil nil "board.inspect"
+                                        :null nil nil "default")
           (should-not result)
           (let ((request (alist-get 'request (api poll))))
             (should (equal (alist-get 'name request) "board.inspect"))

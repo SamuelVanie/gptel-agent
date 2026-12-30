@@ -750,8 +750,14 @@ ID, TITLE, HTML, NAME, DATA, REVISION, VERSION and LIFETIME are tool parameters.
           (gptel-agent-canvas--check grant)
           (unless (gptel-agent-canvas--request-p grant fsm)
             (user-error "Canvas requires a live request from the owning chat"))
-          (when (and lifetime (not (equal action "create")))
-            (user-error "Only create accepts lifetime"))
+          ;; Some backends fill every field of the shared tool schema.
+          (when (member id '(:null "")) (setq id nil))
+          (when (member data '(:null "")) (setq data nil))
+          (when (member lifetime '(:null "" "default")) (setq lifetime nil))
+          ;; Only create chooses a lifetime.  Ignore it on other actions
+          ;; unless it conflicts with an explicit request to persist the app.
+          (when (and (equal action "save") lifetime (not (equal lifetime "persistent")))
+            (user-error "Only create accepts lifetime. Omit lifetime to save persistently"))
           (pcase action
             ("open" (gptel-agent-canvas--open grant fsm (gptel-agent-canvas--app grant id) #'finish))
             ("whiteboard"
@@ -842,15 +848,15 @@ the Agent preset, so only request a guide if Skill is actually present."
                 :description (gptel-agent-canvas--description grant)
                 :args '((:name "action" :type "string"
                          :enum ["list" "whiteboard" "create" "read" "update" "edit" "open" "actions" "inspect" "patch" "invoke" "save" "restore"])
-                        (:name "id" :type "string" :optional t :description "App ID. Omit for list or create. Optional for whiteboard.")
+                        (:name "id" :type "string" :optional t :description "App ID. Omit for list or create. Omit or use an empty string for the current whiteboard.")
                         (:name "title" :type "string" :optional t)
                         (:name "html" :type "string" :optional t :description "Complete HTML document with inline scripts and styles.")
                         (:name "name" :type "string" :optional t :description "Action name from actions or inspect for invoke.")
                         (:name "data" :type "string" :optional t :description "A JSON object encoded as a string for invoke, patch or edit.")
                         (:name "revision" :type "integer" :optional t :description "State revision from inspect for patch.")
                         (:name "version" :type "integer" :optional t :description "Source version from read, required for edit and recommended for update.")
-                        (:name "lifetime" :type "string" :optional t :enum ["one-shot" "persistent"]
-                         :description "Create only. One-shot stays in this chat, persistent saves to the local library. Omit for the user's default.")))
+                        (:name "lifetime" :type "string" :optional t :enum ["default" "one-shot" "persistent"]
+                         :description "Omit or use default unless creating an app with a specific lifetime. For create, one-shot stays in this chat and persistent saves to the local library.")))
                gptel-tools)))))))
 
 (advice-add 'gptel--create-prompt-buffer :filter-return #'gptel-agent-canvas--prepare)
