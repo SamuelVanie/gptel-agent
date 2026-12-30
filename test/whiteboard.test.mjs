@@ -9,19 +9,25 @@ const source = html.split("<script>")[1].split("</script>")[0];
 const settle = () => new Promise(resolve=>setImmediate(resolve));
 
 function openBoard(initial={}, chatAvailable=true) {
-  const elements = new Map(), actions = new Map(), listeners = {}, calls = [];
+  const elements = new Map(), actions = new Map(), listeners = {}, calls = [], images = [];
   let data = structuredClone(initial), revision = 0, id = 0, render, writes = 0;
   function createElement() {
     const context = {
       clearRect(){},beginPath(){},lineTo(){},moveTo(){},stroke(){},arc(){},fill(){},
-      fillText(){},measureText(text){return {width:text.length*12};},
+      labels:[],fillRect(){},fillText(text){this.labels.push(text);},
+      measureText(text){return {width:text.length*12};},
       ellipse(){},setLineDash(){},strokeRect(){},setTransform(...args){this.transform=args;}
     };
     return {
       style:{},hidden:true,value:"",append(){},focus(){},setPointerCapture(){},
       setAttribute(name,value){this[name] = value;},
       getBoundingClientRect(){return {left:0,top:0,width:1200,height:720};},
-      getContext(){return context;}
+      getContext(){return context;},
+      toDataURL(type) {
+        assert.equal(type,"image/png");
+        images.push({width:this.width,height:this.height,labels:context.labels});
+        return "data:image/png;base64,TEST";
+      }
     };
   }
   function $(selector) {
@@ -53,7 +59,10 @@ function openBoard(initial={}, chatAvailable=true) {
     state,chatAvailable,
     action(name,_doc,fn){actions.set(name,fn);},
     async call(name,args={}) {
-      if (name.startsWith("chat.")) {calls.push({name,args:structuredClone(args)});return;}
+      if (name.startsWith("chat.")) {
+        calls.push({name,args:structuredClone(args)});
+        return gptel.reply?.();
+      }
       return structuredClone(await actions.get(name)(args));
     }
   };
@@ -67,7 +76,7 @@ function openBoard(initial={}, chatAvailable=true) {
     emit("up",points.at(-1));
     return settle();
   }
-  return {$,call:gptel.call,calls,gesture,publish,state,listeners,get writes(){return writes;}};
+  return {$,call:gptel.call,calls,gesture,publish,state,listeners,images,gptel,get writes(){return writes;}};
 }
 
 test("a rejected stroke stays visible across renders and retries with the original ID",async ()=>{
@@ -307,4 +316,72 @@ test("keyboard commands leave text fields alone and allow selection, delete, und
   await key("]");
   await key("Escape");
   assert.equal((await call("board.inspect",{selected:true})).total,0);
+});
+
+test("Add to draft sends only IDs and revision unless the user opts in to a selection-only PNG",async ()=>{
+  const {$,call,calls,images} = openBoard();
+  await call("board.label",{x:100,y:100,text:"Public"});
+  await call("board.label",{x:100,y:100,text:"Private"});
+  await call("board.select",{ids:["mark-1"]});
+  $("form input").value = "A separate question";
+  $("#image").checked = true;
+  await $("#draft").onclick();
+  assert.deepEqual(calls,[{name:"chat.draft",args:{message:"",ids:["mark-1"],revision:2}}]);
+  assert.equal(images.length,0);
+  $("#crop").checked = true;
+  await call("board.zoom",{scale:5,x:900,y:500});
+  await $("#draft").onclick();
+  assert.deepEqual(calls[1],{name:"chat.draft",args:{...calls[0].args,image:"data:image/png;base64,TEST"}});
+  assert.deepEqual(images,[{width:96,height:61,labels:["Public"]}]);
+  assert.equal($("#crop").checked,false);
+  assert.equal($("form input").value,"A separate question");
+  assert.equal($("#image").checked,true);
+  await $("form").onsubmit({preventDefault(){}});
+  assert.equal(calls[2].name,"chat.send");
+  assert.deepEqual(images[1],{width:1200,height:720,labels:["Public","Private"]});
+});
+
+test("cancelled draft leaves selection available and a pending draft never picks up a later selection",async ()=>{
+  const {$,gptel,call,calls} = openBoard();
+  await call("board.label",{x:50,y:50,text:"First"});
+  await call("board.label",{x:75,y:90,text:"Second"});
+  await call("board.select",{ids:["mark-1"]});
+  gptel.reply = ()=>Promise.reject(Error("Draft declined"));
+  await $("#draft").onclick();
+  assert.match($("output").textContent,/Draft declined/);
+  assert.equal($("#draft").disabled,false);
+  let resolve;
+  gptel.reply = ()=>new Promise(fn=>{resolve=fn;});
+  const pending = $("#draft").onclick();
+  await call("board.select",{ids:["mark-2"]});
+  await $("#draft").onclick();
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[1].args.ids,["mark-1"]);
+  resolve({drafted:true});
+  await pending;
+  assert.equal((await call("board.inspect",{selected:true})).marks[0].id,"mark-2");
+  assert.equal($("#draft").disabled,false);
+});
+
+test("oversized selections stay inspectable without silently drafting the first page",async ()=>{
+  const marks = Array.from({length:21},(_,i)=>({id:String(i),kind:"stroke",points:[[i,1]]}));
+  const {$,call,calls} = openBoard({marks});
+  const result = await call("board.select",{ids:marks.map(m=>m.id)});
+  assert.equal(result.total,21);
+  assert.equal(result.marks.length,20);
+  assert.equal($("#draft").disabled,true);
+  await $("#draft").onclick();
+  assert.deepEqual(calls,[]);
+});
+
+test("unattached boards allow selection but never call chat actions",async ()=>{
+  const {$,call,calls} = openBoard({},false);
+  await call("board.label",{x:50,y:10,text:"Offline"});
+  await call("board.select",{ids:["mark-1"]});
+  assert.equal($("#selection").hidden,false);
+  assert.equal($("#draft").hidden,true);
+  assert.equal($("form").hidden,true);
+  await $("#draft").onclick();
+  await $("form").onsubmit({preventDefault(){}});
+  assert.deepEqual(calls,[]);
 });

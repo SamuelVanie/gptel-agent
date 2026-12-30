@@ -37,12 +37,14 @@ canvas{position:relative;display:block;width:100%;height:100%;cursor:crosshair;t
 [hidden]{display:none!important}
 #label{position:absolute;width:min(230px,65%);background:#102b28;padding:8px}
 form{flex:1;max-width:680px;flex-wrap:nowrap}
-form label{display:flex;align-items:center;font-size:13px;gap:4px;white-space:nowrap;cursor:pointer}
-form input[type=checkbox]{accent-color:#c9f693;cursor:pointer}
+label{display:flex;align-items:center;font-size:13px;gap:4px;white-space:nowrap;cursor:pointer}
+input[type=checkbox]{accent-color:#c9f693;cursor:pointer}
 form input[type=text]{min-width:40px;padding:0 8px;flex:1}
 input::placeholder{color:#abc3b9}
-form button{background:#c9f693;color:#123629;padding:0 16px}
-form button:hover:enabled{background:#defabf}
+form button,#draft{background:#c9f693;color:#123629;padding:0 14px}
+form button:hover:enabled,#draft:hover:enabled{background:#defabf}
+#selection{display:flex;gap:6px;align-items:center;justify-content:center;flex-wrap:wrap;font-size:14px}
+#selected{color:#ffcf94}
 output{color:#bed3cb;font-size:13px;overflow-wrap:anywhere}
 #answer{margin:0 auto;width:min(100%,850px);max-height:17vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 #answer:empty{display:none}
@@ -63,6 +65,7 @@ output{color:#bed3cb;font-size:13px;overflow-wrap:anywhere}
 }
 @media(max-width:490px){
   .tools{gap:2px}main{padding:6px;gap:6px}
+  #reset{min-width:48px}
   button{min-width:28px;padding:0 4px}#colors{gap:0}
   #colors button{width:23px;height:23px;border-width:3px}
   form{flex-wrap:wrap;justify-content:space-between;gap:4px;padding:8px}
@@ -107,10 +110,16 @@ output{color:#bed3cb;font-size:13px;overflow-wrap:anywhere}
   <div id="paper">
     <div id="grid"></div>
     <canvas width="1200" height="720" tabindex="0" aria-label="Shared drawing, 1200 by 720. Arrow keys pan, brackets select the previous or next mark, F fits, Escape clears."></canvas>
-    <div id="hint"><b>Start with a sketch</b>Draw here, or ask your agent to make the first mark.</div>
+    <div id="hint"><b>Start with a sketch</b>Draw here. Press V to select a mark or drag a region.</div>
     <input id="label" placeholder="Type a label and press Enter" aria-label="New label" maxlength="80" hidden>
   </div>
 </section>
+<div id="selection" role="group" aria-label="Selected marks" hidden>
+  <span id="selected"></span>
+  <button id="clear" title="Clear selection (Escape)">Clear</button>
+  <label id="include" title="Include a PNG of only these marks in the draft"><input type="checkbox" id="crop">Cropped PNG</label>
+  <button id="draft" title="Add selected marks to your chat draft in Emacs">Add to draft</button>
+</div>
 <div id="recovery" hidden>
   <span role="alert"></span><button id="retry">Retry</button><button id="discard">Discard</button>
 </div>
@@ -119,7 +128,7 @@ output{color:#bed3cb;font-size:13px;overflow-wrap:anywhere}
   <output></output>
   <small id="standalone" hidden>To ask an agent, use M-x gptel-agent-canvas-attach in a chat.</small>
   <form><input type="text" required maxlength="3500" placeholder="Ask your agent about this drawing…" aria-label="Question for the agent">
-    <label title="Attach a PNG of this drawing for a vision-capable model"><input type="checkbox" id="image">Send image</label>
+    <label title="Attach a PNG of the entire saved drawing for a vision-capable model"><input type="checkbox" id="image">Send image</label>
     <button>Ask agent <svg viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></button>
   </form>
 </footer>
@@ -129,6 +138,7 @@ output{color:#bed3cb;font-size:13px;overflow-wrap:anywhere}
 const $ = selector => document.querySelector(selector);
 const canvas = $("canvas"), ctx = canvas.getContext("2d"), label = $("#label");
 const colors = {chalk:"#f5f4df",lime:"#c9f693",orange:"#ffad74",blue:"#83d3ff"};
+const validColor = color=>typeof color==="string" && Object.hasOwn(colors,color);
 const W = 1200, H = 720;
 const shapes = ["rect","ellipse","line","arrow"];
 const shortcuts = {p:"pen",t:"type",a:"arrow",l:"line",r:"rect",o:"ellipse",e:"erase",v:"select",h:"pan"};
@@ -136,6 +146,7 @@ let ink = "chalk", tool = "pen", drag, anchor;
 let marks = [], answer = "", skipped = 0;
 const selected = new Set();
 const selection = ()=>marks.filter(mark=>selected.has(mark.id));
+let cropFor = "", drafting = false;
 const view = {x:0,y:0,scale:1};
 const status = text => $("output").textContent = text;
 function attempt(promise) { return promise.catch(error => { render(); status(error.message); }); }
@@ -162,6 +173,7 @@ function watch(state) {
   marks = source.filter(m=>validMark(m) && counts.get(m.id)===1);
   skipped = source.length-marks.length;
   answer = typeof state.answer==="string" ? state.answer : "";
+  if ($("#answer").textContent!==answer) $("#answer").textContent = answer;
   const known = new Set(marks.map(m=>m.id));
   for (const id of selected) if (!known.has(id)) selected.delete(id);
   render();
@@ -241,7 +253,7 @@ function touches(mark,[l,t,r,b],pad=2) {
   return points.length===1 || points.some((p,i)=>i>0 && crosses(points[i-1],p,[l,t,r,b]));
 }
 function draw(mark,c=ctx) {
-  c.fillStyle = c.strokeStyle = Object.hasOwn(colors,mark.color) ? colors[mark.color] : colors.chalk;
+  c.fillStyle = c.strokeStyle = validColor(mark.color) ? colors[mark.color] : colors.chalk;
   if (mark.kind==="label") {
     const [x,y] = bounds(mark);
     c.font = "600 26px system-ui";
@@ -273,7 +285,7 @@ function highlight([l,t,r,b],pad=0) {
   ctx.strokeRect(l-pad,t-pad,r-l+2*pad,b-t+2*pad);
   ctx.setLineDash([]);
 }
-function render() {
+function paint() {
   const {x,y,scale} = view;
   $("#grid").style.transform = "translate("+(-x*scale/W*100)+"%,"+(-y*scale/H*100)+"%) scale("+scale+")";
   $("#reset").textContent = Math.round(scale*100)+"%";
@@ -294,19 +306,29 @@ function render() {
   }
   if (drag?.mark) draw(drag.mark);
   if (drag?.mode==="select") highlight(box(drag));
+}
+function render() {
+  paint();
   $("#hint").hidden = !!marks.length || !!drag || !!rejected.length || !label.hidden;
   $("#undo").disabled = !historyByAuthor.user.done.length;
   $("#redo").disabled = !historyByAuthor.user.undone.length;
+  $("#selection").hidden = !selected.size;
+  const single = selected.size===1 ? selected.values().next().value : "";
+  $("#selected").title = single;
+  $("#selected").textContent = selected.size+" selected"+
+    (single ? " · "+single.slice(0,8) : selected.size>20 ? " · Draft up to 20" : "");
+  const key = JSON.stringify([...selected]);
+  if (key!==cropFor) $("#crop").checked = false;
+  cropFor = key;
+  $("#draft").disabled = drafting || !selected.size || selected.size>20;
   $("#recovery").hidden = !rejected.length;
   if (rejected.length) {
     const {mark,reason} = rejected[0];
     $("#recovery span").textContent = rejected.length+" unresolved · "+mark.author+" "+mark.kind+" "+
       mark.id.slice(0,8)+" · "+(marks.some(m=>sameMark(m,mark)) ? "Already saved. Retry to confirm." : reason);
   }
-  $("#answer").textContent = answer;
-  if (!$("form button").disabled)
-    status(marks.length + (marks.length===1 ? " mark" : " marks") +
-      (selected.size ? " · "+selected.size+" selected" : " · 1200 × 720") +
+  if (!$("form button").disabled && !drafting)
+    status(marks.length + (marks.length===1 ? " mark" : " marks") + " · 1200 × 720" +
       (skipped ? " · "+skipped+" unsupported" : ""));
 }
 // Only content is shared. A keypress must never undo a named action, a
@@ -326,27 +348,35 @@ function sameMark(a,b) {
 // Store edits as rows with their original positions. Checking the identity
 // and contents on removal also protects a remote edit reusing a mark's ID.
 async function applyEdit(rows, insert, retry=false) {
-  const marks = gptel.state.value.marks ?? [];
+  let marks = gptel.state.value.marks ?? [];
   if (!Array.isArray(marks)) throw Error("The shared marks are unreadable");
-  for (const row of rows) {
-    const {mark} = row;
-    const index = marks.findIndex(m=>m?.id===mark.id);
-    if (index!==-1 && marks.findIndex((m,i)=>i>index && m?.id===mark.id)!==-1)
-      throw Error("Duplicate mark ID");
-    if (insert) {
-      if (index!==-1) {
-        if (retry && sameMark(marks[index],mark)) {
-          row.index = index; // A lost acknowledgement, already committed.
-          return {id:mark.id,count:marks.length};
-        }
-        throw Error("This ID is already in use");
+  const wanted = new Set(rows.map(row=>row.mark.id));
+  const matches = new Map();
+  for (const [index,m] of marks.entries()) {
+    if (!wanted.has(m?.id)) continue;
+    if (matches.has(m.id)) throw Error("Duplicate mark ID");
+    matches.set(m.id,index);
+  }
+  if (insert) {
+    if (matches.size) {
+      const {mark} = rows[0], index = matches.get(mark.id);
+      if (retry && rows.length===1 && sameMark(marks[index],mark)) {
+        rows[0].index = index; // A lost acknowledgement, already committed.
+        return {id:mark.id,count:marks.length};
       }
-      row.index ??= marks.length;
-      marks.splice(row.index,0,mark);
-    } else {
-      if (index===-1 || !sameMark(marks[index],mark)) throw Error("That mark changed or was removed");
-      marks.splice(index,1);
+      throw Error("This ID is already in use");
     }
+    for (const row of rows) {
+      row.index ??= marks.length;
+      marks.splice(row.index,0,row.mark);
+    }
+  } else {
+    for (const row of rows) {
+      const index = matches.get(row.mark.id);
+      if (index===undefined || !sameMark(marks[index],row.mark)) throw Error("That mark changed or was removed");
+      row.index = index;
+    }
+    marks = marks.filter(m=>!wanted.has(m?.id));
   }
   await gptel.state.patch({marks});
   return {id:rows[0].mark.id,count:marks.length};
@@ -379,7 +409,7 @@ function submit(entry) {
   });
 }
 function add(mark, author="agent") {
-  if (!Object.hasOwn(colors,mark.color)) throw Error("Use chalk, lime, orange or blue");
+  if (!validColor(mark.color)) throw Error("Use chalk, lime, orange or blue");
   return submit({mark:{...mark,author,id:crypto.randomUUID()}});
 }
 $("#retry").onclick = async ()=>{
@@ -433,13 +463,10 @@ gptel.action("board.arrow","Draw an arrow from (x,y) to (x2,y2) with {x,y,x2,y2,
 
 function erase(items,author) {
   return enqueue(async ()=>{
-    const byId = new Map(items.map(m=>[m.id,m]));
-    const rows = [];
-    for (const [index,m] of (gptel.state.value.marks||[]).entries()) {
-      if (byId.has(m?.id)) rows.push({mark:byId.get(m.id),index});
-    }
-    if (!rows.length || rows.length!==items.length) throw Error("No matching mark");
+    if (!items.length) throw Error("No matching mark");
+    const rows = items.map(mark=>({mark}));
     const result = await applyEdit(rows,false);
+    rows.sort((a,b)=>a.index-b.index);
     record(author,rows,false);
     return result;
   });
@@ -451,7 +478,7 @@ gptel.action("board.erase","Erase one mark with {id}. Undo restores it.",
 // points, whereas even a full page of summaries is at most 20 × 24 points.
 function describe(mark,exact=false) {
   const {kind,id,color,author,x,y,x2,y2,text,points} = mark;
-  const result = {kind,id,color:Object.hasOwn(colors,color) ? color : "chalk"};
+  const result = {kind,id,color:validColor(color) ? color : "chalk"};
   if (author==="agent" || author==="user") result.author = author;
   if (kind==="label") return {...result,x,y,text};
   if (kind!=="stroke") return {...result,x,y,x2,y2};
@@ -582,7 +609,7 @@ for (const [name,color] of Object.entries(colors)) {
   };
   $("#colors").append(button);
 }
-function screen(event) {
+function screenPoint(event) {
   const r = canvas.getBoundingClientRect();
   return [(event.clientX-r.left)*W/r.width,(event.clientY-r.top)*H/r.height];
 }
@@ -596,7 +623,7 @@ function pick(x,y) {
 canvas.onwheel = event=>{
   event.preventDefault();
   if (drag || !label.hidden) return;
-  const [u,v] = screen(event);
+  const [u,v] = screenPoint(event);
   const factor = Math.exp(-event.deltaY*(event.deltaMode ? 0.06 : 0.002));
   const scale = clamp(view.scale*factor,0.5,8);
   const change = 1/view.scale-1/scale;
@@ -605,7 +632,7 @@ canvas.onwheel = event=>{
 canvas.onpointerdown = event=>{
   if (event.button>1 || drag) return;
   const mode = event.button===1 ? "pan" : tool;
-  const [u,v] = screen(event), [x,y] = coords([u,v]);
+  const [u,v] = screenPoint(event), [x,y] = coords([u,v]);
   if (mode!=="pan" && !point([x,y])) {
     status("Outside the drawing. Press 0 to reset the view.");
     return;
@@ -632,7 +659,7 @@ canvas.onpointerdown = event=>{
 };
 canvas.onpointermove = event=>{
   if (event.pointerId!==drag?.pointer) return;
-  const [u,v] = screen(event), {x,y,mode,origin} = drag;
+  const [u,v] = screenPoint(event), {x,y,mode,origin} = drag;
   if (mode==="pan") {
     camera(origin.x+(drag.u-u)/origin.scale,origin.y+(drag.v-v)/origin.scale,origin.scale);
     return;
@@ -644,6 +671,9 @@ canvas.onpointermove = event=>{
     const points = drag.mark.points, [lastX,lastY] = points.at(-1);
     if (points.length>=2000 || Math.hypot(x2-lastX,y2-lastY)<2) return;
     points.push([x2,y2]);
+    // Keep pen motion independent of the number of earlier marks.
+    draw({kind:"stroke",color:drag.color,points:[[lastX,lastY],[x2,y2]]});
+    return;
   } else if (mode==="erase") {
     const mark = pick(x2,y2);
     if (mark) drag.erasing.set(mark.id,mark);
@@ -651,7 +681,7 @@ canvas.onpointermove = event=>{
     const mark = {kind:mode,color:drag.color,x,y,x2,y2};
     drag.mark = validShape(mark) ? mark : null;
   }
-  render();
+  paint();
 };
 canvas.onpointerup = event=>{
   if (event.pointerId!==drag?.pointer) return;
@@ -687,10 +717,51 @@ label.onkeydown = event=>{
     canvas.focus({preventScroll:true});
   }
 };
+// Repaint committed records on a clean surface. A crop never includes
+// unselected neighbours, editing affordances or unsaved previews.
+function png(items,[l,t,r,b]) {
+  const copy = document.createElement("canvas");
+  const prefix = "data:image/png;base64,";
+  const maxEncoded = 4*Math.floor(1024*1024/3);
+  for (const scale of [1,0.5]) {
+    copy.width = Math.ceil((r-l)*scale);
+    copy.height = Math.ceil((b-t)*scale);
+    const context = copy.getContext("2d");
+    context.fillStyle = "#183833";
+    context.fillRect(0,0,copy.width,copy.height);
+    context.setTransform(scale,0,0,scale,-l*scale,-t*scale);
+    for (const mark of items) draw(mark,context);
+    const image = copy.toDataURL("image/png");
+    if (image.startsWith(prefix) && image.length-prefix.length<=maxEncoded) return image;
+  }
+  throw Error("Image too large. Try a smaller selection or omit the PNG.");
+}
+$("#clear").onclick = ()=>{
+  selected.clear();
+  render();
+};
+$("#draft").onclick = async ()=>{
+  if (gptel.chatAvailable===false || $("#draft").disabled) return;
+  const items = selection(), crop = $("#crop").checked, key = cropFor;
+  const request = {message:"",ids:items.map(m=>m.id),revision:gptel.state.revision};
+  drafting = true;
+  $("#draft").disabled = true;
+  try {
+    if (crop) request.image = png(items,extent(items,12));
+    status("Review the draft in Emacs…");
+    await gptel.call("chat.draft",request);
+    if (crop && cropFor===key) $("#crop").checked = false;
+    status("Added to your Emacs draft");
+  } catch (error) { status(error.message); }
+  finally {
+    drafting = false;
+    $("#draft").disabled = !selected.size || selected.size>20;
+  }
+};
 $("form").onsubmit = async event=>{
   event.preventDefault();
   const input = $("form input"), button = $("form button"), image = $("#image");
-  if (button.disabled) return;
+  if (button.disabled || gptel.chatAvailable===false) return;
   const draft = input.value, attach = image.checked;
   button.disabled = true;
   try {
@@ -698,16 +769,7 @@ $("form").onsubmit = async event=>{
     status("Confirm in Emacs…");
     const message = "Inspect this drawing with board.inspect. Reply via the answer state key, or use board.stroke and board.label to draw if requested.\n"+draft;
     const request = {message};
-    if (attach) {
-      const copy = document.createElement("canvas");
-      copy.width = canvas.width;
-      copy.height = canvas.height;
-      const context = copy.getContext("2d");
-      context.fillStyle = "#183833";
-      context.fillRect(0,0,copy.width,copy.height);
-      context.drawImage(canvas,0,0);
-      request.image = copy.toDataURL("image/png");
-    }
+    if (attach) request.image = png(marks,[0,0,W,H]);
     await gptel.call("chat.send",request);
     // The user can start a follow-up while confirmation is pending in Emacs.
     if (image.checked === attach) image.checked = false;
@@ -718,6 +780,7 @@ $("form").onsubmit = async event=>{
 };
 if (gptel.chatAvailable === false) {
   $("form").hidden = true;
+  $("#draft").hidden = $("#include").hidden = true;
   $("#standalone").hidden = false;
 }
 gptel.state.watch(watch);

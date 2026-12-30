@@ -1,0 +1,91 @@
+#+title: Select a whiteboard sketch for a chat
+
+In a chat with [[file:canvas.org][Canvas enabled]], run =M-x gptel-agent-canvas-whiteboard=.
+Draw a line or add a label. Press =V= and click the mark, or drag a box
+across several marks. Hold Shift to toggle a single mark or add a region.
+A dashed outline shows what you selected. Hover over the short identifier
+of a single selected mark to see its complete ID.
+
+* Review a selection in Emacs
+
+Use *Add to draft* with 1–20 selected marks. Emacs checks their IDs
+against the revision you saw. It shows a preview with a bounded summary
+of those marks. Review it before adding it to the [[file:drafts.org][editable draft]].
+You can do this while your chat is busy. Nothing goes to the model until
+you send it.
+
+Check *Cropped PNG* to include an image of only the selected marks, even
+if other marks overlap. The crop follows their full extent, independent
+of pan and zoom. This option starts off and resets on selection changes.
+You can remove the image in Emacs with =C-u C-c C-d=.
+
+To request the selection from Emacs, use =C-u M-x gptel-agent-add-to-draft=.
+Choose the owning chat and board. When more than one view is open, use
+*Add to draft* in the view showing your selection.
+
+*Ask agent* submits the separate question field after confirmation in
+Emacs. Its *Send image* option includes the entire saved drawing. A
+standalone board needs an attached chat for either handoff.
+
+* Drawing controls
+
+Use the buttons or these keys with focus on the board. Text fields keep
+their normal editing shortcuts. In embedded WebKit, Emacs may handle
+some keys first.
+
+| Key                     | Action                                                    |
+|-------------------------+-----------------------------------------------------------|
+| =P=, =T=                | Draw, or place a label and press Enter.                   |
+| =R=, =O=                | Drag between opposite corners of a rectangle or ellipse.  |
+| =L=, =A=                | Drag a line or an arrow from start to tip.                |
+| =V=, =[=, =]=           | Select, or cycle through marks in drawing order.          |
+| =Escape=                | Cancel a gesture or clear the selection.                  |
+| =E=, =Delete=           | Erase marks by touch, or remove all selected marks.       |
+| =H=, arrow keys         | Drag the view, or pan with the keyboard.                  |
+| =+=, =-=, =0=           | Zoom in, zoom out, or reset the view.                     |
+| =F=                     | Fit the selection, or the whole drawing if none selected. |
+| =Ctrl-Z=, =Ctrl-Shift-Z= | Undo or redo your own edits. Command also works on Mac.  |
+
+The wheel zooms around the pointer. The middle mouse button pans in
+any tool. Each view has its own camera, selection and two histories
+of up to 100 edits each. One history is for gestures and the other is
+for named actions. A saved board keeps the marks and their IDs. These
+view settings and histories reset on reload.
+
+If Emacs rejects a new mark or its reply gets lost, leave that view open.
+The board keeps the original mark and ID in memory. *Retry* checks the
+current board before writing. If the identical mark arrived, Retry simply
+acknowledges it. *Discard* clears the local copy. Resolve multiple pending
+marks in order. Reloading or closing the view loses pending copies.
+
+* Named actions
+
+Use Canvas =invoke= on the open board. Coordinates run from =(0,0)= at
+the top left to =(1200,720)= at the bottom right. Colors are =chalk=,
+=lime=, =orange= and =blue=. New marks receive stable IDs.
+
+- =board.inspect= returns up to 20 summaries with up to 24 sampled points
+  per stroke. Use ={"selected":true}= or
+  ={"region":{"x":80,"y":50,"x2":440,"y2":260}}= to narrow the read.
+  For another page pass the returned =next= as =offset= and repeat the
+  filters and =revision=. A changed revision requires a fresh read.
+  Pass ={"id":"…"}= alone for an exact mark, including up to 2,000 points.
+- =board.select= takes ={"ids":["…"]}= or a =region= as above and returns
+  a selection summary. An empty ID array clears the selection.
+- =board.stroke= takes =points= as an array of coordinate pairs.
+  =board.label= takes =x=, =y= and =text= of up to 80 characters.
+- =board.shape= takes =kind=, =x=, =y=, =x2= and =y2=. Use =rect= or
+  =ellipse= for opposite corners and =line= or =arrow= for endpoints.
+  =board.arrow= takes the same coordinates without =kind=. All drawing
+  actions accept an optional =color=.
+- =board.erase= takes one =id=. Use =board.undo= or =board.redo= to
+  reverse or repeat the latest named edit in this view. Supplying the
+  expected =id= guards against an intervening edit.
+- =board.pan= takes =dx= and =dy= in board coordinates. =board.zoom= takes
+  =scale= from 0.5 to 8 and optional center coordinates =x= and =y=.
+  =board.fit= fits all marks or accepts ={"selected":true}=.
+
+Older saved apps retain the HTML they were saved with. A board using
+the current HTML can display earlier labels and strokes with IDs.
+Unsupported records and ambiguous duplicate IDs stay in the shared
+state and are counted as skipped during inspection.
