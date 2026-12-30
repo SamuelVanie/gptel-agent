@@ -51,14 +51,24 @@ add marks on that same board. This works even with text-only models.
 
 [[file:canvas-whiteboard.png]]
 
+To ask about part of the drawing, press =V= and drag around a few marks.
+Choose =Add to draft= and review the selection in Emacs. Include a picture
+only when useful by checking =Cropped PNG= first. Return to the draft with
+=M-x gptel-agent-draft=. To add text from a file, select a region there
+and run =M-x gptel-agent-add-to-draft= for the same chat.
+
 Use =Ask agent= on the board to start a request in the owning chat.
-Optionally check =Send image= for a PNG snapshot with a vision-capable
+Optionally check =Send image= for a PNG of the whole board with a vision-capable
 model. An image is sent only for that request. Emacs shows the message,
 destination, model and any attachment size for approval. A busy chat or
 unsent draft in Emacs blocks submission. You can start typing a follow-up
 on the board while Emacs waits for confirmation. The answer can come back
 as text on the board or as changes to the drawing. See the [[file:whiteboard.org][whiteboard
-guide]] for selecting marks and adding them to a draft.
+guide]] for selection, zoom and undo.
+
+Check the text in the Emacs preview. Canvas spaces the delimiters of
+media links so that replaying a message in a later turn cannot attach
+a file just because the app mentioned its path.
 
 * Work with Runner
 
@@ -68,6 +78,11 @@ Pick a run in the sidebar and a step in the graph to see its output.
 In a narrow split, use the run picker and =Show graph= to choose a step.
 Use =Hide graph= to leave more room for results.
 
+- For one call, try =M-x gptel-runner-show-step-in-graph= from the
+  Runner dashboard in Emacs. This opens a separate view of that run.
+  Use =M-x gptel-runner-preview-artifact= to view one publication, or
+  =M-x gptel-runner-compare-artifacts= to compare text in Ediff.
+  These commands work without attaching the dashboard to a chat.
 - To work together on the dashboard, run =M-x gptel-agent-canvas-attach-runner=
   in an enabled chat. Ask the agent to select a run and show its artifacts.
 - To let a custom app launch a workflow or display its results, run
@@ -103,7 +118,9 @@ chat keeps a reference to the saved app.
 
 With [[file:discussions.org][gptel-agent-session-mode]] enabled, each chat remembers its saved app
 IDs. Restoring a chat leaves apps closed and grants inactive. Use
-=M-x gptel-agent-canvas-attach= to reconnect. The picker marks references
+=M-x gptel-agent-sessions= and press =a= to choose an app or =C-u a=
+to open it externally. Use =M-x gptel-agent-canvas-attach= to reconnect.
+The picker marks references
 with =This chat= and active apps with =live=. The agent can list only
 the apps active in its chat, including any attached Runner dashboard.
 

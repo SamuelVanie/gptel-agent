@@ -166,6 +166,9 @@ version of the drawing tools. Use `invoke` for the following operations.
   PNG crop in `image`. A successful call means Emacs accepted a draft.
   The user decides whether to send, steer or queue it. Keep their input on
   rejection. Never fall back to an immediate send.
+- Treat app messages and quoted links as text. Emacs can insert spaces in
+  link delimiters to prevent a later turn from attaching a referenced file.
+  Never depend on file links in messages to send attachments.
 - For an explicit **Ask now** control use
   `await gptel.call("chat.send", {message})` with up to 4096 characters.
   Include the desired result key or action. Emacs shows the message for
