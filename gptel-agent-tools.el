@@ -3487,14 +3487,27 @@ This is a valid negative/inconclusive task outcome; do not repeat the same deleg
   "Return PLIST without entries whose keys are members of KEYS."
   (let (result)
     (while plist
-      (unless (memq (car plist) keys)
-        (setq result (nconc result (list (car plist) (cadr plist)))))
-      (setq plist (cddr plist)))
-    result))
+      (let ((key (pop plist)) (value (pop plist)))
+        (unless (memq key keys)
+          (push key result)
+          (push value result))))
+    (nreverse result)))
 
 (defconst gptel-agent--tool-request-keys
-  '(:tools :tool_choice :parallel_tool_calls :toolChoice :tool_config :toolConfig)
-  "Payload fields restored after a tool-free finalization turn.")
+  '(:tools :tool_choice :parallel_tool_calls :max_tool_calls :functions
+    :function_call :toolChoice :tool_config :toolConfig)
+  "Provider payload fields to omit on tool-free turns and restore on resume.")
+
+(defun gptel-agent--prepare-independent-request (fsm)
+  "Strip tools and provider conversation state from FSM's merged payload.
+Run at WAIT for private questions and titles.  A synthesis turn, in
+contrast, still belongs to the original conversation."
+  (let* ((info (gptel-fsm-info fsm))
+         (keys (append gptel-agent--tool-request-keys
+                       '(:conversation :previous_response_id :cachedContent))))
+    (setf (plist-get info :tools) nil
+          (plist-get info :data)
+          (gptel-agent--plist-without-keys (plist-get info :data) keys))))
 
 (defun gptel-agent--begin-finalization (run info)
   "Give RUN one tool-free synthesis turn using request state INFO.

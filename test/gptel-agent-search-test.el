@@ -353,6 +353,17 @@
                                                   "�+|�+\0end\n") content))
                   (should (string-match-p "Grep complete;" content)))))))))))
 
+(ert-deftest gptel-agent-repo-backend-change-keeps-synthesis-tool-free ()
+  (let* ((data (list :messages []))
+         (fsm (gptel-make-fsm :info (list :agent-repo-search-backend '(:name rg)
+                                          :data data :tools nil))))
+    (cl-letf (((symbol-function 'gptel-agent--repo-select-backend)
+               (lambda () '(:name grep)))
+              ((symbol-function 'gptel--parse-tools)
+               (lambda (&rest _) (ert-fail "Reintroduced a disabled tool schema"))))
+      (gptel-agent--refresh-repository-search fsm)
+      (should-not (plist-member data :tools)))))
+
 (ert-deftest gptel-agent-repo-wire-contract-refreshes-only-between-requests ()
   (skip-unless (and (executable-find "rg") (executable-find "grep")))
   (dolist (provider (list (gptel-make-openai "repo-oai" :key "unused" :models '(test))

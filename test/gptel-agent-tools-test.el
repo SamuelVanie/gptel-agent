@@ -609,7 +609,9 @@
   (gptel-agent-test--with-run (run fsm received)
     (let* ((data '(:input [existing-transcript]
                   :tools [tool-schema] :tool_choice "required"
-                  :toolConfig (:mode "AUTO")))
+                  :toolConfig (:mode "AUTO") :max_tool_calls 3
+                  :functions [(:name "example")] :function_call "auto"
+                  :previous_response_id "same-session"))
            (info (list :context run :backend 'fake-backend
                        :data data :tools '(tool-spec)))
            injected)
@@ -624,9 +626,9 @@
         (should (gptel-agent--begin-finalization run info)))
       (should (gptel-agent--run-finalization-requested run))
       (should-not (plist-get info :tools))
-      (should-not (plist-member (plist-get info :data) :tools))
-      (should-not (plist-member (plist-get info :data) :tool_choice))
-      (should-not (plist-member (plist-get info :data) :toolConfig))
+      (dolist (key '(:tools :tool_choice :toolConfig :max_tool_calls :functions :function_call))
+        (should-not (plist-member (plist-get info :data) key)))
+      (should (equal (plist-get (plist-get info :data) :previous_response_id) "same-session"))
       (should injected)
       (should (string-match-p
                "return your final answer"

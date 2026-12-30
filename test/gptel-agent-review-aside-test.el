@@ -342,12 +342,19 @@
 (ert-deftest gptel-aside-inherits-dynamic-system-and-strips-provider-continuation ()
   (gptel-aside-test--with-chat
     (setq-local gptel-system-prompt (lambda () (list (concat "System for " (buffer-name))))
-                gptel--request-params '(:previous_response_id "parent-only" :tool_choice "required"))
+                gptel--request-params '(:previous_response_id "parent-only" :tool_choice "required"
+                                        :parallel_tool_calls t :max_tool_calls 3
+                                        :functions [(:name "parent_function")]
+                                        :function_call "auto" :top_p 0.8))
     (let ((params (copy-tree gptel--request-params)))
       (setq aside (gptel-agent-review-aside gptel-agent-review--queue (gptel-review-test--file 1) "Explain"))
       (should (string-match-p (regexp-quote (concat "System for " (buffer-name owner)))
                               (gptel-aside-test--data (car requests))))
-      (should-not (string-match-p "parent-only\\|tool_choice" (gptel-aside-test--data (car requests))))
+      (let ((data (plist-get (gptel-fsm-info (car requests)) :data)))
+        (dolist (key '(:previous_response_id :tool_choice :parallel_tool_calls
+                      :max_tool_calls :functions :function_call))
+          (should-not (plist-member data key)))
+        (should (equal (plist-get data :top_p) 0.8)))
       (should (equal params gptel--request-params)))))
 
 (ert-deftest gptel-aside-preserves-completed-request-preset-and-project-context ()

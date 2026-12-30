@@ -15,6 +15,7 @@
 (declare-function gptel-agent--child-buffer-created "gptel-agent-tools")
 (declare-function gptel-agent--family-name "gptel-agent-tools")
 (declare-function gptel-agent--new-chat-buffer "gptel-agent-tools")
+(declare-function gptel-agent--prepare-independent-request "gptel-agent-tools")
 (declare-function gptel-agent-instructions--transform "gptel-agent-instructions")
 (declare-function gptel-agent-session--history-end "gptel-agent-session")
 (declare-function smv/gptel-ediff-open "gptel-ediff-prehook")
@@ -105,18 +106,8 @@
   ;; Strip provider-level tools and continuation IDs too, after all settings
   ;; have been merged.  Never mutate the parent's backend/model parameters.
   (let ((handlers (copy-tree (gptel-fsm-handlers fsm))))
-    (push #'gptel-agent-review-aside--prepare (alist-get 'WAIT handlers))
+    (push #'gptel-agent--prepare-independent-request (alist-get 'WAIT handlers))
     (setf (gptel-fsm-handlers fsm) handlers)))
-
-(defun gptel-agent-review-aside--prepare (fsm)
-  "Remove tools and remote conversation continuation from FSM's payload."
-  (let* ((info (gptel-fsm-info fsm))
-         (data (copy-tree (plist-get info :data) t)))
-    (dolist (key '(:tools :tool_choice :toolChoice :tool_config :toolConfig
-                  :conversation :previous_response_id :cachedContent))
-      (cl-remf data key))
-    (setf (plist-get info :tools) nil
-          (plist-get info :data) data)))
 
 (defun gptel-agent-review-aside--kill ()
   "Abort only this aside's request when its buffer is killed."

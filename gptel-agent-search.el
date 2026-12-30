@@ -127,31 +127,39 @@ emit({'status': status, 'examined': count})
               (gptel-agent--grep callback regex path glob context depth max-results max-entries fsm backend))))
     tool))
 
+(defun gptel-agent--repo-tool-p (tool)
+  "Whether TOOL is Agent's Glob or Grep."
+  (member (gptel-agent--builtin-tool-name tool) '("Glob" "Grep")))
+
+(defun gptel-agent--repo-tools (tools fsm backend)
+  "Bind repository searches in TOOLS to FSM and BACKEND."
+  (mapcar (lambda (tool)
+            (if (gptel-agent--repo-tool-p tool)
+                (gptel-agent--repo-tool tool fsm backend)
+              tool))
+          tools))
+
 (defun gptel-agent--localize-repository-search (fsm)
   "Capture repository search contracts before serializing FSM's tools."
-  (when (cl-find-if (lambda (tool) (member (gptel-agent--builtin-tool-name tool) '("Glob" "Grep"))) gptel-tools)
+  (when (cl-some #'gptel-agent--repo-tool-p gptel-tools)
     (let ((backend (or (plist-get (gptel-fsm-info fsm) :agent-repo-search-backend)
                        (gptel-agent--repo-select-backend))))
       (setf (gptel-fsm-info fsm) (plist-put (gptel-fsm-info fsm) :agent-repo-search-backend backend))
-      (setq-local gptel-tools
-                  (mapcar (lambda (tool)
-                            (if (member (gptel-agent--builtin-tool-name tool) '("Glob" "Grep"))
-                                (gptel-agent--repo-tool tool fsm backend) tool)) gptel-tools)))))
+      (setq-local gptel-tools (gptel-agent--repo-tools gptel-tools fsm backend)))))
 
 (defun gptel-agent--refresh-repository-search (fsm)
   "Refresh changed repository backends only at FSM's next request boundary."
-  (let* ((info (gptel-fsm-info fsm)) (old (plist-get info :agent-repo-search-backend)))
-    (when old
-      (let ((backend (gptel-agent--repo-select-backend)))
-        (unless (equal old backend)
-          (let ((tools (mapcar (lambda (tool)
-                                 (if (member (gptel-agent--builtin-tool-name tool) '("Glob" "Grep"))
-                                     (gptel-agent--repo-tool tool fsm backend) tool))
-                               (plist-get info :tools))))
-            (setf (plist-get info :tools) tools
-                  (plist-get (plist-get info :data) :tools)
-                  (gptel--parse-tools (plist-get info :backend) tools)
-                  (plist-get info :agent-repo-search-backend) backend)))))))
+  (when-let* ((info (gptel-fsm-info fsm))
+              (old (plist-get info :agent-repo-search-backend))
+              (current (plist-get info :tools))
+              ((cl-some #'gptel-agent--repo-tool-p current))
+              (backend (gptel-agent--repo-select-backend))
+              ((not (equal old backend))))
+    (let* ((tools (gptel-agent--repo-tools current fsm backend))
+           (schemas (gptel--parse-tools (plist-get info :backend) tools)))
+      (setf (plist-get info :tools) tools
+            (plist-get (plist-get info :data) :tools) schemas
+            (plist-get info :agent-repo-search-backend) backend))))
 (advice-add 'gptel--handle-wait :before #'gptel-agent--refresh-repository-search)
 
 (cl-defstruct (gptel-agent--repo (:constructor gptel-agent--make-repo))
