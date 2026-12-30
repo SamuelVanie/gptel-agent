@@ -354,11 +354,31 @@ instruction discovery, attached context and prompt transforms disabled.
 
 ** Browsing and deleting saved chats
 
-Use =M-x gptel-agent-sessions= to browse saved families, their chat counts,
-open buffers and last-save times. =RET= restores the selected family, =d=
-deletes it after confirmation, and =g= refreshes the list. Browsing reads only
-small snapshot headers and does not open chats or enable autosaving. You can
-also delete a family directly with =M-x gptel-agent-session-delete=.
+Use =M-x gptel-agent-sessions= to browse saved families. Each row shows the
+main chat's project, chat and open-buffer counts, saved app references,
+pins and the most recent saved activity across the family. Each chat's
+references count separately. Earlier checkpoints can show =—= until those
+chats next change. Browsing reads only catalog metadata and leaves chats
+closed and autosave unchanged.
+
+| Key     | Action                                             |
+|---------+----------------------------------------------------|
+| =RET=   | Restore the selected family                        |
+| =P=     | Toggle a pin for this family (=*=)                 |
+| =C-u P= | Toggle a pin for all families in this project (=+=) |
+| =/=     | Filter by project, choosing the full directory     |
+| =C-u /= | Clear the project filter                           |
+| =g=     | Refresh the list                                   |
+| =d=     | Delete the selected family after confirmation      |
+
+Pinned families appear first, followed by pinned projects and then the
+other families in order of activity. Pins use private marker files beside
+the checkpoints and do not change the activity date.
+=M-x gptel-agent-session-restore-project= offers project-filtered completion
+with the current project as the default when present. Without a local
+Emacs project, Agent uses the chat's working directory. You can also pin
+or delete a family directly with =M-x gptel-agent-session-toggle-pin= or
+=M-x gptel-agent-session-delete=.
 
 Deletion includes the main chat and all its nested discussions. It removes
 their session snapshots; open chat buffers, running requests, worktrees and

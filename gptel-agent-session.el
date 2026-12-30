@@ -13,6 +13,7 @@
 (require 'gptel-agent-discussion)
 (require 'gptel-agent-chat)
 (require 'gptel-agent-session-checkpoint)
+(require 'project)
 
 (declare-function org-fold-hide-block-toggle "org-fold")
 (declare-function gptel-agent--setup-header "gptel-agent")
@@ -101,6 +102,10 @@ only one message, that message alone supplies the context."
 (defvar-local gptel-agent-session--chat nil)
 (defvar-local gptel-agent-session--last-save 0)
 (defvar-local gptel-agent-session--last-attempt 0)
+(defvar-local gptel-agent-session--activity nil
+  "Time of the latest tracked change, independent of the save timer.")
+(defvar-local gptel-agent-session--project-cache nil
+  "Last (DIRECTORY . PROJECT) pair resolved for this chat.")
 (defvar-local gptel-agent-session--title nil)
 (defvar-local gptel-agent-session--title-context-hash nil)
 (defvar-local gptel-agent-session--title-request nil)
@@ -109,6 +114,7 @@ only one message, that message alone supplies the context."
 (defvar-local gptel-agent-session--excluded nil
   "Non-nil when this live chat was explicitly removed from session saving.")
 (defvar-local gptel-agent-session--list-directory nil)
+(defvar-local gptel-agent-session--list-project nil)
 (defvar-local gptel-agent--dedicated-chat-p nil
   "Non-nil in a chat started with `gptel-agent' or restored from one.")
 (defvar-local gptel-agent-session--markdown-fallback nil
@@ -121,7 +127,7 @@ Only resolved tool objects appear in `gptel-tools'.")
 (dolist (symbol '(gptel-agent--dedicated-chat-p
                   gptel-agent-session--id gptel-agent-session--parent-id gptel-agent-session--canvases
                   gptel-agent-session--chat gptel-agent-session--last-save gptel-agent-session--last-attempt
-                  gptel-agent-session--excluded
+                  gptel-agent-session--excluded gptel-agent-session--activity
                   gptel-agent-session--title gptel-agent-session--title-context-hash
                   gptel-agent-session--title-request gptel-agent-session--sent-end))
   (put symbol 'permanent-local t))
@@ -393,6 +399,7 @@ Uses `gptel-agent-session-title-context-function' and
              (not gptel-agent-session--restoring)
              (not (eq (current-buffer) gptel-agent-session--closing)))
     (cl-incf gptel-agent-session--revision)
+    (setq gptel-agent-session--activity (float-time))
     (puthash (current-buffer) t gptel-agent-session--dirty)
     (gptel-agent-session-checkpoint--enqueue (current-buffer))))
 
@@ -452,6 +459,7 @@ Uses `gptel-agent-session-title-context-function' and
                                    (marker-position gptel-agent-session--sent-end))))
           (copy-marker position nil))
         gptel-agent-session--chat nil gptel-agent-session--last-save 0
+        gptel-agent-session--activity nil
         gptel-agent-session--last-attempt 0
         gptel-agent-session--revision 0 gptel-agent-session--staged-revision 0
         gptel-agent-discussion--self nil gptel-agent-discussion--children nil
@@ -614,6 +622,19 @@ and its own inserted text as sent, never the rest of the buffer."
     (and (markerp gptel-agent-discussion--draft-start)
          (marker-position gptel-agent-discussion--draft-start))))
 
+(defun gptel-agent-session--project ()
+  "Return this chat's project root, falling back to its working directory.
+Avoid remote discovery and repeat project lookups during streaming."
+  (unless (equal (car gptel-agent-session--project-cache) default-directory)
+    (setq gptel-agent-session--project-cache
+          (cons default-directory
+                (or (and (not (file-remote-p default-directory))
+                         (ignore-errors
+                           (when-let* ((project (project-current nil default-directory)))
+                             (file-name-as-directory (project-root project)))))
+                    default-directory))))
+  (cdr gptel-agent-session--project-cache))
+
 (defun gptel-agent-session--snapshot (&optional fsm)
   "Capture this chat's durable state including an active FSM's policy ceiling.
 Resolve function-valued system prompts in the chat's current context."
@@ -656,6 +677,9 @@ Resolve function-valued system prompts in the chat's current context."
         (list :version 1 :id gptel-agent-session--id
               :parent gptel-agent-session--parent-id :name (gptel-agent-session--name)
               :canvases (copy-sequence gptel-agent-session--canvases)
+              :project (and gptel-agent-session--id (not gptel-agent-session-managed-externally)
+                            (gptel-agent-session--project))
+              :activity gptel-agent-session--activity
               :title gptel-agent-session--title :buffer-name (buffer-name)
               :family-id gptel-agent--family-id
               :chat-kind (if gptel-agent--dedicated-chat-p 'agent 'ordinary)
@@ -716,11 +740,8 @@ Resolve function-valued system prompts in the chat's current context."
 (defun gptel-agent-session--write-record (record file)
   "Atomically publish a private session RECORD at local FILE."
   ;; A bounded header lets the picker find families without reading transcripts.
-  (let ((header (list :version 1 :id (plist-get record :id)
-                      :parent (plist-get record :parent)
-                      :name (truncate-string-to-width (plist-get record :name) 160)
-                      :updated (plist-get record :updated))))
-    (gptel-agent-session-store--write-atomic file ".snapshot-" (list header record))))
+  (gptel-agent-session-store--write-atomic
+   file ".snapshot-" (list (gptel-agent-session-store--header record) record)))
 
 (defun gptel-agent-session--save-buffer (buffer)
   "Stage BUFFER and publish its family only when the checkpoint is complete."
@@ -990,34 +1011,116 @@ with a prefix argument to `gptel-agent-session-save'."
       (message "Deleted saved discussion family; open chats remain usable")
       t)))
 
+(defun gptel-agent-session--summaries (&optional project)
+  "Return saved family summaries, optionally limited to PROJECT.
+Pinned families precede pinned projects, then recent activity. Read only
+the catalog and pin filenames. Do not modify the store's cached records."
+  (let ((families (gptel-agent-session--families (gptel-agent-session--catalog)))
+        (pins (make-hash-table :test #'equal)) summaries)
+    (when families
+      (dolist (name (directory-files gptel-agent-session-directory nil "\\.pin\\'" t))
+        (puthash name t pins)))
+    (dolist (family families)
+      (let* ((main (car family)) (id (plist-get main :id)) (root (plist-get main :project))
+             (time 0) (apps 0))
+        (when (or (not project) (equal project root))
+          (dolist (record family)
+            (setq time (max time (or (plist-get record :activity) (plist-get record :updated)))
+                  apps (and apps (plist-get record :app-count)
+                            (+ apps (plist-get record :app-count)))))
+          (push (list :id id :name (plist-get main :name) :project root :members family
+                      :activity time :app-count apps
+                      :pin (+ (if (gethash (gptel-agent-session-store--pin id) pins) 2 0)
+                              (if (and root (gethash (gptel-agent-session-store--pin id root) pins))
+                                  1 0)))
+                summaries))))
+    (sort summaries
+          (lambda (a b)
+            (if (= (plist-get a :pin) (plist-get b :pin))
+                (> (plist-get a :activity) (plist-get b :activity))
+              (> (plist-get a :pin) (plist-get b :pin)))))))
+
+(defun gptel-agent-session--pin-label (summary)
+  "Return the compact pin label of SUMMARY."
+  (aref ["" "+" "*" "*+"] (plist-get summary :pin)))
+
+(defun gptel-agent-session--read-project ()
+  "Choose among the root projects of saved families."
+  (let* ((projects (delete-dups (delq nil (mapcar (lambda (item) (plist-get item :project))
+                                                  (gptel-agent-session--summaries)))))
+         (here (gptel-agent-session--project)))
+    (unless projects (user-error "No saved sessions with project metadata"))
+    (completing-read "Saved project: " projects nil t nil nil
+                     (and (member here projects) here))))
+
+(defun gptel-agent-session-filter-project (project)
+  "Show only saved families in PROJECT. With a prefix, clear the filter."
+  (interactive (list (unless current-prefix-arg (gptel-agent-session--read-project))))
+  (unless (derived-mode-p 'gptel-agent-sessions-mode)
+    (user-error "Filter projects in the saved sessions list"))
+  (setq gptel-agent-session--list-project project)
+  (gptel-agent-session--refresh))
+
+;;;###autoload
+(defun gptel-agent-session-toggle-pin (id &optional project)
+  "Toggle a pin for the saved family containing ID.
+With a prefix, pin or unpin its whole PROJECT. Neither changes activity."
+  (interactive (list (if (derived-mode-p 'gptel-agent-sessions-mode)
+                         (gptel-agent-session--selected-id)
+                       (gptel-agent-session--choose "Pin or unpin family: "))
+                     current-prefix-arg))
+  (gptel-agent-session--call-with-lock
+   (lambda ()
+     (let* ((family (gptel-agent-session--family id (gptel-agent-session--catalog)))
+            (root (plist-get (car family) :id))
+            (directory (when project (or (plist-get (car family) :project)
+                                         (user-error "No project recorded for this family"))))
+            (file (expand-file-name (gptel-agent-session-store--pin root directory)
+                                    gptel-agent-session-directory)))
+       ;; Independent markers avoid invalidating an in-flight checkpoint.
+       (if (file-exists-p file)
+           (delete-file file)
+         (gptel-agent-session-store--write-atomic file ".pin-" '(t))))))
+  (when (derived-mode-p 'gptel-agent-sessions-mode) (gptel-agent-session--refresh)))
+
 (defun gptel-agent-session--refresh ()
   "Refresh the session browser using headers only, without loading transcripts."
   (setq gptel-agent-session--list-directory
-        (file-name-as-directory (expand-file-name gptel-agent-session-directory)))
+        (file-name-as-directory (expand-file-name gptel-agent-session-directory))
+        mode-line-process (when gptel-agent-session--list-project
+                            (list " " 'gptel-agent-session--list-project)))
   (let ((open (make-hash-table :test #'equal)))
     (dolist (buffer (buffer-list))
       (when-let* ((id (buffer-local-value 'gptel-agent-session--id buffer)))
         (puthash id t open)))
     (setq tabulated-list-entries
           (mapcar
-           (lambda (family)
-             (let* ((root (car family))
-                    (updated (apply #'max (mapcar (lambda (record) (or (plist-get record :updated) 0)) family)))
+           (lambda (root)
+             (let* ((family (plist-get root :members))
+                    (project (plist-get root :project))
                     (id (plist-get root :id)))
                (list id (vector (plist-get root :name)
                                 (number-to-string (length family))
                                 (number-to-string (cl-count-if
                                                    (lambda (record) (gethash (plist-get record :id) open)) family))
-                                (format-time-string "%Y-%m-%d %H:%M" (seconds-to-time updated))
+                                (if-let* ((count (plist-get root :app-count)))
+                                    (number-to-string count) "—")
+                                (gptel-agent-session--pin-label root)
+                                (if project
+                                    (propertize (file-name-nondirectory (directory-file-name project))
+                                                'help-echo project)
+                                  "—")
+                                (format-time-string "%Y-%m-%d %H:%M" (plist-get root :activity))
                                 (substring id 0 12)))))
-           (gptel-agent-session--families (gptel-agent-session--catalog)))))
+           (gptel-agent-session--summaries gptel-agent-session--list-project))))
   (tabulated-list-print t))
 
 (define-derived-mode gptel-agent-sessions-mode tabulated-list-mode "Agent Sessions"
-  "Browse saved discussion families.  RET opens, d deletes, g refreshes."
-  (setq tabulated-list-format [("Session" 36 t) ("Chats" 6 t) ("Open" 6 t)
-                              ("Last saved" 17 t) ("ID" 12 t)]
-        tabulated-list-sort-key '("Last saved" . t)
+  "Browse saved families. RET opens, P pins, / filters, d deletes, g refreshes."
+  (setq tabulated-list-format [("Session" 30 t) ("Chats" 5 t) ("Open" 4 t)
+                               ("Apps" 4 t) ("Pin" 3 t) ("Project" 19 t)
+                               ("Last activity" 17 t) ("ID" 12 t)]
+        tabulated-list-sort-key nil
         tabulated-list-padding 2)
   (add-hook 'tabulated-list-revert-hook #'gptel-agent-session--refresh nil t)
   (tabulated-list-init-header))
@@ -1039,21 +1142,27 @@ with a prefix argument to `gptel-agent-session-save'."
 
 (define-key gptel-agent-sessions-mode-map (kbd "RET") #'gptel-agent-session-open)
 (define-key gptel-agent-sessions-mode-map (kbd "d") #'gptel-agent-session-delete)
+(define-key gptel-agent-sessions-mode-map (kbd "P") #'gptel-agent-session-toggle-pin)
+(define-key gptel-agent-sessions-mode-map (kbd "/") #'gptel-agent-session-filter-project)
 
-(defun gptel-agent-session--choose (&optional prompt)
-  "Choose a saved chat family by name and persistent ID."
-  (let* ((records (gptel-agent-session--catalog))
-         (index (make-hash-table :test #'equal))
-         (_ (dolist (record records) (puthash (plist-get record :id) t index)))
-         (roots (cl-remove-if (lambda (record)
-                                (gethash (plist-get record :parent) index))
-                              records))
-         (choices (mapcar (lambda (record)
-                            (cons (format "%s  [%s]" (plist-get record :name)
-                                          (substring (plist-get record :id) 0 12))
-                                  (plist-get record :id))) roots)))
+(defun gptel-agent-session--choose (&optional prompt project)
+  "Choose a saved family with PROMPT, optionally limited to PROJECT."
+  (let ((choices
+         (mapcar (lambda (record)
+                   (cons (format "%s%s  %s  [%s]" (gptel-agent-session--pin-label record)
+                                 (plist-get record :name)
+                                 (or (plist-get record :project) "—")
+                                 (substring (plist-get record :id) 0 12))
+                         (plist-get record :id)))
+                 (gptel-agent-session--summaries project))))
     (unless choices (user-error "No saved discussion sessions"))
     (cdr (assoc (completing-read (or prompt "Restore discussion family: ") choices nil t) choices))))
+
+;;;###autoload
+(defun gptel-agent-session-restore-project (project)
+  "Choose and restore a saved family belonging to PROJECT."
+  (interactive (list (gptel-agent-session--read-project)))
+  (pop-to-buffer (gptel-agent-session-restore (gptel-agent-session--choose nil project))))
 
 (defun gptel-agent-session--bounded-fence-map (start end)
   "Fold START through END and return TAB controls using those exact bounds."
@@ -1180,6 +1289,8 @@ FAMILY-ID supplies the shared display identity for a native family restore."
                   (copy-marker position nil))
                 gptel-agent-session--parent-id (plist-get record :parent)
                 gptel-agent-session--last-save (float-time)
+                gptel-agent-session--activity (or (plist-get record :activity)
+                                                  (plist-get record :updated))
                 gptel-agent-discussion--inbox (plist-get record :inbox)
                 gptel-agent-discussion--reports (plist-get record :reports)
                 gptel-agent-discussion--interrupted

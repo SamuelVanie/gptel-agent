@@ -49,10 +49,26 @@
     (error "Invalid snapshot reference for %s: %S" id file))
   file)
 
+(defun gptel-agent-session-store--header (record)
+  "Build the same bounded catalog header for snapshots and manifests.
+Skip exceptionally long paths instead of truncating two projects to
+one identity. Old snapshots without a project use their working directory."
+  (let ((project (or (plist-get record :project) (plist-get record :directory))))
+    (list :version 1 :id (plist-get record :id) :parent (plist-get record :parent)
+          :name (truncate-string-to-width (plist-get record :name) 160)
+          :project (and (stringp project) (<= (length project) 512)
+                        (substring-no-properties project))
+          :app-count (length (plist-get record :canvases))
+          :activity (or (plist-get record :activity) (plist-get record :updated))
+          :updated (plist-get record :updated))))
+
 (defun gptel-agent-session-store--check-header (record id &optional legacy)
   "Validate RECORD as ID's metadata, optionally allowing LEGACY references."
   (unless (and (proper-list-p record) (equal id (plist-get record :id))
                (stringp (plist-get record :name))
+               (or (null (plist-get record :project)) (stringp (plist-get record :project)))
+               (or (null (plist-get record :app-count)) (natnump (plist-get record :app-count)))
+               (or (null (plist-get record :activity)) (numberp (plist-get record :activity)))
                (numberp (plist-get record :updated)))
     (error "Invalid session header for %s" id))
   (gptel-agent-session-store--check-id id)
@@ -452,6 +468,12 @@ also returned when present."
       (maphash (lambda (file _) (push file files)) obsolete)
       files)))
 
+(defun gptel-agent-session-store--pin (root &optional project)
+  "Return the local marker name for ROOT's family pin or PROJECT pin."
+  (concat (if project (concat "project-" (secure-hash 'sha256 project))
+            (gptel-agent-session-store--check-id root))
+          ".pin"))
+
 (defun gptel-agent-session-store--files (directory ids)
   "Return stored files belonging to the families containing IDS in DIRECTORY.
 Include manifests, committed payloads, obsolete versions and legacy files,
@@ -471,8 +493,10 @@ so deleting a family cannot expose an older or staged copy afterward."
     (maphash (lambda (id root) (when (gethash root roots) (puthash id t members)))
              (plist-get index :superseded))
     (maphash (lambda (root _)
-               (let ((file (expand-file-name (concat "families/" root ".eld") directory)))
-                 (when (file-exists-p file) (puthash file t files)))) roots)
+               (dolist (name (list (concat "families/" root ".eld")
+                                   (gptel-agent-session-store--pin root)))
+                 (let ((file (expand-file-name name directory)))
+                   (when (file-regular-p file) (puthash file t files))))) roots)
     (maphash (lambda (id _)
                (dolist (file (list (expand-file-name (concat id ".eld") directory)
                                    (gptel-agent-session-store--file directory id)))
