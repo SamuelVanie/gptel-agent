@@ -10,6 +10,15 @@
     (should-not (locate-library library)))
   (require 'gptel-agent)
   (should (string-suffix-p ".elc" (symbol-file 'gptel-agent 'defun)))
+  ;; A source-only load path or Straight build may have no generated
+  ;; autoloads.  M-x must find the entry points without starting a host.
+  (dolist (command '(gptel-canvas-open gptel-canvas-open-saved
+                     gptel-canvas-save gptel-canvas-stop
+                     gptel-canvas-history gptel-canvas-revert
+                     gptel-canvas-edit-source))
+    (should (commandp command)))
+  (should-not (featurep 'gptel-canvas))
+  (should-not (featurep 'gptel-canvas-edit))
   (require 'gptel-openai)
   (setq gptel-backend (gptel-make-openai "startup" :host "example.invalid"
                                          :key "unused" :models '(test))
