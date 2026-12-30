@@ -53,6 +53,7 @@
 (defvar-local gptel-canvas--view-id nil)
 (defvar-local gptel-canvas--view-seen nil)
 (defvar-local gptel-canvas--origin nil)
+(defvar-local gptel-canvas--inspected nil)
 (defvar gptel-canvas-save-hook nil
   "Functions called with the app after an explicit save or restore.")
 (defconst gptel-canvas--max-bytes (* 1024 1024))
@@ -207,6 +208,10 @@ Fail without changing APP if OLD is absent or ambiguous.  Like
     (unless items (user-error "No matching open canvases"))
     (cdr (assoc (completing-read "Canvas: " items nil t) items))))
 
+(defun gptel-canvas--target ()
+  "Return the app being inspected, or prompt for an open one."
+  (or gptel-canvas--inspected (gptel-canvas--choose)))
+
 (defun gptel-canvas-url (app)
   "Start the listener if necessary and return APP's private browser URL."
   (gptel-canvas--check app)
@@ -306,13 +311,13 @@ NEW-VIEW (interactively, a prefix argument) is non-nil.  Return APP's ID."
 ;;;###autoload
 (defun gptel-canvas-open-beside (app &optional new-view)
   "Open APP beside the current window, reusing WebKit unless NEW-VIEW."
-  (interactive (list (gptel-canvas--choose) current-prefix-arg))
+  (interactive (list (gptel-canvas--target) current-prefix-arg))
   (gptel-canvas-open app 'xwidget new-view))
 
 ;;;###autoload
 (defun gptel-canvas-open-externally (app)
   "Open APP in the external browser without changing the display default."
-  (interactive (list (gptel-canvas--choose)))
+  (interactive (list (gptel-canvas--target)))
   (gptel-canvas-open app 'browser))
 
 ;;;###autoload
@@ -429,6 +434,135 @@ Once delivered, the action cannot be recalled or automatically retried."
       ((error quit) (setq failure (error-message-string err))))
     (unless queued (funcall callback result failure))))
 
+(defun gptel-canvas--action-choices (description)
+  "Return the callable names and annotations from app DESCRIPTION."
+  (let (choices)
+    (seq-doseq (action (alist-get 'actions description))
+      (let ((name (alist-get 'name action)))
+        ;; Emacs handlers precede browser actions of the same name.
+        (unless (assoc name choices)
+          (push (cons name
+                      (if-let* ((text (alist-get 'description action)))
+                          (concat "  Browser  " (string-clean-whitespace text))
+                        "  Emacs"))
+                choices))))
+    (nreverse choices)))
+
+(defun gptel-canvas--action-result (app name result failure)
+  "Show RESULT or FAILURE from APP action NAME without selecting a window."
+  (let ((buffer (get-buffer-create (format "*Canvas result %s*" (gptel-canvas-id app)))))
+    (with-current-buffer buffer
+      (special-mode)
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (propertize (format "%s · %s\n\n" (gptel-canvas-title app) name) 'face 'bold))
+        (if failure (insert (propertize failure 'face 'error))
+          (json-insert result))
+        (goto-char (point-min))
+        (set-buffer-modified-p nil)))
+    (display-buffer buffer)))
+
+(defun gptel-canvas--read-arguments (action)
+  "Read JSON arguments for an annotated ACTION without saving input history."
+  (let* ((history-add-new-input nil)
+         (prompt (format "%s%s — JSON arguments: " (car action)
+                         (truncate-string-to-width (cdr action) 100 nil nil "…")))
+         (input (string-trim-left (read-string prompt nil nil "{}"))))
+    (unless (string-prefix-p "{" input) (user-error "Expected a JSON object"))
+    (condition-case nil
+        (json-parse-string input :object-type 'alist)
+      (json-error (user-error "Invalid JSON arguments")))))
+
+;;;###autoload
+(defun gptel-canvas-invoke-action (app)
+  "Choose an advertised APP action and enter a JSON argument object.
+Show the response in a read-only buffer.  Do not retry failed actions."
+  (interactive (list (gptel-canvas--target)))
+  (let* ((description (gptel-canvas-describe app))
+         (choices (gptel-canvas--action-choices description))
+         (host (gptel-canvas--actions app))
+         (client (gptel-canvas-client app)))
+    (unless choices
+      (user-error "No actions available. Open the canvas and wait for it to register actions"))
+    (let* ((name (let ((completion-extra-properties
+                        (list :annotation-function (lambda (key) (cdr (assoc key choices))))))
+                   (completing-read "Canvas action: " choices nil t)))
+           (action (or (assoc name choices) (user-error "Choose a listed action")))
+           (handler (cdr (assoc name host)))
+           (args (gptel-canvas--read-arguments action)))
+      (gptel-canvas--check-version app (alist-get 'version description))
+      (let ((current-p
+             (lambda ()
+               (and (eq handler (cdr (assoc name (gptel-canvas--actions app))))
+                    (or handler
+                        (and (equal client (gptel-canvas-client app))
+                             (member action (gptel-canvas--action-choices
+                                             (gptel-canvas-describe app)))))))))
+        (unless (funcall current-p)
+          (user-error "Canvas view or action changed. Choose it again"))
+        (gptel-canvas-invoke app name args
+                             (apply-partially #'gptel-canvas--action-result app name)
+                             current-p)))))
+
+(defvar-keymap gptel-canvas-inspect-mode-map
+  :parent special-mode-map
+  "a" #'gptel-canvas-invoke-action
+  "o" #'gptel-canvas-open-beside
+  "b" #'gptel-canvas-open-externally)
+
+(define-derived-mode gptel-canvas-inspect-mode special-mode "Canvas"
+  "Inspect a live app, its registered actions and recent errors."
+  (setq-local revert-buffer-function #'gptel-canvas--inspect-refresh))
+
+(defun gptel-canvas--inspect-refresh (&rest _)
+  "Refresh the current Canvas inspection without running any actions."
+  (let* ((app gptel-canvas--inspected)
+         (data (gptel-canvas-describe app))
+         (owner (gptel-canvas-owner app))
+         (online (eq t (alist-get 'online data)))
+         (inhibit-read-only t))
+    (erase-buffer)
+    (insert (propertize (alist-get 'title data) 'face 'bold) "  "
+            (propertize (if online "Online" "Offline") 'face (if online 'success 'warning))
+            (format "\nID       %s\nOwner    %s\nSource   v%d    State revision   %d\n"
+                    (alist-get 'id data)
+                    (cond ((buffer-live-p owner) (buffer-name owner))
+                          ((equal (alist-get 'id data) "runner") "Runner")
+                          (t "Standalone"))
+                    (alist-get 'version data) (alist-get 'revision data))
+            "\ng Refresh    a Invoke    o Open beside    b Browser    q Quit\n"
+            (propertize "\nActions\n" 'face 'bold))
+    (if-let* ((choices (gptel-canvas--action-choices data)))
+        (dolist (entry choices) (insert (car entry) (cdr entry) "\n"))
+      (insert "No registered actions\n"))
+    (insert (propertize "\nRecent errors\n" 'face 'bold))
+    (if (zerop (length (alist-get 'errors data))) (insert "None\n")
+      (seq-doseq (entry (alist-get 'errors data))
+        (insert (string-clean-whitespace entry) "\n")))
+    (insert (propertize "\nShared state\n" 'face 'bold))
+    (json-insert (alist-get 'state data))
+    (insert "\n")
+    (goto-char (point-min))
+    (set-buffer-modified-p nil)))
+
+;;;###autoload
+(defun gptel-canvas-inspect (app)
+  "Inspect APP's status, owner, actions, recent errors and data in Emacs."
+  (interactive (list (gptel-canvas--target)))
+  (gptel-canvas--check app)
+  (let ((buffer (get-buffer-create (format "*Canvas %s*" (gptel-canvas-id app)))))
+    (with-current-buffer buffer
+      (gptel-canvas-inspect-mode)
+      (setq gptel-canvas--inspected app)
+      (gptel-canvas--inspect-refresh))
+    (pop-to-buffer buffer)))
+
+(defun gptel-canvas--record-error (app text)
+  "Keep a bounded list of recent browser errors TEXT for APP."
+  (let ((message (truncate-string-to-width text 1000)))
+    (setf (gptel-canvas-errors app)
+          (seq-take (cons message (delete message (gptel-canvas-errors app))) 8))))
+
 (defun gptel-canvas--poll (app data)
   "Check in a browser client for APP and return work for its DATA."
   (let ((case-fold-search nil)
@@ -520,14 +654,16 @@ Once delivered, the action cannot be recalled or automatically retried."
                      (stringp (alist-get 'client data))
                      (equal (alist-get 'client data) (gptel-canvas--request-delivered req)))
           (user-error "Unknown or expired action"))
+        (when-let* ((failure (alist-get 'error data)))
+          (unless (stringp failure) (user-error "Expected browser error text"))
+          (gptel-canvas--record-error app (concat (gptel-canvas--request-action req)
+                                                  " — " failure)))
         (gptel-canvas--finish app req (alist-get 'result data)
                               (alist-get 'error data))
         t))
      ((equal method "error")
-      (let ((message (truncate-string-to-width (alist-get 'message data) 1000)))
-        (setf (gptel-canvas-errors app)
-              (seq-take (cons message (delete message (gptel-canvas-errors app))) 8))
-        t))
+      (gptel-canvas--record-error app (alist-get 'message data))
+      t)
      (t (user-error "Unknown browser operation")))))
 
 (defun gptel-canvas--save-id-p (id)
@@ -713,9 +849,9 @@ If already active, show the existing live app."
         (erase-buffer)
         (insert (propertize (format "%s · v%d" (alist-get 'title data) number) 'face 'bold)
                 "\nUse M-x gptel-canvas-revert on the open app to restore this version.\n\n"
-                (propertize "Shared data\n" 'face 'bold)
-                (json-serialize (alist-get 'state data))
-                (propertize "\n\nSource\n" 'face 'bold)
+                (propertize "Shared data\n" 'face 'bold))
+        (json-insert (alist-get 'state data))
+        (insert (propertize "\n\nSource\n" 'face 'bold)
                 (alist-get 'html data))
         (goto-char (point-min))
         (set-buffer-modified-p nil)))

@@ -45,7 +45,7 @@ If you opted out of automatic saving, save any new apps you want to keep first.
 * Try a drawing
 
 Run =M-x gptel-agent-canvas-whiteboard= in an enabled chat. Draw, place
-labels or undo the last mark. Ask in your chat, “Add a blue arrow pointing
+labels or undo your last mark. Ask in your chat, “Add a blue arrow pointing
 to my label.” The agent can inspect the coordinates, colors and text and
 add marks on that same board. This works even with text-only models.
 
@@ -57,7 +57,8 @@ model. An image is sent only for that request. Emacs shows the message,
 destination, model and any attachment size for approval. A busy chat or
 unsent draft in Emacs blocks submission. You can start typing a follow-up
 on the board while Emacs waits for confirmation. The answer can come back
-as text on the board or as changes to the drawing.
+as text on the board or as changes to the drawing. See the [[file:whiteboard.org][whiteboard
+guide]] for selecting marks and adding them to a draft.
 
 * Work with Runner
 
@@ -128,6 +129,28 @@ Use =gptel-agent-canvas-attach= to grant chat access.
 | =gptel-canvas-revert= | Restore an open app's source and shared data from a saved version. |
 | =gptel-canvas-stop= | Disconnect all views of one app and discard any unsaved data. |
 
+* Inspect and invoke actions in Emacs
+
+Use =M-x gptel-canvas-inspect= to see a live app's owner, connection,
+source version, state revision, actions, recent browser errors and shared
+data. Reading the buffer launches nothing. Press =g= to refresh, =o= to
+open beside, =b= for the browser and =q= to leave.
+
+Press =a= or run =M-x gptel-canvas-invoke-action=, choose an advertised
+action and enter a JSON object. For example, choose =board.inspect= and
+enter ~{"selected":true}~. Press =RET= at an empty prompt for ~{}~.
+Completion annotates browser actions with their descriptions. Treat
+these as app-supplied text. A browser action needs a connected view.
+Emacs actions can be available offline and keep their usual confirmations.
+The result or error appears in a separate read-only buffer.
+
+In Lisp, =(gptel-canvas-describe app)= returns the app's public data and
+actions. Use =(gptel-canvas-invoke app name args callback)= with a symbol
+alist of arguments and a function accepting the result and an error string,
+one of which is normally =nil=. An optional fifth argument is a no-argument
+predicate checked before browser delivery. Returning =nil= cancels a
+queued action.
+
 * Saving and version history
 
 New apps and whiteboards save by default. Set =gptel-agent-canvas-auto-save=
@@ -152,6 +175,9 @@ reopening it. If the file changed on disk, stop the app and reopen it to
 load the latest copy.
 
 ** Edit source without overwriting newer work
+
+To edit interactively, run =M-x gptel-canvas-edit-source=. See
+[[file:canvas-authoring.org][editing and previewing HTML]] for the native diff and preview commands.
 
 The Canvas tool's =read= returns =html= and its live source =version=.
 For a small change, use =edit= with the app ID, that =version= and =data=

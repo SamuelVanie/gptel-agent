@@ -546,7 +546,7 @@ ID, TITLE, HTML, NAME, DATA, REVISION and VERSION are Canvas tool parameters."
                          ((not (gptel-agent-canvas--active-p grant))
                           "Error: Canvas access expired")
                          (failure (concat "Error: " failure))
-                         (t (json-serialize result)))))
+                         (t (with-temp-buffer (json-insert result) (buffer-string))))))
              (setq callback nil)
              (funcall done value)))))
     (condition-case err

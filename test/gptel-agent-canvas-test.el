@@ -246,6 +246,11 @@
            (app (gptel-canvas-create :title "Demo" :html "<p>Ω</p>" :owner (current-buffer)))
            (id (gptel-canvas-id app))
            (data "{\"old\":\"Ω\",\"new\":\"Hello\"}"))
+      (let ((fsm (gptel-make-fsm :state 'TOOL :info (list :buffer (current-buffer))))
+            result)
+        (setf (gptel-agent-canvas--grant-request grant) fsm)
+        (gptel-agent-canvas--dispatch grant fsm (lambda (value) (setq result value)) "read" id)
+        (should (string-search "Ω" result)))
       (should (eq 1 (alist-get 'version (gptel-agent-canvas--run grant "read" id nil nil nil nil))))
       (should-error (gptel-agent-canvas--run grant "edit" id nil nil data nil))
       (should (eq 2 (alist-get 'version
