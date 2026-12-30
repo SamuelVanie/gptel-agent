@@ -807,6 +807,10 @@ Keep app text, browser credentials and drawing data out of tool instructions."
 (defconst gptel-agent-canvas--design-brief
   (concat "Follow the user's visual preferences. Otherwise choose a fresh palette, "
           "typography and layout suited to this app without asking. "
+          "Avoid defaulting to a single hue, purple-blue gradients, navy and slate, "
+          "sandy beige, cream with terracotta, espresso with orange, or near-black "
+          "with neon green or bright red. Keep these when requested or justified "
+          "by the subject. Review the CSS colors for generic choices and contrast. "
           "Put the main task first and give it a distinctive, useful interaction. "
           "Use consistent spacing, readable contrast and visible keyboard focus. "
           "Adapt the layout to both a narrow Emacs split and a wide browser.")

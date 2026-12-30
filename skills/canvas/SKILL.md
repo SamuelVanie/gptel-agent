@@ -23,6 +23,12 @@ without asking. Draw colors and shapes from the subject. Let the audience
 and frequency of use guide the layout and density. Vary these choices
 across unrelated apps and keep them stable across reloads and edits.
 
+- Plan a compact palette before coding. Four to six named base colors
+  usually suffice. Avoid falling back on a single hue for everything,
+  blue-to-purple gradients, dark navy and slate, sandy beige, or espresso
+  brown with orange. Watch for familiar pairings too, especially cream
+  with terracotta and near-black with neon green or bright red. Use any
+  of these when the user asks for it or the subject gives it a purpose.
 - Open directly on the work. Give the most space to what the person
   manipulates or compares. Put the main action within reach of its result.
   Skip introductory banners and grids of summary cards unless they help
@@ -41,6 +47,11 @@ across unrelated apps and keep them stable across reloads and edits.
   or symbols. Use motion to explain changes and respect reduced motion.
   Show the next action when empty, progress while waiting and a way to
   recover from errors.
+
+Before delivery, review the actual CSS colors together. Would you choose
+the same background and accents for an unrelated app? If so, revisit the
+palette using a detail specific to this one. Check contrast again for
+text, controls and selected items.
 
 Review the layout for a narrow WebKit split and a wide browser. Let tools
 wrap or collapse before shrinking content. Check icon alignment, long
