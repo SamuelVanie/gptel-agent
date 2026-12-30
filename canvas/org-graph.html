@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Org dependencies</title>
+<style>
+:root {
+  color-scheme:light dark;
+  --paper:#f5f6f1; --panel:#fff; --text:#192f2c; --muted:#556562;
+  --border:#c4cfcb; --ink:#11675b; --tint:#e1f4ec; --error:#a03116;
+}
+@media (prefers-color-scheme:dark) {
+  :root {
+    --paper:#102421; --panel:#1b332f; --text:#ecf5f1; --muted:#b3cbc4;
+    --border:#49605b; --ink:#9be0c4; --tint:#284c43; --error:#ffb6a4;
+  }
+}
+* {box-sizing:border-box}
+body {margin:0; display:grid; height:100vh; height:100dvh; grid-template-rows:auto minmax(160px,1fr) auto;
+  background:var(--panel); color:var(--text); font:14px/1.45 system-ui,sans-serif}
+header,footer {min-width:0; padding:14px 18px}
+h1 {display:flex; align-items:center; gap:10px; font-size:18px; margin:0; letter-spacing:-.4px}
+h1 svg {color:var(--ink); width:24px; height:24px}
+p,output {display:block; color:var(--muted); font-size:13px; margin:6px 0 0}
+output {overflow-wrap:anywhere}
+output.error {color:var(--error)}
+main {overflow:auto; border-block:1px solid var(--border); background:var(--paper)}
+#board {position:relative; min-width:100%; min-height:100%;
+  background:radial-gradient(var(--border) .9px,transparent 1px) 0 0/18px 18px}
+#board svg {position:absolute; width:100%; height:100%; pointer-events:none}
+#arrows {fill:none; stroke:var(--ink); stroke-width:1.75; marker-end:url(#tip)}
+#tip {fill:var(--ink)}
+button,select {font:inherit; border:1px solid var(--border); color:inherit; background:var(--panel);
+  border-radius:7px; cursor:pointer}
+:focus-visible {outline:3px solid var(--ink); outline-offset:3px}
+#cards button {position:absolute; padding:10px 12px; text-align:left; box-shadow:0 2px 6px #0001;
+  cursor:grab; touch-action:none; -webkit-user-select:none; user-select:none}
+#cards button[aria-pressed=true],#cards button:hover {border-color:var(--ink)}
+#cards button[aria-pressed=true] {box-shadow:0 0 0 1px var(--ink); background:var(--tint)}
+#cards button.dragging {z-index:2; cursor:grabbing; opacity:.5}
+#cards button.target {outline:3px dashed var(--ink); outline-offset:3px}
+#cards small {display:block; color:var(--ink); font:600 12px/1.5 ui-monospace,monospace;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-bottom:5px}
+#cards strong {display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; height:40px;
+  overflow:hidden; overflow-wrap:anywhere; font-weight:550}
+form {display:grid; grid-template-columns:1fr 1fr auto; gap:10px; align-items:end}
+label {min-width:0; font-size:12px; color:var(--muted); font-weight:550}
+select {width:100%; display:block; margin-top:4px; padding:0 6px; height:36px; font:14px system-ui;
+  color:var(--text); text-overflow:ellipsis}
+form button {height:36px; padding-inline:14px; background:var(--ink); color:var(--panel); font-weight:600}
+form button:disabled {opacity:.55; cursor:default}
+@media (max-width:530px) {
+  header,footer {padding:10px 12px}
+  form {grid-template-columns:1fr 1fr; gap:8px}
+  form button {grid-column:span 2}
+}
+</style>
+</head>
+<body>
+<header>
+<h1><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+  <circle cx="5" cy="12" r="3"/><circle cx="19" cy="5" r="3"/><circle cx="19" cy="19" r="3"/>
+  <path d="M8 12H12V5H16M12 12V19H16"/></svg>Org dependencies</h1>
+<p>Drag a heading onto its prerequisite to add or remove an arrow. Drop on empty space to move it.</p>
+</header>
+<main aria-label="Dependency graph">
+<div id="board">
+<svg aria-hidden="true">
+  <defs><marker id="tip" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+    <path d="M0 0L7 3.5L0 7Z"/></marker></defs>
+  <g id="arrows"></g>
+</svg>
+<div id="cards"></div>
+</div>
+</main>
+<footer>
+<form>
+  <label>Heading<select id="from"></select></label>
+  <label>Depends on<select id="to"></select></label>
+  <button disabled>Add dependency</button>
+</form>
+<output role="status">Review each change in Emacs.</output>
+</footer>
+<script>
+"use strict";
+const $ = selector => document.querySelector(selector);
+const board = $("#board"), from = $("#from"), to = $("#to"), submit = $("form button");
+const width = 184, height = 88, gap = 48;
+const items = new Map();
+let snapshot, drag, pending = false, awaitingGeneration;
+
+function status(text, error = false) {
+  $("output").textContent = text;
+  $("output").classList.toggle("error", error);
+}
+function blocked() {
+  return pending || awaitingGeneration === snapshot.generation;
+}
+function controls() {
+  for (const {id, button} of items.values()) button.setAttribute("aria-pressed", from.value === id);
+  submit.disabled = blocked() || !from.value || !to.value || from.value === to.value;
+  submit.textContent = items.get(from.value)?.depends.includes(to.value)
+    ? "Remove dependency" : "Add dependency";
+}
+
+// Only show confirmed data. The RPC and the updated snapshot may arrive in either order.
+async function propose(name, args) {
+  if (blocked()) return;
+  const {generation} = snapshot;
+  pending = true;
+  controls();
+  status("Review the proposed change in Emacs…");
+  try {
+    const result = await gptel.call(name, {...args, generation});
+    if (result.applied === true) {
+      awaitingGeneration = generation;
+      status("Applied in the Org buffer.");
+    } else {
+      status("Change declined.");
+    }
+  } catch (error) {
+    status(error.message, true);
+  } finally {
+    pending = false;
+    controls();
+  }
+}
+$("form").onsubmit = event => {
+  event.preventDefault();
+  if (!submit.disabled) return propose("org.dependency", {from:from.value, to:to.value});
+};
+from.onchange = () => {
+  if (from.value === to.value) to.value = [...items.keys()].find(id => id !== from.value) || "";
+  controls();
+};
+to.onchange = controls;
+
+function cancelDrag() {
+  if (!drag) return;
+  drag.item.button.classList.remove("dragging");
+  drag.item.button.style.transform = "";
+  drag.target?.button.classList.remove("target");
+  drag = null;
+}
+document.addEventListener("keydown", event => { if (event.key === "Escape") cancelDrag(); });
+
+function bindCard(item) {
+  const {button, id, x, y} = item;
+  button.onclick = () => {
+    from.value = id;
+    from.onchange();
+  };
+  button.onpointerdown = event => {
+    if (event.button || drag || blocked()) return;
+    button.setPointerCapture(event.pointerId);
+    const rect = board.getBoundingClientRect();
+    drag = {item, pointer:event.pointerId, startX:event.clientX - rect.left, startY:event.clientY - rect.top};
+  };
+  button.onpointercancel = button.onlostpointercapture = event => {
+    if (event.pointerId === drag?.pointer) cancelDrag();
+  };
+  button.onpointermove = event => {
+    if (event.pointerId !== drag?.pointer) return;
+    const rect = board.getBoundingClientRect();
+    const px = event.clientX - rect.left, py = event.clientY - rect.top;
+    const dx = px - drag.startX, dy = py - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+    drag.moved = true;
+    const clamp = n => Math.max(0, Math.min(10000, Math.round(n)));
+    drag.x = clamp(x + dx);
+    drag.y = clamp(y + dy);
+    button.style.transform = `translate(${drag.x - x}px,${drag.y - y}px)`;
+    button.classList.add("dragging");
+    drag.target?.button.classList.remove("target");
+    drag.target = [...items.values()].find(other => other !== item
+      && px >= other.x && px <= other.x + width && py >= other.y && py <= other.y + height);
+    drag.target?.button.classList.add("target");
+  };
+  button.onpointerup = event => {
+    if (event.pointerId !== drag?.pointer) return;
+    button.onpointermove(event);
+    const drop = drag;
+    cancelDrag();
+    const rect = $("main").getBoundingClientRect();
+    if (!drop.moved || event.clientX < rect.left || event.clientX > rect.right
+        || event.clientY < rect.top || event.clientY > rect.bottom) return;
+    if (drop.target) {
+      from.value = id;
+      to.value = drop.target.id;
+      return propose("org.dependency", {from:id, to:to.value});
+    }
+    if (drop.x !== x || drop.y !== y) return propose("org.position", {id, x:drop.x, y:drop.y});
+  };
+}
+
+function arrow(a, b) {
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  const x = a.x + width/2, y = a.y + height/2, dx = b.x - a.x, dy = b.y - a.y;
+  // Bend long runs around intervening cards in the same row or column.
+  if (!dx && Math.abs(dy) > (height + gap) * 1.5) {
+    const edge = x + width/2 + 5;
+    path.setAttribute("d", `M${edge} ${y}c38 0 38 ${dy} 0 ${dy}`);
+  } else if (!dy && Math.abs(dx) > (width + gap) * 1.5) {
+    const edge = y + height/2 + 5;
+    path.setAttribute("d", `M${x} ${edge}c0 38 ${dx} 38 ${dx} 0`);
+  } else {
+    const inset = Math.min((width/2 + 5) / Math.abs(dx), (height/2 + 5) / Math.abs(dy));
+    if (inset >= .5) return;
+    path.setAttribute("d", `M${x + dx*inset} ${y + dy*inset}L${x + dx*(1-inset)} ${y + dy*(1-inset)}`);
+  }
+  $("#arrows").append(path);
+}
+
+function render(state) {
+  if (drag) {
+    cancelDrag();
+    status("Graph changed. Drag again to propose a change.");
+  }
+  snapshot = state;
+  const previous = [from.value, to.value];
+  items.clear();
+  for (const el of [from, to, $("#cards"), $("#arrows")]) el.replaceChildren();
+  const columns = Math.max(1, Math.floor($("main").clientWidth / (width + gap)));
+  const placed = state.nodes.filter(node => Number.isInteger(node.x) && Number.isInteger(node.y));
+  let overflow = state.nodes.length, right = 0, bottom = 0;
+  state.nodes.forEach((node, i) => {
+    let {x, y} = node;
+    if (!placed.includes(node)) {
+      // Keep each heading's original slot unless a saved position occupies it.
+      for (let slot = i; ; slot = overflow++) {
+        x = gap/2 + (slot % columns) * (width + gap);
+        y = gap/2 + Math.floor(slot / columns) * (height + gap);
+        if (!placed.some(p => Math.abs(p.x - x) < width + 10 && Math.abs(p.y - y) < height + 10)) break;
+      }
+    }
+    right = Math.max(right, x + width + gap);
+    bottom = Math.max(bottom, y + height + gap);
+    const button = document.createElement("button");
+    Object.assign(button.style, {left:x+"px", top:y+"px", width:width+"px", height:height+"px"});
+    items.set(node.id, {...node, x, y, button, number:"#"+(i+1)});
+  });
+  board.style.width = right+"px";
+  board.style.height = bottom+"px";
+  for (const item of items.values()) {
+    const {button, id, number} = item;
+    const title = document.createElement("strong"), details = document.createElement("small");
+    const dependencies = item.depends.map(key => items.get(key)).filter(other => other && other !== item);
+    const numbers = dependencies.map(node => node.number).join(", ");
+    details.textContent = [number, item.todo, numbers && "→ "+numbers].filter(Boolean).join("  ");
+    title.textContent = item.title || "Untitled";
+    button.title = number+" "+title.textContent + (numbers ? " · Depends on "+numbers : "");
+    button.setAttribute("aria-label", [item.todo, button.title].filter(Boolean).join(" "));
+    button.append(details, title);
+    bindCard(item);
+    $("#cards").append(button);
+    for (const target of dependencies) arrow(item, target);
+    for (const select of [from, to]) {
+      const option = document.createElement("option");
+      option.value = id;
+      option.textContent = number+" "+title.textContent;
+      select.append(option);
+    }
+  }
+  from.value = items.has(previous[0]) ? previous[0] : state.nodes[0]?.id || "";
+  to.value = items.has(previous[1]) ? previous[1] : state.nodes[1]?.id || "";
+  controls();
+}
+gptel.state.watch(render);
+addEventListener("resize", () => { if (snapshot) render(snapshot); });
+</script>
+</body>
+</html>
