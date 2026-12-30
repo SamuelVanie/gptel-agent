@@ -41,6 +41,9 @@ form button:hover:enabled{background:#defabf}
 output{color:#bed3cb;font-size:13px;overflow-wrap:anywhere}
 #answer{margin:0 auto;width:min(100%,850px);max-height:17vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 #answer:empty{display:none}
+#recovery{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 12px;border-radius:10px;background:#563b23;color:#fff4cd}
+#recovery span{flex:1;min-width:120px;overflow-wrap:anywhere;font-size:13px}
+#recovery button{background:#ffcf94;color:#33210e}
 @media(max-width:740px){
   main{gap:10px;padding-block:12px}header{justify-content:center}
   .tools{gap:3px;justify-content:center}button{padding:0 6px}
@@ -66,7 +69,8 @@ output{color:#bed3cb;font-size:13px;overflow-wrap:anywhere}
   <button id="pen" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 20l5-1L21 7l-4-4L5 15zM14 6l4 4M5 15l4 4"/></svg>Draw</button>
   <button id="type" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 7V4h16v3M12 4v16M8 20h8"/></svg>Label</button>
   <div id="colors" role="group" aria-label="Ink"></div>
-  <button id="undo" title="Undo the last mark"><svg viewBox="0 0 24 24"><path d="M9 5l-6 6 6 6M3 11h11q7 0 7 8"/></svg>Undo</button>
+  <button id="undo" title="Undo my last edit in this view"><svg viewBox="0 0 24 24"><path d="M9 5l-6 6 6 6M3 11h11q7 0 7 8"/></svg>Undo</button>
+  <button id="redo" title="Redo my edit"><svg viewBox="0 0 24 24"><path d="M15 5l6 6-6 6 6M21 11H10q-7 0-7 8"/></svg>Redo</button>
 </div>
 </header>
 <section id="sheet" aria-label="Drawing surface">
@@ -76,6 +80,9 @@ output{color:#bed3cb;font-size:13px;overflow-wrap:anywhere}
     <input id="label" placeholder="Type a label and press Enter" aria-label="New label" maxlength="80" hidden>
   </div>
 </section>
+<div id="recovery" hidden>
+  <span role="alert"></span><button id="retry">Retry</button><button id="discard">Discard</button>
+</div>
 <p id="answer" aria-live="polite"></p>
 <footer>
   <output></output>
@@ -93,7 +100,7 @@ const canvas = $("canvas"), ctx = canvas.getContext("2d"), label = $("#label");
 const colors = {chalk:"#f5f4df",lime:"#c9f693",orange:"#ffad74",blue:"#83d3ff"};
 let ink = "chalk", tool = "pen", drag, anchor;
 const status = text => $("output").textContent = text;
-function attempt(promise) { promise.catch(error => { render(gptel.state.value); status(error.message); }); }
+function attempt(promise) { return promise.catch(error => { render(gptel.state.value); status(error.message); }); }
 function draw(mark) {
   ctx.fillStyle = ctx.strokeStyle = colors[mark.color] || colors.chalk;
   if (mark.kind === "label") {
@@ -116,9 +123,23 @@ function draw(mark) {
 function render({marks=[],answer=""}) {
   ctx.clearRect(0,0,1200,720);
   marks.forEach(draw);
+  for (const {mark} of rejected) {
+    if (!marks.some(m=>m.id===mark.id)) {
+      ctx.globalAlpha = 0.5;
+      draw(mark);
+      ctx.globalAlpha = 1;
+    }
+  }
   if (drag) draw(drag);
-  $("#hint").hidden = !!marks.length || !!drag || !label.hidden;
-  $("#undo").disabled = !marks.length;
+  $("#hint").hidden = !!marks.length || !!drag || !!rejected.length || !label.hidden;
+  $("#undo").disabled = !historyByAuthor.user.done.length;
+  $("#redo").disabled = !historyByAuthor.user.undone.length;
+  $("#recovery").hidden = !rejected.length;
+  if (rejected.length) {
+    const {mark,reason} = rejected[0];
+    $("#recovery span").textContent = rejected.length+" unresolved · "+mark.author+" "+mark.kind+" "+
+      mark.id.slice(0,8)+" · "+(marks.some(m=>sameMark(m,mark)) ? "Already saved. Retry to confirm." : reason);
+  }
   $("#answer").textContent = answer;
   if (!$("form button").disabled)
     status(marks.length + (marks.length === 1 ? " mark" : " marks") + "   ·   1200 × 720");
@@ -126,22 +147,99 @@ function render({marks=[],answer=""}) {
 function point(p) {
   return Array.isArray(p) && p.length === 2 && p.every((v,i)=>Number.isFinite(v) && v>=0 && v<=[1200,720][i]);
 }
-// Serialize complete edits so a fast second gesture includes the first stroke.
+// Only content is shared. A keypress must never undo a named action, a
+// different view's work, or an unattributed mark on a restored board.
+const historyByAuthor = {user:{done:[],undone:[]},agent:{done:[],undone:[]}};
+const rejected = [];
 let pending = Promise.resolve();
-function edit(change) {
-  const run = pending.then(async () => {
-    const marks = gptel.state.value.marks || [];
-    const mark = change(marks);
-    await gptel.state.patch({marks});
-    return {id:mark.id,count:marks.length};
-  });
+function enqueue(change) {
+  const run = pending.then(change);
   pending = run.catch(()=>{});
   return run;
 }
-function add(mark) {
+function sameMark(a,b) {
+  return a.id===b.id && Object.keys(a).length===Object.keys(b).length &&
+    Object.keys(b).every(k=>JSON.stringify(a[k])===JSON.stringify(b[k]));
+}
+// Store edits as rows with their original positions. Checking the identity
+// and contents on removal also protects a remote edit reusing a mark's ID.
+async function applyEdit(rows, insert, retry=false) {
+  const marks = gptel.state.value.marks || [];
+  for (const row of rows) {
+    const {mark} = row;
+    const index = marks.findIndex(m=>m.id===mark.id);
+    if (insert) {
+      if (index!==-1) {
+        if (retry && sameMark(marks[index],mark)) {
+          row.index = index; // A lost acknowledgement, already committed.
+          return {id:mark.id,count:marks.length};
+        }
+        throw Error("This ID is already in use");
+      }
+      row.index ??= marks.length;
+      marks.splice(row.index,0,mark);
+    } else {
+      if (index===-1 || !sameMark(marks[index],mark)) throw Error("That mark changed or was removed");
+      marks.splice(index,1);
+    }
+  }
+  await gptel.state.patch({marks});
+  return {id:rows[0].mark.id,count:marks.length};
+}
+function record(author, rows, insert) {
+  const {done,undone} = historyByAuthor[author];
+  done.push({rows,insert});
+  if (done.length>100) done.shift();
+  undone.length = 0;
+  // The host can notify watchers before the patch promise resolves.
+  render(gptel.state.value);
+}
+function submit(entry) {
+  const {mark} = entry;
+  return enqueue(async ()=>{
+    const rows = [{mark}];
+    const index = rejected.indexOf(entry);
+    let result;
+    try {
+      result = await applyEdit(rows,true,index!==-1);
+    } catch (error) {
+      entry.reason = error.message;
+      if (index===-1) rejected.push(entry);
+      render(gptel.state.value);
+      throw Error(error.message+" · Resolve "+mark.id+" on the board");
+    }
+    if (index!==-1) rejected.splice(index,1);
+    record(mark.author,rows,true);
+    return result;
+  });
+}
+function add(mark, author="agent") {
   if (!Object.hasOwn(colors,mark.color)) throw Error("Use chalk, lime, orange or blue");
-  mark.id = crypto.randomUUID();
-  return edit(marks => { marks.push(mark); return mark; });
+  return submit({mark:{...mark,author,id:crypto.randomUUID()}});
+}
+$("#retry").onclick = async ()=>{
+  if (!rejected.length || $("#retry").disabled) return;
+  $("#retry").disabled = $("#discard").disabled = true;
+  try { await attempt(submit(rejected[0])); }
+  finally { $("#retry").disabled = $("#discard").disabled = false; }
+};
+$("#discard").onclick = ()=>{
+  if ($("#discard").disabled) return;
+  rejected.shift();
+  render(gptel.state.value);
+};
+function travel(author, redo, id) {
+  return enqueue(async ()=>{
+    const {done,undone} = historyByAuthor[author];
+    const [from,to] = redo ? [undone,done] : [done,undone];
+    const step = from.at(-1);
+    if (!step || (id!==undefined && step.rows[0].mark.id!==id))
+      throw Error("No matching "+author+" edit in this view");
+    const result = await applyEdit(step.rows,redo ? step.insert : !step.insert);
+    to.push(from.pop());
+    render(gptel.state.value);
+    return result;
+  });
 }
 gptel.action("board.stroke","Draw {points:[[x,y],…],color?}. Up to 2000 points, 1200×720 from top left. Colors chalk, lime, orange or blue.",
   async ({points,color="lime"})=>{
@@ -155,11 +253,10 @@ gptel.action("board.label","Write {x,y,text,color?} on the board, up to 80 chara
       throw Error("Provide a label and board coordinates");
     return add({kind:"label",color,x,y,text});
   });
-gptel.action("board.undo","Remove the latest mark, optionally verify its id with {id}.",
-  ({id}={})=>edit(marks=>{
-    if (!marks.length || (id && marks.at(-1).id !== id)) throw Error("No matching last mark");
-    return marks.pop();
-  }));
+gptel.action("board.undo","Undo the last named edit in this view, optionally verify its {id}.",
+  ({id}={})=>travel("agent",false,id));
+gptel.action("board.redo","Redo a named edit undone in this view, optionally verify its {id}.",
+  ({id}={})=>travel("agent",true,id));
 gptel.action("board.inspect","Summarize strokes and labels. Pass {id} to get an exact stroke.",
   ({id}={})=>{
     const {marks=[],answer} = gptel.state.value;
@@ -179,12 +276,12 @@ function select(next) {
 }
 $("#pen").onclick = ()=>select("pen");
 $("#type").onclick = ()=>select("type");
-function undo() { attempt(gptel.call("board.undo")); }
-$("#undo").onclick = undo;
+$("#undo").onclick = ()=>attempt(travel("user",false));
+$("#redo").onclick = ()=>attempt(travel("user",true));
 document.addEventListener("keydown",event=>{
-  if ((event.ctrlKey || event.metaKey) && event.key==="z" && event.target.tagName!=="INPUT") {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==="z" && event.target.tagName!=="INPUT") {
     event.preventDefault();
-    undo();
+    attempt(travel("user",event.shiftKey));
   }
 });
 for (const [name,color] of Object.entries(colors)) {
@@ -233,13 +330,13 @@ canvas.onpointerup = event=>{
   canvas.onpointermove(event);
   const stroke = drag;
   drag = null;
-  attempt(gptel.call("board.stroke",stroke));
+  attempt(add({kind:"stroke",points:stroke.points,color:stroke.color},"user"));
 };
 canvas.onpointercancel = event=>{
   if (event.pointerId===drag?.pointer) { drag = null; render(gptel.state.value); }
 };
 label.onkeydown = event=>{
-  if (event.key==="Enter" && label.value.trim()) attempt(gptel.call("board.label",{...anchor,text:label.value}));
+  if (event.key==="Enter" && label.value.trim()) attempt(add({kind:"label",...anchor,text:label.value},"user"));
   if (["Escape","Enter"].includes(event.key)) select("pen");
 };
 $("form").onsubmit = async event=>{
