@@ -91,14 +91,26 @@
 Preserve current app data.  A source replacement revokes extra grants."
   (interactive)
   (let ((app (gptel-canvas-edit--current))
+        (editor (current-buffer))
+        (version gptel-canvas-edit--version)
         (html (gptel-canvas-edit--text)))
-    (unless (= (gptel-canvas-version app) gptel-canvas-edit--version)
+    (unless (= (gptel-canvas-version app) version)
       (user-error "Canvas source changed.  Diff with C-c C-d or reload with C-c C-r"))
     (unless (equal html (gptel-canvas-html app))
-      (if (equal 2 (cdr (func-arity #'gptel-canvas-update)))
-          ;; Earlier hosts accept two arguments.  The guard above still applies.
-          (gptel-canvas-update app html)
-        (gptel-canvas-update app html gptel-canvas-edit--version)))
+      (save-current-buffer
+        (if (equal 2 (cdr (func-arity #'gptel-canvas-update)))
+            ;; Earlier hosts accept two arguments.  The guard above still applies.
+            (gptel-canvas-update app html)
+          (gptel-canvas-update app html version)))
+      ;; Resetting pending browser requests runs their callbacks synchronously.
+      ;; Only acknowledge our exact publication in the original editor.
+      (unless (and (eq editor (current-buffer))
+                   (eq app (gptel-canvas-edit--current))
+                   (equal version gptel-canvas-edit--version)
+                   (= (1+ version) (gptel-canvas-version app))
+                   (equal html (gptel-canvas-html app))
+                   (equal html (gptel-canvas-edit--text)))
+        (user-error "Canvas or draft changed during Apply.  Compare with C-c C-d")))
     (gptel-canvas-edit--checkpoint app)
     (message "Canvas v%d is up to date" gptel-canvas-edit--version)))
 

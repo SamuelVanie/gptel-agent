@@ -94,6 +94,54 @@
     (gptel-canvas-edit-apply)
     (should (equal (gptel-canvas-html app) "Theirs + Mine"))))
 
+(ert-deftest gptel-canvas-edit-apply-rejects-superseding-source-during-reset ()
+  (gptel-canvas-edit-test--with-draft
+    (insert "Mine")
+    (gptel-canvas--api id key gptel-canvas-test--poll)
+    (gptel-canvas-invoke app "draw" nil
+                         (lambda (_result _failure)
+                           (gptel-canvas-update app "Callback changes")))
+    (should (gptel-canvas-requests app))
+    (should-error (gptel-canvas-edit-apply) :type 'user-error)
+    (should (= (gptel-canvas-version app) 3))
+    (should (= gptel-canvas-edit--version 1))
+    (should (equal gptel-canvas-edit--base "<p>Paper</p>"))
+    (should (equal (buffer-string) "Mine<p>Paper</p>"))
+    (should (buffer-modified-p))
+    (should-error (gptel-canvas-edit-apply) :type 'user-error)
+    (should (equal (gptel-canvas-html app) "Callback changes"))
+    (should (= (gptel-canvas-version app) 3))))
+
+(ert-deftest gptel-canvas-edit-apply-keeps-edits-made-during-reset ()
+  (gptel-canvas-edit-test--with-draft
+    (insert "Mine")
+    (gptel-canvas--api id key gptel-canvas-test--poll)
+    (gptel-canvas-invoke app "draw" nil
+                         (lambda (_result _failure)
+                           (with-current-buffer editor (insert " + more"))))
+    (should-error (gptel-canvas-edit-apply) :type 'user-error)
+    (should (equal (gptel-canvas-html app) "Mine<p>Paper</p>"))
+    (should (equal (buffer-string) "Mine + more<p>Paper</p>"))
+    (should (buffer-modified-p))
+    (should (= gptel-canvas-edit--version 1))
+    (should-error (gptel-canvas-edit-apply) :type 'user-error)))
+
+(ert-deftest gptel-canvas-edit-apply-never-checkpoints-a-callbacks-buffer ()
+  (with-temp-buffer
+    (insert "Other unsaved work")
+    (let ((other (current-buffer)))
+      (gptel-canvas-edit-test--with-draft
+        (insert "Mine")
+        (gptel-canvas--api id key gptel-canvas-test--poll)
+        (gptel-canvas-invoke app "draw" nil
+                             (lambda (_result _failure) (set-buffer other)))
+        (gptel-canvas-edit-apply)
+        (should (eq editor (current-buffer)))
+        (should (= gptel-canvas-edit--version 2))
+        (should-not (buffer-modified-p))))
+    (should (buffer-modified-p))
+    (should-not gptel-canvas-edit--version)))
+
 (ert-deftest gptel-canvas-edit-closed-app-and-preview-errors-fail-safe ()
   (gptel-canvas-edit-test--with-draft
     (should-error
