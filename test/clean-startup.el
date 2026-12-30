@@ -13,6 +13,10 @@
   ;; A source-only load path or Straight build may have no generated
   ;; autoloads.  M-x must find the entry points without starting a host.
   (dolist (command '(gptel-canvas-open gptel-canvas-open-saved
+                     gptel-canvas-open-beside gptel-canvas-open-externally
+                     gptel-canvas-new-view gptel-canvas-return
+                     gptel-canvas-inspect gptel-canvas-invoke-action
+                     gptel-canvas-org-graph
                      gptel-canvas-save gptel-canvas-stop
                      gptel-canvas-history gptel-canvas-revert
                      gptel-canvas-edit-source gptel-agent-add-to-draft
@@ -20,6 +24,7 @@
     (should (commandp command)))
   (should-not (featurep 'gptel-canvas))
   (should-not (featurep 'gptel-canvas-edit))
+  (should-not (featurep 'gptel-canvas-org))
   (should-not (featurep 'gptel-agent-draft))
   (require 'gptel-openai)
   (setq gptel-backend (gptel-make-openai "startup" :host "example.invalid"
