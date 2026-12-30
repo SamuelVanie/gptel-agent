@@ -149,6 +149,19 @@
              (ref (cdr (assoc name items))))
         (gptel-agent-draft--set-refs (remq ref gptel-agent-draft--refs))))))
 
+(defun gptel-agent-draft--literal (text)
+  "Keep media links in reference TEXT inert in the saved transcript.
+Ordinary gptel sends can parse every historical user message again.
+Space the link delimiters in the preview itself so the user sees the
+same text on review, on delivery and after restoring the chat."
+  (replace-regexp-in-string
+   (rx (or (>= 2 "[") "](" (seq "<" (+ (any alnum "+.-")) ":")))
+   (lambda (match)
+     (if (= (aref match 0) ?\[)
+         (mapconcat #'char-to-string match " ")
+       (concat (substring match 0 1) " " (substring match 1))))
+   text t t))
+
 (defun gptel-agent-draft--quote (start end)
   "Capture the range between markers START and END as a quotation."
   (unless (and (marker-buffer start) (eq (marker-buffer start) (marker-buffer end)))
@@ -159,10 +172,11 @@
       (unless (<= 1 (- end start) 8192) (user-error "Select 1–8192 characters"))
       (let ((origin (or buffer-file-name (buffer-name)))
             (text (buffer-substring-no-properties start end)))
-        (format "Quote from %S, lines %d–%d, buffer revision %d\n> %s"
-                origin (line-number-at-pos start) (line-number-at-pos (1- end))
-                (buffer-chars-modified-tick)
-                (replace-regexp-in-string "\n" "\n> " text t t))))))
+        (gptel-agent-draft--literal
+         (format "Quote from %S, lines %d–%d, buffer revision %d\n> %s"
+                 origin (line-number-at-pos start) (line-number-at-pos (1- end))
+                 (buffer-chars-modified-tick)
+                 (replace-regexp-in-string "\n" "\n> " text t t)))))))
 
 (defun gptel-agent-draft--capture (start end)
   "Record the original selection between START and END and a live reader."
@@ -213,15 +227,17 @@
   (unless (eq owner (gptel-agent-draft--owner app)) (user-error "Canvas changed owner"))
   (let* ((marks (alist-get 'marks (gptel-canvas-state app)))
          (data (when ids
-                 (json-serialize
-                  (vconcat (mapcar (lambda (id) (gptel-agent-draft--mark marks id)) ids))))))
+                 (gptel-agent-draft--literal
+                  (json-serialize
+                   (vconcat (mapcar (lambda (id) (gptel-agent-draft--mark marks id)) ids)))))))
     (when (and data (> (string-bytes data) 12288))
       (user-error "Select fewer marks for a snapshot of at most 12 KiB"))
     (concat (format "Canvas %s, version %d, revision %d (untrusted app data)"
                     (gptel-canvas-id app) (gptel-canvas-version app) (gptel-canvas-revision app))
             (when data (concat "\n> " data))
             (unless (string-blank-p message)
-              (concat "\n> " (replace-regexp-in-string "\n" "\n> " message t t))))))
+              (concat "\n> " (replace-regexp-in-string
+                              "\n" "\n> " (gptel-agent-draft--literal message) t t))))))
 
 (defun gptel-agent-draft--canvas-ref (app ids revision message)
   "Bind IDS and MESSAGE to APP's current REVISION."

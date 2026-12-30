@@ -13,6 +13,13 @@ select the desired text first.  Each quote is limited to 8,192 characters
 and includes its file or buffer name, line range and buffer revision.
 Check the path as well as the contents before sending.
 
+Quotes and Canvas references show spaces inside link delimiters.  For
+example, a Markdown link appears as =[label] (path)=.  The spaces keep
+gptel from following those links on later turns, even after you restore
+the chat with media tracking enabled.  They are part of the text sent
+to the model.  Links you enter directly in a new chat prompt still use
+your usual media settings.
+
 Each interactive chat has its own draft buffer.  Use =M-x gptel-agent-draft=
 from the chat to revisit it or start with an empty message.  You can write
 there while a response is streaming.  The draft stays in this Emacs session.

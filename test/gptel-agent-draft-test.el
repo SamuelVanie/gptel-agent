@@ -153,6 +153,33 @@
       (should (= 1 (length requests)))
       (should-not (buffer-local-value 'gptel-agent-draft--pending draft)))))
 
+(ert-deftest gptel-agent-draft-test-links-stay-literal-on-next-ordinary-send ()
+  (let ((gptel-agent-workers-test--mode #'org-mode)
+        (quoted (make-temp-file "agent-quoted-" nil ".txt" "QUOTED-CONTENTS"))
+        (ordinary (make-temp-file "agent-ordinary-" nil ".txt" "ORDINARY-CONTENTS")))
+    (unwind-protect
+        (gptel-agent-draft-test--live
+          (gptel-agent-workers-test--answer fsm "Ready")
+          (setq-local gptel-track-media t)
+          (with-temp-buffer
+            (insert (format "[[file:%s]] <file:%s> [example](%s)" quoted quoted quoted))
+            (gptel-agent-draft--add parent (gptel-agent-draft--capture 1 (point-max)))
+            (with-current-buffer draft
+              (should-not (string-match-p gptel-markdown--link-regex (buffer-string)))
+              (should (string-search quoted (buffer-string)))
+              (gptel-agent-draft-send)))
+          (should-not (string-search "QUOTED-CONTENTS" (gptel-agent-workers-test--data (caar requests))))
+          (gptel-agent-workers-test--answer (caar requests) "Acknowledged")
+          (goto-char (point-max))
+          (insert (format "Now read [[file:%s]]" ordinary))
+          (gptel-send)
+          (let ((data (gptel-agent-workers-test--data (caar requests))))
+            (should (string-search "ORDINARY-CONTENTS" data))
+            (should (string-search quoted data))
+            (should-not (string-search "QUOTED-CONTENTS" data))))
+      (delete-file quoted)
+      (delete-file ordinary))))
+
 (defmacro gptel-agent-draft-test--with-board (&rest body)
   "Run BODY in a main chat with an attached in-memory board."
   (declare (indent 0))
@@ -189,6 +216,16 @@
       (setq gptel--fsm-last nil)
       (with-current-buffer draft (should-error (gptel-agent-draft-send) :type 'user-error))
       (should (equal (buffer-string) "User text")))))
+
+(ert-deftest gptel-agent-draft-test-canvas-links-in-message-and-marks ()
+  (gptel-agent-draft-test--with-board
+    (gptel-canvas-patch app '((marks . [((id . "a") (text . "[[file:demo.txt]]"))])))
+    (cl-letf (((symbol-function 'yes-or-no-p) #'always))
+      (gptel-agent-draft-from-canvas
+       app '((message . "<file:demo.txt> [demo](demo.txt)") (ids . ["a"]) (revision . 2))))
+    (with-current-buffer draft
+      (should (string-search "[ [file:demo.txt]]" (buffer-string)))
+      (should (string-search "< file:demo.txt> [demo] (demo.txt)" (buffer-string))))))
 
 (ert-deftest gptel-agent-draft-test-canvas-reject-races-and-bad-input ()
   (gptel-agent-draft-test--with-board
