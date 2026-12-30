@@ -73,7 +73,10 @@ libraries, browser storage, credentials, command execution or second server.
     return {selected: id};
   };
   gptel.action("ticket.select", "Select ticket by string id", select);
-  document.querySelector("#pick").onclick = () => select({id: "T-12"});
+  document.querySelector("#pick").onclick = () =>
+    select({id: "T-12"}).catch(error => {
+      document.querySelector("#selected").textContent = String(error);
+    });
   gptel.state.watch(state => {
     document.querySelector("#selected").textContent = state.selected || "Select a ticket";
   });
@@ -112,7 +115,8 @@ version of the drawing tools. Use `invoke` for the following operations.
   `{"selected":true}`. For an Emacs draft with mark IDs, prefer those IDs
   over a possibly newer selection. Check `revision` before acting on a
   snapshot. If a target is gone or changed, clarify before replacing it.
-- Read one exact mark with `{"id":"MARK_ID"}`. Region queries accept
+- Read one exact mark with `{"id":"MARK_ID","revision":4}`, substituting
+  the observed revision. A missing mark returns null. Region queries accept
   `{"region":{"x":80,"y":120,"x2":360,"y2":260}}`. A page summarizes
   up to 20 marks. Pass `next` as `offset` with the same filters and
   `revision` for the next page. Start over if the board changed.
@@ -124,11 +128,14 @@ version of the drawing tools. Use `invoke` for the following operations.
   ```
 
 - `board.shape` takes the same fields plus `kind` (rect, ellipse, line or
-  arrow). Use `board.label` with x, y and text, or `board.stroke` with
-  points. Colors are chalk, lime, orange and blue. Remember returned IDs.
+  arrow). Use `board.label` with x, y and up to 80 characters of text, or
+  `board.stroke` with up to 2,000 points like `[[10,20],[30,40]]`.
+  Colors are chalk, lime, orange and blue. Remember returned IDs.
 - To show a detail on request use `board.select` with `ids` or `region`,
-  then `board.fit` with `{"selected":true}`. Pan, zoom and selection are
-  local to the receiving view. Avoid moving the user's view unsolicited.
+  then `board.fit` with `{"selected":true}`. Use `board.pan` with dx, dy in
+  board coordinates or `board.zoom` with scale (0.5–8) and optional x, y
+  center. These controls are local to the receiving view. Avoid moving
+  the user's view unsolicited.
 - Use `board.erase` with an exact id for requested removal. `board.undo`
   and `board.redo` operate on named edits in the current view, separately
   from the user's toolbar history. Pass the expected id when known. After

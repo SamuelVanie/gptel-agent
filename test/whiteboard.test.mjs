@@ -79,6 +79,22 @@ function openBoard(initial={}, chatAvailable=true) {
   return {$,call:gptel.call,calls,gesture,publish,state,listeners,images,gptel,get writes(){return writes;}};
 }
 
+test("the bundled Canvas skill invokes the shipped drawing actions",async ()=>{
+  const skill = readFileSync(new URL("../skills/canvas/SKILL.md",import.meta.url),"utf8");
+  const board = openBoard();
+  const examples = Array.from(skill.matchAll(/```json\s+([\s\S]*?)```/g),
+                             match=>JSON.parse(match[1]));
+  const arrow = examples.find(item=>item.name==="board.arrow");
+  assert.equal(arrow?.action,"invoke");
+  const {id} = await board.call(arrow.name,JSON.parse(arrow.data));
+  const {revision} = board.state;
+  const mark = await board.call("board.inspect",{id,revision});
+  assert.equal(mark.kind,"arrow");
+  assert.equal(mark.color,"blue");
+  await board.call("board.undo",{id});
+  assert.equal(await board.call("board.inspect",{id}),null);
+});
+
 test("a rejected stroke stays visible across renders and retries with the original ID",async ()=>{
   const board = openBoard();
   const {$,gesture,state,publish} = board;
