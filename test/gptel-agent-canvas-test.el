@@ -161,6 +161,28 @@
                 (should-not (string-search "CANVAS-FILE-CONTENTS" data))))))
       (delete-file file))))
 
+(ert-deftest gptel-agent-canvas-chat-startup-error-releases-grant ()
+  (gptel-agent-canvas-test--chat
+    (gptel-agent-canvas-enable)
+    (setq-local gptel-backend (gptel-make-openai "canvas-failure" :host "example.invalid"
+                                                 :key "unused" :models '(test))
+                gptel-model 'test gptel-use-curl t gptel-stream nil)
+    (let* ((grant gptel-agent-canvas--grant)
+           (app (gptel-canvas-create :title "Review" :owner (current-buffer) :html "<p/>"
+                                     :actions (gptel-agent-canvas--actions grant)))
+           (attempts 0))
+      (cl-letf (((symbol-function 'yes-or-no-p) #'always)
+                ((symbol-function 'gptel--url-get-response)
+                 (lambda (_) (ert-fail "Unexpected URL transport")))
+                ((symbol-function 'gptel-curl-get-response)
+                 (lambda (_) (cl-incf attempts) (user-error "Transport unavailable"))))
+        (dotimes (_ 2)
+          (should-error (gptel-canvas--call app "chat.send" '((message . "Review")))
+                        :type 'user-error)
+          (should (zerop (buffer-size)))
+          (should-not (gptel-agent-canvas--grant-request grant)))
+        (should (= attempts 2))))))
+
 (ert-deftest gptel-agent-canvas-chat-refuses-draft-decline-and-revocation ()
   (gptel-agent-canvas-test--chat
     (gptel-agent-canvas-enable)

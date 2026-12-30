@@ -405,33 +405,11 @@ a live whiteboard belonging to the chosen chat."
       (user-error "Draft or destination changed"))
     (with-current-buffer gptel-agent-draft--chat
       (gptel-agent-draft--idle)
-      (let ((grant (gptel-agent-canvas--current)) (model gptel-model) (backend gptel-backend))
-        (when png
-          (unless (and grant gptel-use-tools (gptel--model-capable-p 'media)
-                       (gptel--model-mime-capable-p "image/png"))
-            (user-error "PNG needs Canvas and a compatible model"))
-          (unless (advice-member-p #'gptel-agent-canvas--realize 'gptel--realize-query)
-            (advice-add 'gptel--realize-query :around #'gptel-agent-canvas--realize)))
-        (save-excursion
-          (goto-char (point-max))
-          (insert text)
-          ;; Quoted text must not select a preset or attach local media.
-          (let ((mark-active nil)
-                (gptel-prompt-transform-functions
-                 (append
-                  (remq #'gptel--transform-apply-preset
-                        (if (memq t gptel-prompt-transform-functions)
-                            (append (remq t gptel-prompt-transform-functions)
-                                    (default-value 'gptel-prompt-transform-functions))
-                          gptel-prompt-transform-functions))
-                  (list (lambda ()
-                          (setq-local gptel-track-media nil)
-                          (when png
-                            (setq-local gptel-agent-canvas--attachment
-                                        (list grant model backend (prog1 png (setq png nil))))))))))
-            (gptel-send)))))
-    (when (buffer-live-p draft)
-      (with-current-buffer draft (gptel-agent-draft--release (car stamp))))))
+      (gptel-agent-canvas--submit
+       text (gptel-agent-canvas--current) png
+       (lambda ()
+         (when (buffer-live-p draft)
+           (with-current-buffer draft (gptel-agent-draft--release (car stamp)))))))))
 
 ;;;###autoload
 (defun gptel-agent-draft-send ()
@@ -461,8 +439,11 @@ a live whiteboard belonging to the chosen chat."
              (gptel-agent-draft--submit (cdr pending)))
             (_ (user-error "No further tool call")))
         ((error quit)
-         (gptel-agent-draft--release)
-         (message "%s.  Draft retained in %s" (error-message-string err) (buffer-name)))))))
+         (if (eq pending gptel-agent-draft--pending)
+             (progn
+               (gptel-agent-draft--release)
+               (message "%s.  Draft retained in %s" (error-message-string err) (buffer-name)))
+           (message "Request started.  %s" (error-message-string err))))))))
 
 (defun gptel-agent-draft--post-tool (draft pending fsm request)
   "Stage PENDING for native steering if DRAFT still belongs to FSM's REQUEST."

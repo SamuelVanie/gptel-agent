@@ -51,6 +51,11 @@ the follow-up stays in the draft.  Review and submit it yourself when
 ready.  Widen a narrowed chat and resolve any pending discussion inbox
 first.  Runner-managed chats use Runner's own controls.
 
+If preparing the request fails immediately, the draft stays editable
+for retry.  Emacs removes the newly inserted copy from the chat when
+the transcript is unchanged.  If a hook fails after transmission starts,
+check the chat for the sent message before trying again.
+
 When a source changes, choose =c= to keep the captured version or =l=
 to replace it with the latest selection for another review.  Use =q=
 to keep editing.  A closed buffer, deleted mark or detached board can

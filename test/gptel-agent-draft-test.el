@@ -77,6 +77,59 @@
     (should (= 1 (length requests)))
     (with-current-buffer draft (should (equal (buffer-string) "Review the release again")))))
 
+(ert-deftest gptel-agent-draft-test-startup-error-retry ()
+  (dolist (queued '(nil t))
+    (gptel-agent-draft-test--live
+      (when queued (with-current-buffer draft (gptel-agent-draft-queue)))
+      (gptel-agent-workers-test--answer fsm "Done")
+      (let ((original (buffer-string)) prompt)
+        (set-buffer-modified-p nil)
+        (let ((gptel-prompt-transform-functions
+               (list (lambda () (setq prompt (current-buffer)) (user-error "Failed transform")))))
+          (if queued (sleep-for 0.02)
+            (with-current-buffer draft (should-error (gptel-agent-draft-send) :type 'user-error))))
+        (should (bufferp prompt))
+        (should-not (buffer-live-p prompt))
+        (should-not (buffer-modified-p))
+        (should (equal original (buffer-string)))
+        (should (= (length requests) 1))
+        (with-current-buffer draft
+          (should-not buffer-read-only)
+          (should (equal (buffer-string) "Review the release"))
+          (gptel-agent-draft-send)
+          (should (zerop (buffer-size))))
+        (should (= (length requests) 2))
+        (should (= 1 (gptel-agent-workers-test--count "Review the release" (buffer-string))))))))
+
+(ert-deftest gptel-agent-draft-test-worker-transport-failure-retains-draft ()
+  (gptel-agent-draft-test--live
+    (gptel-agent-workers-test--answer fsm "Done")
+    (let ((original (buffer-string)))
+      (cl-letf (((symbol-function 'gptel-curl-get-response)
+                 (lambda (_) (user-error "Transport unavailable"))))
+        (with-current-buffer draft
+          (should-error (gptel-agent-draft-send) :type 'user-error)
+          (should (equal "Review the release" (buffer-string)))))
+      (should (equal original (buffer-string)))
+      (with-current-buffer draft (gptel-agent-draft-send))
+      (should (= (length requests) 2)))))
+
+(ert-deftest gptel-agent-draft-test-post-launch-error-keeps-sent-text ()
+  (gptel-agent-draft-test--live
+    (gptel-agent-workers-test--answer fsm "Done")
+    ;; Exercise native gptel without Agent's worker error handlers.
+    (setq-local gptel-prompt-transform-functions nil)
+    (let ((gptel--request-alist nil)
+          (gptel-post-request-hook (list (lambda () (user-error "Post-launch error")))))
+      (cl-letf (((symbol-function 'gptel-curl-get-response)
+                 (lambda (request)
+                   (push (cons parent (cons request #'ignore)) gptel--request-alist))))
+        (with-current-buffer draft
+          (should-error (gptel-agent-draft-send) :type 'user-error)
+          (should (zerop (buffer-size))))
+        (should gptel--request-alist)
+        (should (string-suffix-p "Review the release" (buffer-string)))))))
+
 (ert-deftest gptel-agent-draft-test-steer-after-a-real-tool-call ()
   (gptel-agent-draft-test--live
     (with-current-buffer draft (gptel-agent-draft-steer))
