@@ -396,6 +396,44 @@
           (should-not gptel-agent--supervised-run)
           (should-not gptel-agent--sessions))))))
 
+(ert-deftest gptel-agent-session-resume-interrupted-first-turn-protects-real-drafts ()
+  (dolist (draft '(nil "unsent"))
+    (gptel-agent-session-test--with-store
+      (gptel-agent-discussion-test--with-chat
+        (gptel-agent-session-mode 1)
+        (setq chat (gptel-agent-discussion-test--spawn fsm parent))
+        (let ((child (gptel-agent-discussion--chat-buffer chat))
+              (id (buffer-local-value 'gptel-agent-session--id parent)))
+          (gptel-agent-workers-test--answer fsm "Parent complete")
+          (with-current-buffer child
+            (gptel-agent-discussion-send "Additional instructions")
+            (when draft (goto-char (point-max)) (insert draft)))
+          (gptel-agent-session-save)
+          (gptel-agent-session-test--forget child parent)
+          (let ((before (length requests)))
+            (setq parent (gptel-agent-session-restore id)
+                  chat (car (buffer-local-value 'gptel-agent-discussion--children parent))
+                  child (gptel-agent-discussion--chat-buffer chat))
+            (should (equal (aref (cadr (gptel-agent-discussion--row (cons chat 0))) 1)
+                           "interrupted"))
+            (with-current-buffer child
+              (should gptel-agent-discussion--interrupted)
+              (should gptel-agent-discussion--paused)
+              (should (= before (length requests)))
+              (if draft
+                  (progn
+                    (should-error (gptel-agent-discussion-resume) :type 'user-error)
+                    (gptel-agent-discussion--flush child)
+                    (should (= before (length requests)))
+                    (should (string-suffix-p draft (buffer-string)))
+                    (should gptel-agent-discussion--inbox))
+                (gptel-agent-discussion-resume)
+                (gptel-agent-discussion--flush child)
+                (should (= (1+ before) (length requests)))
+                (should-not gptel-agent-discussion--interrupted)
+                (should-not gptel-agent-discussion--inbox)
+                (should (string-match-p "Additional instructions" (buffer-string)))))))))))
+
 (ert-deftest gptel-agent-session-keeps-closed-discussion-transcripts ()
   (gptel-agent-session-test--with-store
     (gptel-agent-discussion-test--with-chat

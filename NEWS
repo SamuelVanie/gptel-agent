@@ -7,6 +7,10 @@
 - In Ediff, =q= now hides the comparison without accepting it. Press =a=
   to accept the displayed file. In the queue, =a= still accepts all. Both
   headers tell you whether edits are staged or applied to disk.
+- =gptel-agent-discussions= shows nested chats. Use =TAB= to fold a branch
+  and =^= to open the managing chat. Restored unfinished turns show
+  =Interrupted=. Queued messages can resume after an interrupted first
+  request when there is no draft.
 - =gptel-agent-next-question= visits waiting questions in any conversation,
   even when the discussion or worker is hidden.
 

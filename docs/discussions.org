@@ -191,9 +191,11 @@ Closing or killing a selected discussion ends a pending =wait= with
 =no_eligible_work= when none of the selected discussions is still active.
 Reports already queued are delivered first.
 
-Run =M-x gptel-agent-discussions= in the parent or a managed discussion to open
-the list. =RET= opens a chat, =s= sends a message, =c= closes monitoring, and =g=
-refreshes. In a child buffer, use =gptel-send= normally for a new turn. During an
+Run =M-x gptel-agent-discussions= anywhere in a family to open the full tree.
+=TAB= folds or unfolds nested discussions. =RET= opens the selected chat,
+=^= opens its manager, =s= sends a message, =c= closes monitoring for that
+chat, and =g= refreshes. The model still manages only its direct children.
+In a child buffer, use =gptel-send= normally for a new turn. During an
 active turn, use =M-x gptel-agent-discussion-send= to queue steering; it is
 delivered after pending tools finish, or as a follow-up if the response finishes
 first. Concurrent requests in the same monitored buffer are prevented.
@@ -279,6 +281,11 @@ Use =M-x gptel-agent-discussions= and
 =RET= to visit the children as usual. Restoring never starts model requests.
 Send a new message normally, or use =gptel-agent-discussion-resume= in a chat
 without an unsent draft to resume delivery of queued discussion messages.
+If a request was active at the checkpoint, the restored chat shows
+=Interrupted=. Open it to inspect the transcript. Resume delivers queued
+messages in a new turn. It never continues the old request or replays an
+approval. If the last sent prompt cannot be identified, review the text
+and send manually. A waiting question from the old request needs a new turn.
 =M-x gptel-agent-session-save= saves changed chats immediately. It reports
 how many chats had new snapshots committed and how many families still have
 work pending. If a manifest write fails, the family stays pending. Running

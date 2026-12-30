@@ -73,7 +73,7 @@ Keep this value when reloading the module, just like the counter.")
                       gptel-agent-discussion--fsm gptel-agent-discussion--inbox
                       gptel-agent-discussion--waiters gptel-agent-discussion--timer
                       gptel-agent-discussion--draft-start gptel-agent-discussion--list-buffer
-                      gptel-agent-discussion--list-owner
+                      gptel-agent-discussion--list-owner gptel-agent-discussion--interrupted
                       gptel-agent-review--queue gptel-agent-review--delivery
                       gptel-agent-review--delivery-timer gptel-agent-review--tool-feedback))
     (when (local-variable-p variable) (set variable nil)))

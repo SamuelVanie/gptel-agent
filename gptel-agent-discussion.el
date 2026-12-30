@@ -50,13 +50,17 @@ transforms and tool waits that have no entry in `gptel--request-alist'.")
 (defvar-local gptel-agent-discussion--timer nil)
 (defvar-local gptel-agent-discussion--draft-start nil)
 (defvar-local gptel-agent-discussion--paused nil)
+(defvar-local gptel-agent-discussion--interrupted nil
+  "Non-nil after restoring a turn that had not finished at its checkpoint.")
 (defvar-local gptel-agent-discussion--list-buffer nil)
 (defvar-local gptel-agent-discussion--list-owner nil)
+(defvar-local gptel-agent-discussion--collapsed nil)
 
 (dolist (var '(gptel-agent-discussion--self gptel-agent-discussion--children
                                             gptel-agent-discussion--fsm gptel-agent-discussion--inbox
                                             gptel-agent-discussion--waiters gptel-agent-discussion--timer
                                             gptel-agent-discussion--draft-start gptel-agent-discussion--paused
+                                            gptel-agent-discussion--interrupted
                                             gptel-agent-discussion--list-buffer))
   (put var 'permanent-local t))
 
@@ -435,6 +439,7 @@ Inspect the full buffer, including text hidden by narrowing."
                      (not (eq fsm gptel-agent-discussion--fsm)))
             (gptel-agent-discussion--send-error))
           (setq gptel-agent-discussion--fsm fsm
+                gptel-agent-discussion--interrupted nil
                 gptel-agent-discussion--paused nil)
           (add-hook 'kill-buffer-hook #'gptel-agent-discussion--kill nil t)
           (when-let* ((chat gptel-agent-discussion--self))
@@ -1254,6 +1259,7 @@ SOURCE is `user' for direct user steering; otherwise it is the manager."
         (setq gptel-agent--child-chat-p t
               gptel-agent-discussion--self nil
               gptel-agent-discussion--inbox nil
+              gptel-agent-discussion--interrupted nil
               gptel-agent-discussion--paused t)
         (gptel-abort (current-buffer))
         ;; Closing retains the transcript but ends its explicit app grants.
@@ -1382,26 +1388,70 @@ DELETE-BRANCH optionally deletes the generated branch during cleanup."
 
 ;;; User-facing buffer navigation
 
+(defun gptel-agent-discussion--ancestors ()
+  "Return the current buffer's live discussion chain, root first."
+  (let ((buffer (current-buffer)) owners)
+    (while (and (buffer-live-p buffer) (not (memq buffer owners)))
+      (push buffer owners)
+      (setq buffer (with-current-buffer buffer (gptel-agent-discussion--owner))))
+    owners))
+
+(defun gptel-agent-discussion--tree ()
+  "Return visible (CHAT . DEPTH) pairs in the current discussion list.
+Follow live ownership for user navigation only.  DiscussionControl
+continues to resolve direct children with `gptel-agent-discussion--owned'."
+  (let ((pending (list (cons gptel-agent-discussion--list-owner 0))) rows)
+    (while pending
+      (pcase-let ((`(,item . ,depth) (pop pending)))
+        (let ((buffer (if (bufferp item) item
+                        (push (cons item (1- depth)) rows)
+                        (gptel-agent-discussion--chat-buffer item))))
+          (when (and (buffer-live-p buffer)
+                     (or (bufferp item)
+                         (not (member (gptel-agent-discussion--chat-id item)
+                                      gptel-agent-discussion--collapsed))))
+            ;; Children are stored newest first.  Pushing onto the stack
+            ;; visits the oldest first and keeps siblings together.
+            (dolist (chat (buffer-local-value 'gptel-agent-discussion--children buffer))
+              (when (eq buffer (gptel-agent-discussion--chat-owner chat))
+                (push (cons chat (1+ depth)) pending)))))))
+    (nreverse rows)))
+
+(defun gptel-agent-discussion--row (entry)
+  "Format a visible discussion tree ENTRY."
+  (let* ((chat (car entry))
+         (id (gptel-agent-discussion--chat-id chat))
+         (buffer (gptel-agent-discussion--chat-buffer chat))
+         (children (and (buffer-live-p buffer)
+                        (buffer-local-value 'gptel-agent-discussion--children buffer)))
+         (interrupted (and (buffer-live-p buffer)
+                           (buffer-local-value 'gptel-agent-discussion--interrupted buffer))))
+    (list id (vector
+              (concat (make-string (* 2 (cdr entry)) ?\s)
+                      (cond ((not children) "  ")
+                            ((member id gptel-agent-discussion--collapsed) "+ ")
+                            (t "- "))
+                      (gptel-agent-discussion--chat-title chat))
+              (if interrupted (propertize "interrupted" 'face 'warning)
+                (symbol-name (gptel-agent-discussion--chat-state chat)))
+              (number-to-string (gptel-agent-discussion--chat-turn chat))
+              (or (buffer-name buffer) "(killed)") id))))
+
 (defun gptel-agent-discussion--refresh-list ()
-  "Refresh this owner's list when it is open."
-  (when (buffer-live-p gptel-agent-discussion--list-buffer)
-    (with-current-buffer gptel-agent-discussion--list-buffer
-      (when (buffer-live-p gptel-agent-discussion--list-owner)
-        (setq tabulated-list-entries
-              (mapcar (lambda (chat)
-                        (list (gptel-agent-discussion--chat-id chat)
-                              (vector (gptel-agent-discussion--chat-id chat)
-                                      (gptel-agent-discussion--chat-title chat)
-                                      (symbol-name (gptel-agent-discussion--chat-state chat))
-                                      (number-to-string (gptel-agent-discussion--chat-turn chat))
-                                      (or (buffer-name (gptel-agent-discussion--chat-buffer chat)) "(killed)"))))
-                      (reverse (buffer-local-value 'gptel-agent-discussion--children
-                                                   gptel-agent-discussion--list-owner))))
-        (tabulated-list-print t)))))
+  "Refresh open lists that include this owner's children."
+  (dolist (owner (gptel-agent-discussion--ancestors))
+    (when-let* ((list-buffer (buffer-local-value 'gptel-agent-discussion--list-buffer owner))
+                ((buffer-live-p list-buffer)))
+      (with-current-buffer list-buffer
+        (when (eq gptel-agent-discussion--list-owner owner)
+          (setq tabulated-list-entries
+                (mapcar #'gptel-agent-discussion--row (gptel-agent-discussion--tree)))
+          (tabulated-list-print t))))))
 
 (define-derived-mode gptel-agent-discussions-mode tabulated-list-mode "Discussions"
-  "List persistent conversations owned by a gptel buffer."
-  (setq tabulated-list-format [("ID" 18 t) ("Title" 32 t) ("Status" 22 t) ("Turn" 6 t) ("Buffer" 0 t)])
+  "Browse a discussion tree.  TAB folds, RET opens and ^ visits the manager."
+  (setq tabulated-list-format [("Discussion" 32 nil) ("Status" 22 nil)
+                              ("Turn" 6 nil) ("Buffer" 38 nil) ("ID" 0 nil)])
   (setq tabulated-list-padding 2)
   (add-hook 'tabulated-list-revert-hook
             (lambda ()
@@ -1415,8 +1465,31 @@ DELETE-BRANCH optionally deletes the generated branch during cleanup."
   (let ((id (tabulated-list-get-id)))
     (unless (and id (buffer-live-p gptel-agent-discussion--list-owner))
       (user-error "No discussion at point"))
+    ;; Recheck membership in case an owner was killed or a chat detached.
+    (or (car (cl-find id (gptel-agent-discussion--tree)
+                      :key (lambda (row) (gptel-agent-discussion--chat-id (car row)))
+                      :test #'equal))
+        (user-error "Discussion is no longer in this tree. Refresh with g"))))
+
+(defun gptel-agent-discussion-toggle-children ()
+  "Fold or unfold the selected discussion's descendants."
+  (interactive)
+  (let* ((chat (gptel-agent-discussion--selected))
+         (buffer (gptel-agent-discussion--chat-buffer chat))
+         (id (gptel-agent-discussion--chat-id chat)))
+    (unless (and (buffer-live-p buffer)
+                 (buffer-local-value 'gptel-agent-discussion--children buffer))
+      (user-error "This discussion has no children"))
+    (if (member id gptel-agent-discussion--collapsed)
+        (setq gptel-agent-discussion--collapsed (delete id gptel-agent-discussion--collapsed))
+      (push id gptel-agent-discussion--collapsed))
     (with-current-buffer gptel-agent-discussion--list-owner
-      (gptel-agent-discussion--owned id))))
+      (gptel-agent-discussion--refresh-list))))
+
+(defun gptel-agent-discussion-open-parent ()
+  "Open the conversation managing the selected discussion."
+  (interactive)
+  (pop-to-buffer (gptel-agent-discussion--chat-owner (gptel-agent-discussion--selected))))
 
 (defun gptel-agent-discussion-open ()
   "Open the selected discussion as an ordinary gptel buffer."
@@ -1441,11 +1514,9 @@ DELETE-BRANCH optionally deletes the generated branch during cleanup."
 
 ;;;###autoload
 (defun gptel-agent-discussions ()
-  "Show managed discussions for this conversation, or its managing conversation."
+  "Show all nested discussions in this conversation's family."
   (interactive)
-  (let* ((owner (or (and gptel-agent-discussion--self
-                         (gptel-agent-discussion--chat-owner gptel-agent-discussion--self))
-                    (current-buffer)))
+  (let* ((owner (car (gptel-agent-discussion--ancestors)))
          (buffer (with-current-buffer owner
                    (unless (buffer-live-p gptel-agent-discussion--list-buffer)
                      (setq gptel-agent-discussion--list-buffer
@@ -1464,12 +1535,19 @@ If a draft remains, send it explicitly with `gptel-send' instead."
   (interactive)
   (when (buffer-narrowed-p)
     (user-error "Widen the buffer before resuming automatic discussion delivery"))
+  (when gptel-agent-discussion--interrupted
+    (unless gptel-agent-discussion--inbox
+      (user-error "Request interrupted with no queued messages. Start a new turn with gptel-send"))
+    (unless (markerp gptel-agent-discussion--draft-start)
+      (user-error "Cannot identify the last sent prompt. Review the text and use gptel-send")))
   (when (gptel-agent-discussion--draft-p)
     (user-error "An unsent draft remains; send it with gptel-send, or clear it first"))
   (setq gptel-agent-discussion--paused nil)
   (gptel-agent-discussion--schedule (current-buffer)))
 
 (define-key gptel-agent-discussions-mode-map (kbd "RET") #'gptel-agent-discussion-open)
+(define-key gptel-agent-discussions-mode-map (kbd "TAB") #'gptel-agent-discussion-toggle-children)
+(define-key gptel-agent-discussions-mode-map (kbd "^") #'gptel-agent-discussion-open-parent)
 (define-key gptel-agent-discussions-mode-map (kbd "s") #'gptel-agent-discussion-send)
 (define-key gptel-agent-discussions-mode-map (kbd "c") #'gptel-agent-discussion-close)
 

@@ -595,6 +595,21 @@ On RETRY, keep previously resolved tools and suppress repeat warnings."
 (add-variable-watcher 'gptel-tools #'gptel-agent-session--tools-edited)
 (advice-add 'gptel-send :before #'gptel-agent-session--retry-tools)
 
+(defun gptel-agent-session--draft-position (active)
+  "Return the draft boundary to save, using the current turn if ACTIVE.
+The usual draft marker belongs to the previous finished turn.  Before
+the first reply it does not exist.  Only count a dispatched request
+and its own inserted text as sent, never the rest of the buffer."
+  (if active
+      (when-let* ((sent (gptel-agent-session--sent-position gptel-agent-discussion--fsm)))
+        (let ((end (plist-get (gptel-fsm-info gptel-agent-discussion--fsm) :tracking-marker)))
+          (if (and (markerp end) (eq (marker-buffer end) (current-buffer))
+                   (not (marker-insertion-type end)) (>= end sent))
+              (marker-position end)
+            sent)))
+    (and (markerp gptel-agent-discussion--draft-start)
+         (marker-position gptel-agent-discussion--draft-start))))
+
 (defun gptel-agent-session--snapshot (&optional fsm)
   "Capture this chat's durable state including an active FSM's policy ceiling.
 Resolve function-valued system prompts in the chat's current context."
@@ -632,7 +647,8 @@ Resolve function-valued system prompts in the chat's current context."
         (setf (alist-get 'gptel-agent-policy--inherited settings)
               (cl-union (copy-tree ceiling)
                         (alist-get 'gptel-agent-policy--inherited settings) :test #'equal)))
-      (let ((chat gptel-agent-session--chat))
+      (let ((chat gptel-agent-session--chat)
+            (active (gptel-agent-discussion--active-p gptel-agent-discussion--fsm)))
         (list :version 1 :id gptel-agent-session--id
               :parent gptel-agent-session--parent-id :name (gptel-agent-session--name)
               :title gptel-agent-session--title :buffer-name (buffer-name)
@@ -667,8 +683,8 @@ Resolve function-valued system prompts in the chat's current context."
                                      :worktree (gptel-agent-session--data
                                                 (gptel-agent-discussion--chat-worktree chat))))
               :inbox (gptel-agent-session--data gptel-agent-discussion--inbox)
-              :draft (and (markerp gptel-agent-discussion--draft-start)
-                          (marker-position gptel-agent-discussion--draft-start))
+              :interrupted (or active gptel-agent-discussion--interrupted)
+              :draft (gptel-agent-session--draft-position active)
               :main-id gptel-agent-chat--id
               :main-inbox (gptel-agent-session--data gptel-agent-chat--inbox))))))
 
@@ -1158,11 +1174,26 @@ FAMILY-ID supplies the shared display identity for a native family restore."
                 gptel-agent-session--parent-id (plist-get record :parent)
                 gptel-agent-session--last-save (float-time)
                 gptel-agent-discussion--inbox (plist-get record :inbox)
+                gptel-agent-discussion--interrupted
+                (if (plist-member record :interrupted)
+                    (plist-get record :interrupted)
+                  (and (memq (plist-get (plist-get record :discussion) :state)
+                             '(running waiting-for-question waiting-for-approval)) t))
                 gptel-agent-discussion--draft-start
-                (when-let* ((position (plist-get record :draft))) (copy-marker position))
+                (when-let* ((position (or (plist-get record :draft)
+                                          ;; Legacy snapshots have no in-flight draft marker.
+                                          (and gptel-agent-discussion--interrupted
+                                               (not (plist-member record :interrupted))
+                                               (plist-get record :sent-end))))
+                            ((integerp position)) ((<= (point-min) position (point-max))))
+                  (copy-marker position nil))
                 gptel-agent-discussion--paused t
                 gptel-agent-chat--id (plist-get record :main-id)
                 gptel-agent-chat--inbox (plist-get record :main-inbox))
+          (when gptel-agent-discussion--interrupted
+            (gptel--update-status
+             (if gptel-agent-discussion--inbox " Interrupted · messages queued" " Interrupted")
+             'warning))
           (when-let* ((data (plist-get record :discussion)))
             (let* ((state (plist-get data :state))
                    (chat (gptel-agent-discussion--make-chat
