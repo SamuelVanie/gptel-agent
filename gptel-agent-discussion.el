@@ -17,6 +17,7 @@
 
 (declare-function gptel-agent--project-preset-menu "gptel-agent")
 (declare-function gptel-agent-canvas-disable "gptel-agent-canvas" ())
+(declare-function smv/gptel-ediff-open "gptel-ediff-prehook" (queue file &optional navigation-notice))
 
 (defcustom gptel-agent-discussion-report-limit 16000
   "Maximum characters in a discussion report or transcript page."
@@ -46,6 +47,8 @@ transforms and tool waits that have no entry in `gptel--request-alist'.")
 (defvar-local gptel-agent-discussion--children nil)
 (defvar-local gptel-agent-discussion--fsm nil)
 (defvar-local gptel-agent-discussion--inbox nil)
+(defvar-local gptel-agent-discussion--reports nil
+  "Report origins recorded by this manager, independent of inbox delivery.")
 (defvar-local gptel-agent-discussion--waiters nil)
 (defvar-local gptel-agent-discussion--timer nil)
 (defvar-local gptel-agent-discussion--draft-start nil)
@@ -58,6 +61,7 @@ transforms and tool waits that have no entry in `gptel--request-alist'.")
 
 (dolist (var '(gptel-agent-discussion--self gptel-agent-discussion--children
                                             gptel-agent-discussion--fsm gptel-agent-discussion--inbox
+                                            gptel-agent-discussion--reports
                                             gptel-agent-discussion--waiters gptel-agent-discussion--timer
                                             gptel-agent-discussion--draft-start gptel-agent-discussion--paused
                                             gptel-agent-discussion--interrupted
@@ -148,6 +152,55 @@ transforms and tool waits that have no entry in `gptel--request-alist'.")
               (format "request_id: %s\n" id) "")
           (gptel-agent-discussion--clip (plist-get event :text))))
 
+(defun gptel-agent-discussion--directory-id (directory)
+  "Return the local filesystem identity of an existing DIRECTORY, or nil."
+  (when (and (stringp directory) (file-name-absolute-p directory)
+             (not (file-remote-p directory)))
+    (ignore-errors
+      (let ((attrs (file-attributes (file-truename directory))))
+        (when (eq t (file-attribute-type attrs))
+          (cons (file-attribute-device-number attrs)
+                (file-attribute-inode-number attrs)))))))
+
+(defun gptel-agent-discussion--record-report (chat event)
+  "Remember the exact report EVENT from CHAT in the receiving buffer.
+Keep the original workspace even after the child changes directories.
+No path or body length is ever inferred from the editable transcript."
+  (when-let* ((child (gptel-agent-discussion--chat-buffer chat))
+              ((buffer-live-p child))
+              (directory (buffer-local-value 'default-directory child))
+              (text (gptel-agent-discussion--event-text event)))
+    (push (list (plist-get event :id) (plist-get event :discussion-id)
+                directory (gptel-agent-discussion--directory-id directory)
+                (length text) (secure-hash 'sha256 text))
+          gptel-agent-discussion--reports)))
+
+(defun gptel-agent-discussion-report-end (event-id discussion-id beg)
+  "Return the exclusive end of the verified report at BEG in this manager.
+Require EVENT-ID and DISCUSSION-ID to match the recorded heading and body.
+Return nil for altered or incomplete text and for older unverified reports."
+  (when-let* ((entry (assoc event-id gptel-agent-discussion--reports))
+              ((equal discussion-id (nth 1 entry)))
+              ((integer-or-marker-p beg))
+              ((natnump (nth 4 entry)))
+              (end (+ beg (nth 4 entry)))
+              ((<= (point-min) beg end (point-max)))
+              ((equal (nth 5 entry)
+                      (secure-hash 'sha256 (buffer-substring-no-properties beg end)))))
+    end))
+
+(defun gptel-agent-discussion-report-directory (event-id discussion-id &optional beg)
+  "Return the original live directory of EVENT-ID from DISCUSSION-ID, or nil.
+Call in the receiving chat.  With BEG, also verify the entire report there.
+Never follow a directory from report text or a replacement worktree."
+  (when-let* ((entry (assoc event-id gptel-agent-discussion--reports))
+              ((equal discussion-id (nth 1 entry)))
+              ((or (not beg) (gptel-agent-discussion-report-end event-id discussion-id beg)))
+              (directory (nth 2 entry))
+              (identity (nth 3 entry))
+              ((equal identity (gptel-agent-discussion--directory-id directory))))
+    directory))
+
 (defun gptel-agent-discussion--schedule (buffer)
   "Schedule inbox delivery in BUFFER after the current handlers unwind."
   (when (buffer-live-p buffer)
@@ -168,15 +221,16 @@ and can be inspected with DiscussionControl read without waking the owner."
       (when gptel-agent-discussion--fsm
         (gptel-agent--supervision-notify gptel-agent-discussion--fsm))
       (when (eq kind 'report)
-        (setq gptel-agent-discussion--inbox
-              (nconc gptel-agent-discussion--inbox
-                     (list (list :id (gptel-agent-discussion--id "event")
-                                 :discussion-id (gptel-agent-discussion--chat-id chat)
-                                 :status (gptel-agent-discussion--status chat)
-                                 :kind kind :text text
-                                 :request-id (and interaction
-                                                  (gptel-agent-discussion--interaction-id
-                                                   interaction))))))
+        (let ((event (list :id (gptel-agent-discussion--id "event")
+                           :time (float-time)
+                           :discussion-id (gptel-agent-discussion--chat-id chat)
+                           :status (gptel-agent-discussion--status chat)
+                           :kind kind :text text
+                           :request-id (and interaction
+                                            (gptel-agent-discussion--interaction-id interaction)))))
+          (gptel-agent-discussion--record-report chat event)
+          (setq gptel-agent-discussion--inbox
+                (nconc gptel-agent-discussion--inbox (list event))))
         (gptel-agent-discussion--schedule owner))
       (gptel-agent-discussion--refresh-list))
     (when (memq kind '(question approval review failed closed))

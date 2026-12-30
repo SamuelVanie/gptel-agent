@@ -191,6 +191,13 @@ Closing or killing a selected discussion ends a pending =wait= with
 =no_eligible_work= when none of the selected discussions is still active.
 Reports already queued are delivered first.
 
+The receiving chat records each explicit report's original workspace and a
+digest of its exact text. Atelier can use these records to open relative
+file links in the sender's directory even after the child has moved on.
+Edited reports, older unverified reports, remote paths and removed or
+replaced worktrees cannot supply a trusted local directory. These records
+survive family restore and stay out of standalone chat exports.
+
 Run =M-x gptel-agent-discussions= anywhere in a family to open the full tree.
 =TAB= folds or unfolds nested discussions. =RET= opens the selected chat,
 =^= opens its manager, =s= sends a message, =c= closes monitoring for that

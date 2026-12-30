@@ -456,6 +456,7 @@ Uses `gptel-agent-session-title-context-function' and
         gptel-agent-session--revision 0 gptel-agent-session--staged-revision 0
         gptel-agent-discussion--self nil gptel-agent-discussion--children nil
         gptel-agent-discussion--fsm nil gptel-agent-discussion--inbox nil
+        gptel-agent-discussion--reports nil
         gptel-agent-discussion--timer nil gptel-agent-discussion--waiters nil
         gptel-agent-discussion--draft-start nil gptel-agent-discussion--paused t
         gptel-agent-discussion--list-buffer nil
@@ -687,6 +688,7 @@ Resolve function-valued system prompts in the chat's current context."
                                      :worktree (gptel-agent-session--data
                                                 (gptel-agent-discussion--chat-worktree chat))))
               :inbox (gptel-agent-session--data gptel-agent-discussion--inbox)
+              :reports (gptel-agent-session--data gptel-agent-discussion--reports)
               :interrupted (or active gptel-agent-discussion--interrupted)
               :draft (gptel-agent-session--draft-position active)
               :main-id gptel-agent-chat--id
@@ -1179,6 +1181,7 @@ FAMILY-ID supplies the shared display identity for a native family restore."
                 gptel-agent-session--parent-id (plist-get record :parent)
                 gptel-agent-session--last-save (float-time)
                 gptel-agent-discussion--inbox (plist-get record :inbox)
+                gptel-agent-discussion--reports (plist-get record :reports)
                 gptel-agent-discussion--interrupted
                 (if (plist-member record :interrupted)
                     (plist-get record :interrupted)
