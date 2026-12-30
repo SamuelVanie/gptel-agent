@@ -114,10 +114,13 @@
           (should-not gptel-agent-canvas--grant)
           (should-not (gptel-canvas-list))
           (gptel-agent-canvas-enable)
+          (should-not (string-search id (gptel-agent-canvas--description gptel-agent-canvas--grant)))
           (let ((restored (gptel-agent-canvas-attach id)))
+            (should (string-search id (gptel-agent-canvas--description gptel-agent-canvas--grant)))
             (should (equal (gptel-canvas-state app) (gptel-canvas-state restored)))
             (should-not (equal (gptel-canvas-secret app) (gptel-canvas-secret restored))))
           (gptel-agent-canvas-detach id)
+          (should-not (string-search id (gptel-agent-canvas--description gptel-agent-canvas--grant)))
           (should-not (or gptel-agent-session--canvases (gptel-canvas-list)))
           (should (assoc id (gptel-canvas-saved))))))))
 
@@ -199,6 +202,8 @@
                     (should (assoc "chat.send" (gptel-canvas-actions new)))
                     (should-not (gptel-canvas-extra new))
                     (should-error (gptel-agent-canvas--app grant id))
+                    (should-not (string-search id (gptel-agent-canvas--description grant)))
+                    (should (string-search id (gptel-agent-canvas--description gptel-agent-canvas--grant)))
                     (should-error (gptel-canvas--api id old '((method . "load"))))
                     (gptel-agent-canvas--run gptel-agent-canvas--grant
                                              "patch" id nil nil "{\"key\":1}" 0)

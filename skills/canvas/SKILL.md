@@ -1,15 +1,33 @@
 ---
 name: canvas
-description: Design, build and test self-contained interactive HTML canvases with shared state and actions that people and agents can use.
+description: Work together on an attached whiteboard or app, or build a new interactive HTML canvas with shared state and actions.
 disable-model-invocation: true
 ---
 
-Build the interaction the user requested. A Canvas is a self-contained
-HTML document in an Emacs-hosted sandbox. Use ordinary HTML controls,
-CSS, SVG or a 2D canvas as appropriate. The host supplies `window.gptel`.
-You define the data model, UI, gestures and callable actions in the document.
+## Work on the user's canvas
 
-## Design the interaction
+Use Canvas only on request. Loading this guide grants no access. If the
+tool is missing, ask the user to enable `gptel-agent-canvas-enabled` and
+accept the `/canvas` completion in the intended interactive chat.
+
+- Honor the ID in the user's request or selection. For “the whiteboard”,
+  use the current whiteboard ID in the Canvas tool description. Use
+  `list` to check this chat's live apps and `activeWhiteboard` if the
+  target is unclear or changed during the turn. Ask if still ambiguous.
+- Use `inspect` on that ID. For drawing or interacting, use `invoke` with
+  the advertised action name and a JSON object encoded as a string in
+  `data`. Check the current drawing and preserve the user's work.
+- If the view is starting, inspect again after actions register. If it
+  is offline, reopen the same ID with `open`. If the expected board is
+  missing, ask the user to attach it with `M-x gptel-agent-canvas-attach`.
+  Never create a substitute or replace the HTML to perform a drawing.
+
+## Build a new app when requested
+
+A Canvas is a self-contained HTML document in an Emacs-hosted sandbox.
+Use ordinary HTML controls, CSS, SVG or a 2D canvas as appropriate.
+The host supplies `window.gptel`.
+You define the data model, UI, gestures and callable actions in the document.
 
 - Start from what the person should be able to do and what change they
   should see. Give the main operation a visible control and immediate
@@ -134,17 +152,13 @@ Never send on load, during render, from an agent action or in a retry loop.
 
 ## Deliver and verify with the Canvas tool
 
-Use Canvas only on request. Loading this guide grants no access. If the
-tool is missing, ask the user to enable `gptel-agent-canvas-enabled` and
-accept the `/canvas` completion in the intended interactive chat.
-
 1. Keep CSS, scripts and assets inline. No external fetches, remote
    dependencies, browser storage, credentials, shell access or separate
    server. Keep HTML within 2 MiB and shared state within 1 MiB. New apps
    normally save locally in plaintext.
-2. Use `create` with `title` and the complete `html`, then `open` with the
-   returned `id`. Wait for registration. Use `inspect` to check `online`,
-   errors, state and advertised actions. Use `invoke` with the app ID,
+2. For a new app, use `create` with `title` and the complete `html`, then
+   `open` with the returned `id`. Wait for registration. Use `inspect` to
+   check `online`, errors, state and advertised actions. Use `invoke` with the app ID,
    registered name and a JSON object encoded as a string in `data`.
    For example, the control above accepts this call with the real ID.
 

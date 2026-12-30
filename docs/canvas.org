@@ -52,6 +52,14 @@ For handwritten notes ask the agent to use =board.handwrite=. Use
 =board.ink= for custom strokes with pen lifts. See the [[file:whiteboard.org][whiteboard guide]]
 for examples and for copying a drawing from an older board.
 
+You can ask directly in the chat without pasting a canvas ID. Each new
+request identifies the attached whiteboard, even if you have yet to save
+it. With several boards in one chat, open or focus the one you want to
+use. The agent can check the current board with =list= and inspect its
+marks and actions before drawing. Keep the view open while you work.
+For a saved board opened standalone, run =M-x gptel-agent-canvas-attach=
+in the intended chat first.
+
 [[file:canvas-whiteboard.png]]
 
 To ask about part of the drawing, press =V= and drag around a few marks.

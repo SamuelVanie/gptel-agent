@@ -48,6 +48,8 @@
   id action args callback live-p delivered timer)
 
 (defvar gptel-canvas--apps (make-hash-table :test #'equal))
+(defvar gptel-canvas--activity (make-hash-table :test #'eq :weakness 'key)
+  "Last open or focused check-in, scoped to a live instance, never a saved ID.")
 (defvar gptel-canvas--sequence 0)
 (defvar gptel-canvas--calling nil)
 (defvar-local gptel-canvas--view-id nil)
@@ -69,6 +71,10 @@
 (defun gptel-canvas-list ()
   "Return all live apps in this Emacs session."
   (hash-table-values gptel-canvas--apps))
+
+(defun gptel-canvas-last-active (app)
+  "Return the time APP was last opened or focused, or zero if unknown."
+  (gethash app gptel-canvas--activity 0))
 
 (defun gptel-canvas--check (app)
   "Check APP identity before granting access to the active session."
@@ -306,6 +312,8 @@ NEW-VIEW (interactively, a prefix argument) is non-nil.  Return APP's ID."
          (browse-url-default-browser (gptel-canvas-url app) t)
        (error (user-error "Could not open Canvas in the external browser"))))
     (_ (user-error "Unknown Canvas display")))
+  ;; A new view may not have had time to poll before the next chat turn.
+  (puthash app (float-time) gptel-canvas--activity)
   (gptel-canvas-id app))
 
 ;;;###autoload
@@ -568,6 +576,7 @@ Show the response in a read-only buffer.  Do not retry failed actions."
   (let ((case-fold-search nil)
         (version (gptel-canvas-version app))
         (client (alist-get 'client data))
+        (active (eq t (alist-get 'active data)))
         (actions (alist-get 'actions data)))
     (unless (and (stringp client) (<= 1 (length client) 80)
                  (vectorp actions) (<= (length actions) 128)
@@ -586,12 +595,15 @@ Show the response in a read-only buffer.  Do not retry failed actions."
                                     (equal view (buffer-local-value 'gptel-canvas--view-id b)))
                                   (gptel-canvas--views app))))
       (with-current-buffer buffer (setq gptel-canvas--view-seen (float-time))))
-    (when (or (eq t (alist-get 'active data))
+    (when (or active
               (not (gptel-canvas--online-p app))
               (equal client (gptel-canvas-client app)))
       (setf (gptel-canvas-last-seen app) (float-time)
             (gptel-canvas-client app) client
-            (gptel-canvas-browser-actions app) actions))
+            (gptel-canvas-browser-actions app) actions)
+      ;; Background polls keep the view online without selecting its app.
+      (when active
+        (puthash app (gptel-canvas-last-seen app) gptel-canvas--activity)))
     (let ((req (car (gptel-canvas-requests app))))
       ;; A finished turn may still have queued work.  Drain canceled
       ;; heads now so this very poll can take the next valid request.
