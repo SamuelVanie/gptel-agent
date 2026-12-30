@@ -280,6 +280,44 @@
       (should (string-search "[ [file:demo.txt]]" (buffer-string)))
       (should (string-search "< file:demo.txt> [demo] (demo.txt)" (buffer-string))))))
 
+(ert-deftest gptel-agent-draft-test-canvas-ink-and-handwriting ()
+  (gptel-agent-draft-test--with-board
+    (let ((paths (make-vector 128 [[30 40]])))
+      (aset paths 0 (make-vector 1873 [10.5 100]))
+      (aset paths 127 [[1200 0]])
+      (gptel-canvas-patch
+       app `((marks . [((id . "a") (kind . "ink") (color . "lime") (paths . ,paths)
+                        (text . "hidden") (points . [[42 43]]))
+                       ((id . "b") (kind . "handwriting") (color . "blue")
+                        (x . 10) (y . 20) (text . "Plan") (size . 32) (paths . ,paths))]))))
+    (let* ((ref (gptel-agent-draft--canvas-ref app ["a" "b"] 2 ""))
+           (text (gptel-agent-draft--ref-text ref))
+           (marks (json-parse-string (cadr (split-string text "\n> ")) :object-type 'alist))
+           (ink (aref marks 0))
+           (writing (aref marks 1)))
+      (should (< (length text) 512))
+      (should (equal (alist-get 'color ink) "lime"))
+      (should (= (alist-get 'stroke_count ink) 128))
+      (should (= (alist-get 'point_count ink) 2000))
+      (should (equal (alist-get 'bounds ink) '((x . 10.5) (y . 0) (x2 . 1200) (y2 . 100))))
+      (should-not (alist-get 'text ink))
+      (should-not (alist-get 'sample ink))
+      (should-not (string-search "paths" text))
+      (should (equal (alist-get 'text writing) "Plan"))
+      (should (= (alist-get 'size writing) 32)))))
+
+(ert-deftest gptel-agent-draft-test-canvas-reject-malformed-pen-marks ()
+  (dolist (paths (list nil [] [[]] ["bad"] [["xy"]] [[[1]]] [[[1 "bad"]]] [[[1201 10]]]
+                       (make-vector 129 [[1 2]]) (vector [[1 2]] (make-vector 2000 [1 2]))))
+    (should-error (gptel-agent-draft--mark
+                   `[((id . "a") (kind . "ink") (paths . ,paths))] "a")
+                  :type 'user-error))
+  (dolist (bad `((text . ,(make-string 81 ?x)) (size . 161) (size . "32") (x . -1)))
+    (let ((mark (copy-alist '((id . "a") (kind . "handwriting")
+                              (x . 1) (y . 2) (text . "Plan") (size . 32)))))
+      (setf (alist-get (car bad) mark) (cdr bad))
+      (should-error (gptel-agent-draft--mark (vector mark) "a") :type 'user-error))))
+
 (ert-deftest gptel-agent-draft-test-canvas-reject-races-and-bad-input ()
   (gptel-agent-draft-test--with-board
     (cl-letf (((symbol-function 'yes-or-no-p)

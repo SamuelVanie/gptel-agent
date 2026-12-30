@@ -187,18 +187,55 @@
       (user-error "Canvas is no longer attached to this interactive chat"))
     owner))
 
+(defun gptel-agent-draft--board-point-p (x y)
+  "Whether X and Y are coordinates on the shared whiteboard."
+  (and (numberp x) (numberp y) (<= 0 x 1200) (<= 0 y 720)))
+
+(defun gptel-agent-draft--ink (paths)
+  "Summarize PATHS without exposing the full drawing or joining strokes."
+  (unless (and (vectorp paths) (<= 1 (length paths) 128))
+    (user-error "Invalid whiteboard ink strokes"))
+  (let ((count 0) (left 1200) (top 720) (right 0) (bottom 0))
+    (seq-doseq (path paths)
+      (unless (and (vectorp path) (<= 1 (length path) (- 2000 count)))
+        (user-error "Invalid whiteboard ink stroke length"))
+      (cl-incf count (length path))
+      (seq-doseq (point path)
+        (pcase point
+          ((and `[,x ,y] (guard (gptel-agent-draft--board-point-p x y)))
+           (setq left (min left x) top (min top y)
+                 right (max right x) bottom (max bottom y)))
+          (_ (user-error "Invalid whiteboard ink coordinates")))))
+    `((stroke_count . ,(length paths)) (point_count . ,count)
+      (bounds . ((x . ,left) (y . ,top) (x2 . ,right) (y2 . ,bottom))))))
+
+(defun gptel-agent-draft--handwriting (mark)
+  "Return the public handwriting fields of MARK."
+  (let ((x (alist-get 'x mark)) (y (alist-get 'y mark))
+        (text (alist-get 'text mark)) (size (alist-get 'size mark)))
+    (unless (and (gptel-agent-draft--board-point-p x y)
+                 (stringp text) (<= (length text) 80) (not (string-blank-p text))
+                 (numberp size) (<= 16 size 160))
+      (user-error "Invalid whiteboard handwriting"))
+    `((x . ,x) (y . ,y) (text . ,text) (size . ,size))))
+
 (defun gptel-agent-draft--mark (marks id)
   "Select bounded public fields of one mark with ID from MARKS."
-  (let* ((matches (seq-filter (lambda (m) (equal (alist-get 'id m) id)) marks))
+  (let* ((matches (seq-filter (lambda (m) (and (listp m) (equal (alist-get 'id m) id))) marks))
          (mark (and (length= matches 1) (elt matches 0)))
-         (points (alist-get 'points mark))
+         (kind (alist-get 'kind mark))
+         (pen (member kind '("ink" "handwriting")))
+         (points (unless pen (alist-get 'points mark)))
          (count (and (vectorp points) (length points))))
     (unless mark (user-error "A selected mark is missing or ambiguous"))
     (append
-     (cl-loop for key in '(id kind color x y x2 y2 text)
+     (cl-loop for key in (if pen '(id kind color) '(id kind color x y x2 y2 text))
               for value = (alist-get key mark)
               when (or (and (stringp value) (<= (length value) 128)) (numberp value))
               collect (cons key value))
+     (pcase kind
+       ("ink" (gptel-agent-draft--ink (alist-get 'paths mark)))
+       ("handwriting" (gptel-agent-draft--handwriting mark)))
      (when (and count (> count 0))
        (let ((size (min count 8)))
          `((point_count . ,count)
