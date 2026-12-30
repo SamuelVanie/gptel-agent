@@ -29,7 +29,7 @@
   "Read one real, unambiguous heading at MARKER in the current Org buffer."
   (unless (and (derived-mode-p 'org-mode)
                (eq (marker-buffer marker) (current-buffer))
-               (goto-char marker) (bolp) (org-at-heading-p)
+               (goto-char marker) (bolp) (org-at-heading-p t)
                (eq (org-element-type (org-element-at-point)) 'headline))
     (user-error "Org heading changed.  Select headings again"))
   (let* ((props nil)
@@ -84,7 +84,7 @@
    (let (entries)
      (while (re-search-forward org-heading-regexp end t)
        (beginning-of-line)
-       (when (and (<= (line-end-position) end) (not (org-invisible-p nil t)))
+       (when (and (<= (line-end-position) end) (not (org-invisible-p)))
          (push (gptel-canvas-org--read (copy-marker (point) t)) entries)
          (when (> (length entries) 80) (user-error "Select up to 80 Org headings")))
        (end-of-line))
@@ -286,7 +286,12 @@ selection disconnects any previous graph for this buffer."
       (user-error "No IDs added"))
     ;; Before IDs exist, two identically titled headings are indistinguishable
     ;; if a deletion collapses a selected marker onto the next line.
-    (unless (= tick (buffer-chars-modified-tick))
+    ;; Narrowing or hiding a heading during consent leaves the tick unchanged.
+    (unless (and (= tick (buffer-chars-modified-tick))
+                 (<= (point-min) beg end (point-max))
+                 (seq-every-p (lambda (entry)
+                                (not (org-invisible-p (gptel-canvas-org--entry-marker entry))))
+                              entries))
       (user-error "Org changed.  Select headings again"))
     (unwind-protect
         (progn
@@ -297,7 +302,9 @@ selection disconnects any previous graph for this buffer."
                      :title "Org dependencies" :html html))
           (setf (gptel-canvas-org--graph-app graph) app)
           (save-current-buffer (gptel-canvas-open app))
-          (unless (and (= tick (buffer-chars-modified-tick)) (= 1 (gptel-canvas-version app)))
+          (unless (and (= tick (buffer-chars-modified-tick))
+                       (<= (point-min) beg end (point-max))
+                       (= 1 (gptel-canvas-version app)))
             (user-error "Graph changed during launch.  Select headings again"))
           (org-with-wide-buffer
            (gptel-canvas-org--verify entries)

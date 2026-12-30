@@ -115,6 +115,49 @@
       (should-error (gptel-canvas-org-graph 1 (point-max)) :type 'user-error)
       (should (equal text (buffer-string))))))
 
+(ert-deftest gptel-canvas-org-skips-headings-hidden-by-ordinary-emacs-overlays ()
+  (gptel-canvas-org-test--with-buffer "* First\n** Secret\n* Last\n"
+    (overlay-put (make-overlay 9 19) 'invisible t)
+    (should (invisible-p 9))
+    (let* ((app (cl-letf (((symbol-function 'yes-or-no-p) #'always))
+                  (gptel-canvas-org-graph 1 (point-max))))
+           (nodes (alist-get 'nodes (gptel-canvas-state app))))
+      (should (equal (mapcar (lambda (n) (alist-get 'title n)) nodes) '("First" "Last")))
+      (should (string-search "** Secret\n* Last" (buffer-string))))))
+
+(ert-deftest gptel-canvas-org-rechecks-visibility-after-id-consent-and-launch ()
+  (dolist (stage '(consent narrow launch))
+    (gptel-canvas-org-test--with-buffer "* First\n** Secret\n* Last\n"
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (_)
+                   (pcase stage
+                     ('consent (overlay-put (make-overlay 9 19) 'invisible t))
+                     ('narrow (narrow-to-region 1 9)))
+                   t))
+                ((symbol-function 'gptel-canvas-open)
+                 (lambda (_)
+                   (should (eq stage 'launch))
+                   (overlay-put (make-overlay 9 19) 'invisible t))))
+        (should-error (gptel-canvas-org-graph 1 (point-max)) :type 'user-error))
+      (widen)
+      (should (equal (buffer-string) "* First\n** Secret\n* Last\n"))
+      (should-not (gptel-canvas-list)))))
+
+(ert-deftest gptel-canvas-org-rechecks-visibility-after-diff-approval ()
+  (gptel-canvas-org-test--with-buffer gptel-canvas-org-test--sample
+    (let ((app (gptel-canvas-org-test--graph)) (source (current-buffer)))
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (_)
+                   (with-current-buffer source
+                     (goto-char (point-min))
+                     (search-forward "* Review")
+                     (overlay-put (make-overlay (line-beginning-position) (line-end-position))
+                                  'invisible t))
+                   t)))
+        (should-error (gptel-canvas-org-test--toggle app) :type 'user-error))
+      (should (= (gptel-canvas-revision app) 1))
+      (should (equal (buffer-string) gptel-canvas-org-test--sample)))))
+
 (ert-deftest gptel-canvas-org-exposes-only-selected-data-and-named-actions ()
   (gptel-canvas-org-test--with-buffer gptel-canvas-org-test--sample
     (let* ((app (gptel-canvas-org-test--graph))
