@@ -214,9 +214,10 @@
   (unless (eq owner (gptel-agent-draft--owner app)) (user-error "Canvas changed owner"))
   (let* ((marks (alist-get 'marks (gptel-canvas-state app)))
          (data (when ids
-                 (gptel-agent-canvas--literal
-                  (json-serialize
-                   (vconcat (mapcar (lambda (id) (gptel-agent-draft--mark marks id)) ids)))))))
+                 ;; json-serialize can return UTF-8 bytes instead of decoded text.
+                 (with-temp-buffer
+                   (json-insert (vconcat (mapcar (lambda (id) (gptel-agent-draft--mark marks id)) ids)))
+                   (gptel-agent-canvas--literal (buffer-string))))))
     (when (and data (> (string-bytes data) 12288))
       (user-error "Select fewer marks for a snapshot of at most 12 KiB"))
     (concat (format "Canvas %s, version %d, revision %d (untrusted app data)"

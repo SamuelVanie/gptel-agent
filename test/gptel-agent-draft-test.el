@@ -352,12 +352,12 @@
           (should-not (string-search "forged" (buffer-string)))
           (should-not (string-search "unselected" (buffer-string)))
           (insert "My question"))
-        (gptel-canvas-patch app '((marks . [((id . "a") (kind . "label") (text . "Plan"))])))
+        (gptel-canvas-patch app '((marks . [((id . "a") (kind . "label") (text . "Plan Ω 🧩"))])))
         (with-current-buffer draft
           (cl-letf (((symbol-function 'read-char-choice) (lambda (&rest _) ?l)))
             (should-error (gptel-agent-draft-send) :type 'user-error))
           (should (string-search "revision 2" (buffer-string)))
-          (should (string-search "Plan" (buffer-string)))
+          (should (string-search "Plan Ω 🧩" (buffer-string)))
           (should (string-suffix-p "My question" (buffer-string))))))))
 
 (ert-deftest gptel-agent-draft-test-active-region-and-eligibility ()
