@@ -14,7 +14,8 @@ function openBoard(initial={}, chatAvailable=true) {
   function createElement() {
     const context = {
       clearRect(){},beginPath(){},lineTo(){},moveTo(){},stroke(){},arc(){},fill(){},
-      fillText(){},measureText(text){return {width:text.length*12};}
+      fillText(){},measureText(text){return {width:text.length*12};},
+      ellipse(){},setLineDash(){},strokeRect(){},setTransform(...args){this.transform=args;}
     };
     return {
       style:{},hidden:true,value:"",append(){},focus(){},setPointerCapture(){},
@@ -146,4 +147,164 @@ test("a failed undo can be tried again and a remote edit is never silently remov
   publish({marks:[{...state.value.marks[0],text:"Edited elsewhere"}]});
   await assert.rejects(call("board.undo"),/changed or was removed/);
   assert.equal(state.value.marks[0].text,"Edited elsewhere");
+});
+
+test("every shape has shared geometry, validation and a named operation",async ()=>{
+  const {call,$,gesture} = openBoard();
+  const corners = {x:100,y:100,x2:400,y2:300};
+  for (const kind of ["rect","line","ellipse","arrow"]) {
+    const {id} = await call("board.shape",{kind,...corners});
+    assert.deepEqual(await call("board.inspect",{id}),{id,kind,...corners,color:"lime",author:"agent"});
+    $("#"+kind).onclick();
+    await gesture([[100,100],[400,300]]);
+  }
+  const {id} = await call("board.arrow",{x:10,y:15,x2:40,y2:15,color:"orange"});
+  assert.equal((await call("board.inspect",{id})).kind,"arrow");
+  const {marks,total} = await call("board.inspect");
+  assert.equal(total,9);
+  assert.deepEqual(marks.filter(m=>m.author==="user").map(m=>m.kind),["rect","line","ellipse","arrow"]);
+  await assert.rejects(call("board.shape",{...corners,kind:"unknown"}),/rect/);
+  await assert.rejects(call("board.shape",{...corners,kind:"ellipse",x2:100}),/nonempty/);
+  await assert.rejects(call("board.arrow",{...corners,x:-1}),/within the board/);
+  await assert.rejects(call("board.arrow",{...corners,color:"red"}),/chalk/);
+  await assert.rejects(call("board.stroke",{points:[[1201,720]]}),/Invalid/);
+  await assert.rejects(call("board.label",{x:20,y:10,text:" "}),/label/);
+  assert.equal((await call("board.inspect")).total,9);
+});
+
+test("inspections page through a stable revision with bounded data and exact single lookup",async ()=>{
+  const points = Array.from({length:2000},(_,i)=>[i%1201,i%721]);
+  const marks = Array.from({length:27},(_,i)=>({id:String(i),kind:"stroke",points,secret:"unexpected"}));
+  const {call,publish} = openBoard({marks,answer:"!".repeat(2000)});
+  const first = await call("board.inspect");
+  assert.equal(first.total,27);
+  assert.equal(first.marks.length,20);
+  assert.equal(first.next,20);
+  assert.equal(first.answer.length,600);
+  assert.ok(first.marks.every(m=>m.points.length===24 && m.pointCount===2000 && !("secret" in m)));
+  assert.deepEqual(first.marks[0].points.at(-1),points.at(-1));
+  assert.deepEqual((await call("board.inspect",{id:"0"})).points,points);
+  const args = {offset:first.next,revision:first.revision};
+  const page = await call("board.inspect",args);
+  assert.equal(page.marks.length,7);
+  assert.equal(page.next,undefined);
+  assert.equal(page.answer,undefined);
+  await assert.rejects(call("board.inspect",{limit:21}),/limit/);
+  await assert.rejects(call("board.inspect",{offset:-1}),/offset/);
+  publish({answer:"Updated"});
+  await assert.rejects(call("board.inspect",args),/Board changed/);
+});
+
+test("old labels and strokes work without author metadata and unknown rows survive edits",async ()=>{
+  const marks = [{id:"a",kind:"stroke",points:[[5,10],[25,20]]},
+    {id:"b",kind:"label",x:25,y:10,text:"Hello",color:"orange"},
+    null,7,{kind:"stroke",id:"bad",points:[["5",10]]},{id:"x",kind:"future"},
+    {id:"dup",kind:"stroke",points:[[10,10]]},{id:"dup",kind:"stroke",points:[[20,10]]}];
+  const {call,state} = openBoard({marks});
+  const result = await call("board.inspect");
+  assert.equal(result.total,2);
+  assert.equal(result.skipped,6);
+  assert.equal(await call("board.inspect",{id:"dup"}),null);
+  await call("board.label",{x:200,y:40,text:"New"});
+  assert.deepEqual(state.value.marks.slice(0,-1),marks);
+});
+
+test("selection by click, Shift, drag, ID and region respects actual paths and stays local",async ()=>{
+  const marks = [
+    {id:"diag",kind:"stroke",points:[[20,20],[240,240]]},
+    {id:"a",kind:"label",x:175,y:30,text:"A"},
+    {id:"b",kind:"ellipse",x:310,y:50,x2:390,y2:150}];
+  const board = openBoard({marks,answer:"Unrelated"});
+  const {$,gesture,call,publish} = board;
+  const ids = async ()=> (await call("board.inspect",{selected:true})).marks.map(m=>m.id);
+  $("#select").onclick();
+  await gesture([[181,40]]);
+  assert.deepEqual(await ids(),["a"]);
+  await gesture([[350,50]],{shiftKey:true});
+  assert.deepEqual(await ids(),["a","b"]);
+  await gesture([[181,40]],{shiftKey:true});
+  assert.deepEqual(await ids(),["b"]);
+  await gesture([[170,10],[400,80]]);
+  assert.deepEqual(await ids(),["a","b"]);
+  await call("board.select",{ids:["diag"]});
+  await assert.rejects(call("board.select",{ids:["missing"]}),/Unknown/);
+  assert.deepEqual(await ids(),["diag"]);
+  const region = {x:400,y:65,x2:150,y2:15};
+  assert.deepEqual((await call("board.inspect",{region})).marks.map(m=>m.id),["a","b"]);
+  const result = await call("board.select",{region});
+  assert.equal(result.selected,true);
+  assert.equal(result.revision,0);
+  assert.equal(result.total,2);
+  assert.equal(result.answer,undefined);
+  assert.deepEqual(await ids(),["a","b"]);
+  assert.equal(board.writes,0);
+  publish({marks:marks.slice(0,2)});
+  assert.deepEqual(await ids(),["a"]);
+  await call("board.select",{ids:[]});
+  assert.deepEqual(await ids(),[]);
+});
+
+test("erase and whole-gesture undo restore original layer order",async ()=>{
+  const marks = [10,100,200,300].map(x=>({kind:"stroke",id:String(x),points:[[x,10]]}));
+  const {$,gesture,call,state} = openBoard({marks});
+  $("#erase").onclick();
+  await gesture([[200,10],[10,10]]);
+  assert.deepEqual(state.value.marks.map(m=>m.id),["100","300"]);
+  await $("#undo").onclick();
+  assert.deepEqual(state.value.marks,marks);
+  await $("#redo").onclick();
+  await call("board.erase",{id:"300"});
+  await assert.rejects(call("board.erase",{id:"300"}),/No matching/);
+  assert.deepEqual(state.value.marks.map(m=>m.id),["100"]);
+  await call("board.undo",{id:"300"});
+  await $("#undo").onclick();
+  assert.deepEqual(state.value.marks,marks);
+});
+
+test("pan, zoom, fit and wheel keep world coordinates stable without shared writes",async ()=>{
+  const board = openBoard();
+  const {$,gesture,call,state} = board;
+  assert.deepEqual(await call("board.zoom",{scale:2}),{x:300,y:180,scale:2});
+  assert.deepEqual(await call("board.pan",{dx:10,dy:20}),{x:310,y:200,scale:2});
+  $("#pan").onclick();
+  await gesture([[600,360],[620,400]]);
+  assert.deepEqual($("canvas").getContext().transform,[2,0,0,2,-600,-360]);
+  assert.equal(board.writes,0);
+  $("#pen").onclick();
+  await gesture([[600,360],[640,400]]);
+  assert.deepEqual(state.value.marks[0].points,[[600,360],[620,380]]);
+  await call("board.select",{ids:["mark-1"]});
+  assert.equal((await call("board.fit",{selected:true})).scale,8);
+  $("#reset").onclick();
+  $("canvas").onwheel({clientX:150,clientY:100,deltaY:-100,preventDefault(){}});
+  await gesture([[150,100]]);
+  assert.deepEqual(state.value.marks.at(-1).points,[[150,100]]);
+  assert.equal(board.writes,2);
+  assert.deepEqual(Object.keys(state.value),["marks"]);
+  await assert.rejects(call("board.zoom",{scale:0}),/scale/);
+  await assert.rejects(call("board.pan",{dx:Infinity,dy:0}),/finite/);
+});
+
+test("keyboard commands leave text fields alone and allow selection, delete, undo and redo",async ()=>{
+  const {listeners,gesture,$,state,call} = openBoard();
+  const key = async (key,options={})=>{
+    listeners.keydown({key,target:$("canvas"),preventDefault(){},...options});
+    await settle();
+  };
+  await key("a",{target:{tagName:"INPUT"}});
+  await gesture([[100,100],[150,100]]);
+  await key("a");
+  await gesture([[200,100],[250,100]]);
+  assert.deepEqual(state.value.marks.map(m=>m.kind),["stroke","arrow"]);
+  await key("[");
+  assert.equal((await call("board.inspect",{selected:true})).marks[0].kind,"arrow");
+  await key("Delete");
+  assert.equal(state.value.marks.length,1);
+  await key("z",{metaKey:true});
+  assert.equal(state.value.marks.length,2);
+  await key("Z",{metaKey:true,shiftKey:true});
+  assert.equal(state.value.marks.length,1);
+  await key("]");
+  await key("Escape");
+  assert.equal((await call("board.inspect",{selected:true})).total,0);
 });

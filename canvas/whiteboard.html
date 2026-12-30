@@ -7,26 +7,31 @@
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#112c2a;color:#ecf3e8;font:15px/1.45 system-ui,sans-serif}
-main{width:min(1360px,100%);height:100vh;height:100dvh;margin:auto;display:flex;flex-direction:column;gap:16px;padding:20px clamp(12px,3vw,48px)}
-header,footer,.tools,form,.brand{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+main{width:min(1360px,100%);height:100vh;height:100dvh;margin:auto;display:flex;flex-direction:column;gap:14px;padding:18px clamp(10px,2vw,32px)}
+header,footer,.tools,form,.brand,#view,.group{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 header,footer{justify-content:space-between}
 .brand{font-size:20px;font-weight:650;letter-spacing:-.7px}
 .brand svg{height:36px;width:36px}
 .tools,form{border-radius:16px;background:#1f3e3a;padding:6px;border:1px solid #36554f}
 button,input{font:inherit;border:0;border-radius:10px;min-height:36px;color:inherit;background:transparent}
-button{cursor:pointer;display:flex;align-items:center;gap:6px;padding:0 10px;font-weight:550;font-size:14px}
+button{cursor:pointer;display:flex;justify-content:center;align-items:center;gap:6px;padding:0 8px;min-width:34px;font-weight:550;font-size:14px}
 button:disabled{opacity:.42;cursor:default}
-button:hover:enabled,button[aria-pressed=true]{background:#365953}
+button:hover:enabled{background:#365953}
+button[aria-pressed=true],button[aria-pressed=true]:hover{background:#c9f693;color:#123629}
 :focus-visible{outline:2px solid #f8c773}
+canvas:focus-visible{outline-offset:-3px}
 svg{display:block;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-#colors{display:flex;gap:5px;border-inline:1px solid #47635d;padding:0 10px}
-#colors button{border-radius:50%;width:26px;height:26px;min-height:0;border:4px solid #1f3e3a}
+.group,#view{gap:1px}
+#colors{display:flex;gap:3px;border-inline:1px solid #47635d;padding:0 8px}
+#colors button{border-radius:50%;width:26px;height:26px;min-width:0;min-height:0;border:4px solid #1f3e3a}
 #colors [aria-pressed=true]{outline:1.5px solid #fff}
+#reset{min-width:53px;font-variant-numeric:tabular-nums}
 #sheet{flex:1;min-height:min(42vw,180px);display:grid;place-items:center;container-type:size}
 #paper{position:relative;width:min(100cqw,166.666cqh);aspect-ratio:5/3;outline:1px solid #48645c;
-  box-shadow:0 12px 40px #071a1926;border-radius:14px;overflow:hidden;background:#183833}
-canvas{display:block;width:100%;height:100%;cursor:crosshair;touch-action:none;
-  background:radial-gradient(#395852 1px,transparent 1px) 0 0/2% 3.33333%}
+  box-shadow:0 12px 40px #071a1926;border-radius:14px;overflow:hidden;background:#0b211f}
+#grid{position:absolute;inset:0;transform-origin:top left;
+  background:#183833 radial-gradient(#395852 1px,transparent 1px) 0 0/2% 3.33333%}
+canvas{position:relative;display:block;width:100%;height:100%;cursor:crosshair;touch-action:none}
 #hint{position:absolute;inset:0;display:grid;place-content:center;pointer-events:none;color:#a6bbb4;text-align:center}
 #hint b{font:italic 28px Georgia,serif;color:#e3ecdc;margin-bottom:8px}
 [hidden]{display:none!important}
@@ -44,14 +49,22 @@ output{color:#bed3cb;font-size:13px;overflow-wrap:anywhere}
 #recovery{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 12px;border-radius:10px;background:#563b23;color:#fff4cd}
 #recovery span{flex:1;min-width:120px;overflow-wrap:anywhere;font-size:13px}
 #recovery button{background:#ffcf94;color:#33210e}
-@media(max-width:740px){
-  main{gap:10px;padding-block:12px}header{justify-content:center}
-  .tools{gap:3px;justify-content:center}button{padding:0 6px}
+@media(max-width:990px){
+  .brand{display:none}header,.tools{justify-content:center}
+  main{gap:10px;padding-block:10px}
+}
+@media(max-width:790px){
+  .tools{gap:4px;padding:4px}button{padding:0 6px;min-width:31px}
+  #colors{border:0;padding:0 4px}
   footer{flex-direction:column;gap:6px}form{width:100%}
 }
-@media(max-width:480px){
-  #colors{order:1;flex-basis:100%;justify-content:center;border:0}
-  #colors button{width:34px;height:34px}
+@media(max-width:705px){
+  #modes{flex-basis:100%;justify-content:center}
+}
+@media(max-width:490px){
+  .tools{gap:2px}main{padding:6px;gap:6px}
+  button{min-width:28px;padding:0 4px}#colors{gap:0}
+  #colors button{width:23px;height:23px;border-width:3px}
   form{flex-wrap:wrap;justify-content:space-between;gap:4px;padding:8px}
   form input[type=text]{flex-basis:100%;font-size:16px}
   #hint{padding:10px;font-size:13px}#hint b{font-size:22px}
@@ -66,16 +79,34 @@ output{color:#bed3cb;font-size:13px;overflow-wrap:anywhere}
 <header>
 <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect fill="#c9f693" stroke="none" width="36" height="36" rx="11"/><path stroke="#112c2a" stroke-width="2.5" d="M8 21Q25 -3 16 16T20 21T28 18"/></svg>Whiteboard</div>
 <div class="tools" role="group" aria-label="Drawing tools">
-  <button id="pen" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 20l5-1L21 7l-4-4L5 15zM14 6l4 4M5 15l4 4"/></svg>Draw</button>
-  <button id="type" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 7V4h16v3M12 4v16M8 20h8"/></svg>Label</button>
+  <div id="modes" class="group" role="group" aria-label="Tools">
+    <button id="select" aria-label="Select" title="Select a mark or drag a region (V). Shift adds to selection." aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 3l16 9-7 1-3 7z"/></svg></button>
+    <button id="pan" aria-label="Pan" title="Pan (H or middle button)" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M5 9l-3 3 3 3M19 9l3 3-3 3M9 19l3 3 3-3"/></svg></button>
+    <button id="pen" aria-label="Draw" title="Draw (P)" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 20l5-1L21 7l-4-4L5 15zM14 6l4 4M5 15l4 4"/></svg></button>
+    <button id="type" aria-label="Label" title="Place a label (T)" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 7V4h16v3M12 4v16M8 20h8"/></svg></button>
+    <button id="rect" aria-label="Rectangle" title="Rectangle (R)" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="1"/></svg></button>
+    <button id="ellipse" aria-label="Ellipse" title="Ellipse (O)" aria-pressed="false"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="10" ry="8"/></svg></button>
+    <button id="line" aria-label="Line" title="Line (L)" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 20 20 4"/></svg></button>
+    <button id="arrow" aria-label="Arrow" title="Arrow (A)" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 20 20 4M9 4h11v11"/></svg></button>
+    <button id="erase" aria-label="Eraser" title="Erase whole marks (E)" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M7 20 2 15 14 3l8 8-9 9H7M7 10l9 9M12 20h10"/></svg></button>
+  </div>
   <div id="colors" role="group" aria-label="Ink"></div>
-  <button id="undo" title="Undo my last edit in this view"><svg viewBox="0 0 24 24"><path d="M9 5l-6 6 6 6M3 11h11q7 0 7 8"/></svg>Undo</button>
-  <button id="redo" title="Redo my edit"><svg viewBox="0 0 24 24"><path d="M15 5l6 6-6 6 6M21 11H10q-7 0-7 8"/></svg>Redo</button>
+  <div class="group" role="group" aria-label="My history">
+    <button id="undo" aria-label="Undo" title="Undo my last edit in this view"><svg viewBox="0 0 24 24"><path d="M9 5l-6 6 6 6M3 11h11q7 0 7 8"/></svg></button>
+    <button id="redo" aria-label="Redo" title="Redo my edit"><svg viewBox="0 0 24 24"><path d="M15 5l6 6-6 6 6M21 11H10q-7 0-7 8"/></svg></button>
+  </div>
+  <div id="view" role="group" aria-label="View">
+    <button id="out" aria-label="Zoom out" title="Zoom out (−)">−</button>
+    <button id="reset" title="Reset view (0)">100%</button>
+    <button id="in" aria-label="Zoom in" title="Zoom in (+)">+</button>
+    <button id="fit" aria-label="Fit" title="Fit selection or drawing (F)"><svg viewBox="0 0 24 24"><path d="M3 9V3h6M15 3h6v6M3 15v6h6M15 21h6v-6"/></svg></button>
+  </div>
 </div>
 </header>
 <section id="sheet" aria-label="Drawing surface">
   <div id="paper">
-    <canvas width="1200" height="720" aria-label="Shared drawing, 1200 by 720"></canvas>
+    <div id="grid"></div>
+    <canvas width="1200" height="720" tabindex="0" aria-label="Shared drawing, 1200 by 720. Arrow keys pan, brackets select the previous or next mark, F fits, Escape clears."></canvas>
     <div id="hint"><b>Start with a sketch</b>Draw here, or ask your agent to make the first mark.</div>
     <input id="label" placeholder="Type a label and press Enter" aria-label="New label" maxlength="80" hidden>
   </div>
@@ -98,31 +129,162 @@ output{color:#bed3cb;font-size:13px;overflow-wrap:anywhere}
 const $ = selector => document.querySelector(selector);
 const canvas = $("canvas"), ctx = canvas.getContext("2d"), label = $("#label");
 const colors = {chalk:"#f5f4df",lime:"#c9f693",orange:"#ffad74",blue:"#83d3ff"};
+const W = 1200, H = 720;
+const shapes = ["rect","ellipse","line","arrow"];
+const shortcuts = {p:"pen",t:"type",a:"arrow",l:"line",r:"rect",o:"ellipse",e:"erase",v:"select",h:"pan"};
 let ink = "chalk", tool = "pen", drag, anchor;
+let marks = [], answer = "", skipped = 0;
+const selected = new Set();
+const selection = ()=>marks.filter(mark=>selected.has(mark.id));
+const view = {x:0,y:0,scale:1};
 const status = text => $("output").textContent = text;
-function attempt(promise) { return promise.catch(error => { render(gptel.state.value); status(error.message); }); }
-function draw(mark) {
-  ctx.fillStyle = ctx.strokeStyle = colors[mark.color] || colors.chalk;
-  if (mark.kind === "label") {
+function attempt(promise) { return promise.catch(error => { render(); status(error.message); }); }
+const clamp = (n,low,high)=>Math.max(low,Math.min(n,high));
+function point(p) {
+  return Array.isArray(p) && p.length===2 && p.every((v,i)=>Number.isFinite(v) && v>=0 && v<=[W,H][i]);
+}
+function validShape({kind,x,y,x2,y2}) {
+  return shapes.includes(kind) && point([x,y]) && point([x2,y2]) &&
+    (kind==="rect" || kind==="ellipse" ? x!==x2 && y!==y2 : x!==x2 || y!==y2);
+}
+function validMark(m) {
+  if (typeof m?.id!=="string" || !m.id || m.id.length>128) return false;
+  if (m.kind==="label") return point([m.x,m.y]) && typeof m.text==="string" && m.text.length<=80;
+  if (m.kind==="stroke") return Array.isArray(m.points) && m.points.length && m.points.length<=2000 && m.points.every(point);
+  return validShape(m);
+}
+function watch(state) {
+  // Give legacy strokes and labels the same geometry. Leave unknown records
+  // intact in shared state, and never resolve an ambiguous ID by guessing.
+  const source = Array.isArray(state.marks) ? state.marks : [];
+  const counts = new Map();
+  for (const m of source) counts.set(m?.id,(counts.get(m?.id)||0)+1);
+  marks = source.filter(m=>validMark(m) && counts.get(m.id)===1);
+  skipped = source.length-marks.length;
+  answer = typeof state.answer==="string" ? state.answer : "";
+  const known = new Set(marks.map(m=>m.id));
+  for (const id of selected) if (!known.has(id)) selected.delete(id);
+  render();
+}
+
+// Geometry is in shared coordinates, independent of the current view.
+function box({x,y,x2,y2}) {
+  return [Math.min(x,x2),Math.min(y,y2),Math.max(x,x2),Math.max(y,y2)];
+}
+function region(r) {
+  if (!r || !point([r.x,r.y]) || !point([r.x2,r.y2])) throw Error("Provide region {x,y,x2,y2} within the board");
+  return box(r);
+}
+function vertices({kind,x,y,x2,y2,points}) {
+  if (kind==="stroke") return points;
+  if (kind==="rect") return [[x,y],[x2,y],[x2,y2],[x,y2],[x,y]];
+  if (kind==="arrow") {
+    const angle = Math.atan2(y2-y,x2-x);
+    const length = Math.min(24,Math.hypot(x2-x,y2-y)*0.45);
+    const wing = a=>[x2-length*Math.cos(a),y2-length*Math.sin(a)];
+    return [[x,y],[x2,y2],wing(angle-0.48),[x2,y2],wing(angle+0.48)];
+  }
+  return [[x,y],[x2,y2]];
+}
+function bounds(mark) {
+  if (mark.kind==="label") {
     ctx.font = "600 26px system-ui";
-    ctx.textBaseline = "top";
-    ctx.fillText(mark.text, Math.max(0,Math.min(mark.x,1200-ctx.measureText(mark.text).width)), Math.min(683,mark.y),1200);
-  } else {
-    ctx.lineWidth = 4;
-    ctx.lineCap = ctx.lineJoin = "round";
-    ctx.beginPath();
-    for (const [x,y] of mark.points) ctx.lineTo(x,y);
-    ctx.stroke();
-    if (mark.points.length === 1) {
-      ctx.beginPath();
-      ctx.arc(...mark.points[0],2,0,Math.PI*2);
-      ctx.fill();
+    const width = Math.min(W,ctx.measureText(mark.text).width);
+    const x = Math.min(mark.x,W-width), y = Math.min(H-37,mark.y);
+    return [x,y,x+width,y+37];
+  }
+  if (mark.kind!=="stroke" && mark.kind!=="arrow") return box(mark);
+  let l=W,t=H,r=0,b=0;
+  for (const [x,y] of vertices(mark)) {
+    l=Math.min(l,x); t=Math.min(t,y); r=Math.max(r,x); b=Math.max(b,y);
+  }
+  return [l,t,r,b];
+}
+function extent(items,pad) {
+  let left=W,top=H,right=0,bottom=0;
+  for (const mark of items) {
+    const [l,t,r,b] = bounds(mark);
+    left=Math.min(left,l); top=Math.min(top,t); right=Math.max(right,r); bottom=Math.max(bottom,b);
+  }
+  return [Math.max(0,Math.floor(left-pad)),Math.max(0,Math.floor(top-pad)),
+    Math.min(W,Math.ceil(right+pad)),Math.min(H,Math.ceil(bottom+pad))];
+}
+// Intersect a segment with the box on each axis. A diagonal's empty corners
+// should not select it or prevent picking a mark underneath.
+function crosses([x,y],[u,v],[l,t,r,b]) {
+  let start=0, end=1;
+  for (const [p,q,lo,hi] of [[x,u,l,r],[y,v,t,b]]) {
+    if (p===q) {
+      if (p<lo || p>hi) return false;
+    } else {
+      const a=(lo-p)/(q-p), z=(hi-p)/(q-p);
+      start=Math.max(start,Math.min(a,z));
+      end=Math.min(end,Math.max(a,z));
     }
   }
+  return start<=end;
 }
-function render({marks=[],answer=""}) {
-  ctx.clearRect(0,0,1200,720);
-  marks.forEach(draw);
+function touches(mark,[l,t,r,b],pad=2) {
+  l-=pad; t-=pad; r+=pad; b+=pad;
+  const [x,y,x2,y2] = bounds(mark);
+  if (x>r || y>b || x2<l || y2<t) return false;
+  if (mark.kind==="label") return true;
+  if (mark.kind==="ellipse") {
+    // The outline crosses the region iff its nearest and furthest points
+    // straddle the ellipse in normalized coordinates.
+    const cx=(x+x2)/2, cy=(y+y2)/2;
+    const distance = (dx,dy)=>Math.hypot(dx/(cx-x),dy/(cy-y));
+    return distance(clamp(cx,l,r)-cx,clamp(cy,t,b)-cy)<=1 &&
+      distance(Math.max(Math.abs(l-cx),Math.abs(r-cx)),Math.max(Math.abs(t-cy),Math.abs(b-cy)))>=1;
+  }
+  const points = vertices(mark);
+  return points.length===1 || points.some((p,i)=>i>0 && crosses(points[i-1],p,[l,t,r,b]));
+}
+function draw(mark,c=ctx) {
+  c.fillStyle = c.strokeStyle = Object.hasOwn(colors,mark.color) ? colors[mark.color] : colors.chalk;
+  if (mark.kind==="label") {
+    const [x,y] = bounds(mark);
+    c.font = "600 26px system-ui";
+    c.textBaseline = "top";
+    c.fillText(mark.text,x,y,W);
+    return;
+  }
+  c.lineWidth = 4;
+  c.lineCap = c.lineJoin = "round";
+  c.beginPath();
+  if (mark.kind==="ellipse") {
+    const [l,t,r,b] = box(mark);
+    c.ellipse((l+r)/2,(t+b)/2,(r-l)/2,(b-t)/2,0,0,Math.PI*2);
+  } else {
+    const points = vertices(mark);
+    if (points.length===1) {
+      c.arc(...points[0],2,0,Math.PI*2);
+      c.fill();
+      return;
+    }
+    for (const [x,y] of points) c.lineTo(x,y);
+  }
+  c.stroke();
+}
+function highlight([l,t,r,b],pad=0) {
+  ctx.strokeStyle = "#ffcf94";
+  ctx.lineWidth = 2/view.scale;
+  ctx.setLineDash([6/view.scale,4/view.scale]);
+  ctx.strokeRect(l-pad,t-pad,r-l+2*pad,b-t+2*pad);
+  ctx.setLineDash([]);
+}
+function render() {
+  const {x,y,scale} = view;
+  $("#grid").style.transform = "translate("+(-x*scale/W*100)+"%,"+(-y*scale/H*100)+"%) scale("+scale+")";
+  $("#reset").textContent = Math.round(scale*100)+"%";
+  ctx.setTransform?.(1,0,0,1,0,0);
+  ctx.clearRect(0,0,W,H);
+  ctx.setTransform?.(scale,0,0,scale,-x*scale,-y*scale);
+  for (const mark of marks) {
+    if (drag?.erasing?.has(mark.id)) continue;
+    draw(mark);
+    if (selected.has(mark.id)) highlight(bounds(mark),6/scale);
+  }
   for (const {mark} of rejected) {
     if (!marks.some(m=>m.id===mark.id)) {
       ctx.globalAlpha = 0.5;
@@ -130,7 +292,8 @@ function render({marks=[],answer=""}) {
       ctx.globalAlpha = 1;
     }
   }
-  if (drag) draw(drag);
+  if (drag?.mark) draw(drag.mark);
+  if (drag?.mode==="select") highlight(box(drag));
   $("#hint").hidden = !!marks.length || !!drag || !!rejected.length || !label.hidden;
   $("#undo").disabled = !historyByAuthor.user.done.length;
   $("#redo").disabled = !historyByAuthor.user.undone.length;
@@ -142,10 +305,9 @@ function render({marks=[],answer=""}) {
   }
   $("#answer").textContent = answer;
   if (!$("form button").disabled)
-    status(marks.length + (marks.length === 1 ? " mark" : " marks") + "   ·   1200 × 720");
-}
-function point(p) {
-  return Array.isArray(p) && p.length === 2 && p.every((v,i)=>Number.isFinite(v) && v>=0 && v<=[1200,720][i]);
+    status(marks.length + (marks.length===1 ? " mark" : " marks") +
+      (selected.size ? " · "+selected.size+" selected" : " · 1200 × 720") +
+      (skipped ? " · "+skipped+" unsupported" : ""));
 }
 // Only content is shared. A keypress must never undo a named action, a
 // different view's work, or an unattributed mark on a restored board.
@@ -164,10 +326,13 @@ function sameMark(a,b) {
 // Store edits as rows with their original positions. Checking the identity
 // and contents on removal also protects a remote edit reusing a mark's ID.
 async function applyEdit(rows, insert, retry=false) {
-  const marks = gptel.state.value.marks || [];
+  const marks = gptel.state.value.marks ?? [];
+  if (!Array.isArray(marks)) throw Error("The shared marks are unreadable");
   for (const row of rows) {
     const {mark} = row;
-    const index = marks.findIndex(m=>m.id===mark.id);
+    const index = marks.findIndex(m=>m?.id===mark.id);
+    if (index!==-1 && marks.findIndex((m,i)=>i>index && m?.id===mark.id)!==-1)
+      throw Error("Duplicate mark ID");
     if (insert) {
       if (index!==-1) {
         if (retry && sameMark(marks[index],mark)) {
@@ -192,7 +357,7 @@ function record(author, rows, insert) {
   if (done.length>100) done.shift();
   undone.length = 0;
   // The host can notify watchers before the patch promise resolves.
-  render(gptel.state.value);
+  render();
 }
 function submit(entry) {
   const {mark} = entry;
@@ -205,7 +370,7 @@ function submit(entry) {
     } catch (error) {
       entry.reason = error.message;
       if (index===-1) rejected.push(entry);
-      render(gptel.state.value);
+      render();
       throw Error(error.message+" · Resolve "+mark.id+" on the board");
     }
     if (index!==-1) rejected.splice(index,1);
@@ -226,7 +391,7 @@ $("#retry").onclick = async ()=>{
 $("#discard").onclick = ()=>{
   if ($("#discard").disabled) return;
   rejected.shift();
-  render(gptel.state.value);
+  render();
 };
 function travel(author, redo, id) {
   return enqueue(async ()=>{
@@ -237,7 +402,7 @@ function travel(author, redo, id) {
       throw Error("No matching "+author+" edit in this view");
     const result = await applyEdit(step.rows,redo ? step.insert : !step.insert);
     to.push(from.pop());
-    render(gptel.state.value);
+    render();
     return result;
   });
 }
@@ -257,32 +422,152 @@ gptel.action("board.undo","Undo the last named edit in this view, optionally ver
   ({id}={})=>travel("agent",false,id));
 gptel.action("board.redo","Redo a named edit undone in this view, optionally verify its {id}.",
   ({id}={})=>travel("agent",true,id));
-gptel.action("board.inspect","Summarize strokes and labels. Pass {id} to get an exact stroke.",
-  ({id}={})=>{
-    const {marks=[],answer} = gptel.state.value;
-    if (id) return marks.find(m=>m.id===id) || null;
-    return {width:1200,height:720,answer,marks:marks.map(m=>{
-      if (m.kind==="label") return m;
-      const step = Math.ceil(m.points.length/24);
-      return {...m,points:m.points.filter((_,i,a)=>!(i%step) || i===a.length-1)};
-    })};
-  });
-function select(next) {
-  tool = next;
-  for (const key of ["pen","type"]) $("#"+key).setAttribute("aria-pressed",key===next);
-  canvas.style.cursor = next==="pen" ? "crosshair" : "text";
-  label.hidden = true;
-  render(gptel.state.value);
+function shape({kind,x,y,x2,y2,color="lime"}) {
+  const mark = {kind,x,y,x2,y2,color};
+  if (!validShape(mark)) throw Error("Provide a nonempty rect, ellipse, line or arrow within the board");
+  return add(mark);
 }
-$("#pen").onclick = ()=>select("pen");
-$("#type").onclick = ()=>select("type");
+gptel.action("board.shape","Draw {kind,x,y,x2,y2,color?} on 1200×720. Use rect or ellipse with opposite corners, or line or arrow with start and end.",shape);
+gptel.action("board.arrow","Draw an arrow from (x,y) to (x2,y2) with {x,y,x2,y2,color?}.",
+  args=>shape({...args,kind:"arrow"}));
+
+function erase(items,author) {
+  return enqueue(async ()=>{
+    const byId = new Map(items.map(m=>[m.id,m]));
+    const rows = [];
+    for (const [index,m] of (gptel.state.value.marks||[]).entries()) {
+      if (byId.has(m?.id)) rows.push({mark:byId.get(m.id),index});
+    }
+    if (!rows.length || rows.length!==items.length) throw Error("No matching mark");
+    const result = await applyEdit(rows,false);
+    record(author,rows,false);
+    return result;
+  });
+}
+gptel.action("board.erase","Erase one mark with {id}. Undo restores it.",
+  ({id})=>erase(marks.filter(m=>m.id===id),"agent"));
+
+// Return only recognized fields. A named lookup can fetch up to 2,000
+// points, whereas even a full page of summaries is at most 20 × 24 points.
+function describe(mark,exact=false) {
+  const {kind,id,color,author,x,y,x2,y2,text,points} = mark;
+  const result = {kind,id,color:Object.hasOwn(colors,color) ? color : "chalk"};
+  if (author==="agent" || author==="user") result.author = author;
+  if (kind==="label") return {...result,x,y,text};
+  if (kind!=="stroke") return {...result,x,y,x2,y2};
+  if (exact || points.length<=24) return {...result,points};
+  return {...result,pointCount:points.length,
+    points:Array.from({length:24},(_,i)=>points[Math.round(i*(points.length-1)/23)])};
+}
+function inspect({id,selected:only=false,region:area,offset=0,limit=20,revision}={}) {
+  if (revision!==undefined && revision!==gptel.state.revision) throw Error("Board changed. Inspect again.");
+  if (id!==undefined) {
+    const mark = marks.find(m=>m.id===id);
+    return mark ? describe(mark,true) : null;
+  }
+  if (!Number.isSafeInteger(offset) || offset<0 || !Number.isInteger(limit) || limit<1 || limit>20)
+    throw Error("Provide a nonnegative offset and a limit of 1–20");
+  let items = only ? selection() : marks;
+  if (area!==undefined) {
+    const rect = region(area);
+    items = items.filter(mark=>touches(mark,rect));
+  }
+  const page = items.slice(offset,offset+limit);
+  const result = {width:W,height:H,revision:gptel.state.revision,total:items.length,offset,
+    marks:page.map(mark=>describe(mark))};
+  if (only) result.selected = true;
+  if (offset+limit<items.length) result.next = offset+limit;
+  if (skipped) result.skipped = skipped;
+  if (!only && !area && !offset && answer) result.answer = answer.slice(0,600);
+  return result;
+}
+gptel.action("board.inspect","Exact {id} or summaries {selected?,region?:{x,y,x2,y2},offset?,limit?,revision?}. Up to 20 marks per page, 24 points each. Pass next as offset with revision.",inspect);
+gptel.action("board.select","Select in this view by {ids:[…]} or {region:{x,y,x2,y2}}. Use {ids:[]} to clear.",
+  ({ids,region:area})=>{
+    if ((area===undefined)===(ids===undefined)) throw Error("Provide either ids or region");
+    if (area!==undefined) {
+      const rect = region(area);
+      ids = marks.filter(m=>touches(m,rect)).map(m=>m.id);
+    } else {
+      const known = new Set(marks.map(m=>m.id));
+      if (!Array.isArray(ids) || !ids.every(id=>known.has(id))) throw Error("Unknown mark ID");
+    }
+    selected.clear();
+    ids.forEach(id=>selected.add(id));
+    render();
+    return inspect({selected:true});
+  });
+
+// Camera origin is the upper left of this view, in board coordinates.
+function camera(x,y,scale) {
+  if (![x,y,scale].every(Number.isFinite) || scale<0.5 || scale>8)
+    throw Error("Use finite coordinates and a scale between 0.5 and 8");
+  view.x = clamp(x,-0.75*W/scale,W-0.25*W/scale);
+  view.y = clamp(y,-0.75*H/scale,H-0.25*H/scale);
+  view.scale = scale;
+  render();
+  return {...view};
+}
+function zoom(scale,x=view.x+W/2/view.scale,y=view.y+H/2/view.scale) {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) throw Error("Provide a numeric center");
+  return camera(x-W/2/scale,y-H/2/scale,scale);
+}
+function fit(only=false) {
+  const items = only ? selection() : marks;
+  if (only && !items.length) throw Error("Select a mark first");
+  if (!items.length) return camera(0,0,1);
+  const [l,t,r,b] = extent(items,24);
+  return zoom(Math.min(8,W/(r-l),H/(b-t)),(l+r)/2,(t+b)/2);
+}
+gptel.action("board.pan","Move this viewport by {dx,dy} in board coordinates.",
+  ({dx,dy})=>camera(view.x+dx,view.y+dy,view.scale));
+gptel.action("board.zoom","Set this view's {scale} (0.5 to 8), optionally center on board {x,y}.",
+  ({scale,x,y})=>zoom(scale,x,y));
+gptel.action("board.fit","Fit this drawing in the current view, or only {selected:true}.",
+  ({selected:only}={})=>fit(only));
+
+function chooseTool(next) {
+  tool = next;
+  for (const key of Object.values(shortcuts)) $("#"+key).setAttribute("aria-pressed",key===next);
+  canvas.style.cursor = next==="pan" ? "grab" : next==="type" ? "text" : next==="select" ? "default" : "crosshair";
+  label.hidden = true;
+  render();
+}
+for (const mode of Object.values(shortcuts)) $("#"+mode).onclick = ()=>chooseTool(mode);
 $("#undo").onclick = ()=>attempt(travel("user",false));
 $("#redo").onclick = ()=>attempt(travel("user",true));
+$("#in").onclick = ()=>zoom(Math.min(8,view.scale*1.25));
+$("#out").onclick = ()=>zoom(Math.max(0.5,view.scale/1.25));
+$("#reset").onclick = ()=>camera(0,0,1);
+$("#fit").onclick = ()=>fit(!!selected.size);
 document.addEventListener("keydown",event=>{
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==="z" && event.target.tagName!=="INPUT") {
-    event.preventDefault();
-    attempt(travel("user",event.shiftKey));
-  }
+  if (event.target.tagName==="INPUT" || event.altKey || event.isComposing) return;
+  const key = event.key.toLowerCase();
+  if (key==="escape") {
+    drag = null;
+    selected.clear();
+    render();
+  } else if (drag) return;
+  else if (event.ctrlKey || event.metaKey) {
+    if (key!=="z" && key!=="y") return;
+    attempt(travel("user",event.shiftKey || key==="y"));
+  } else if (Object.hasOwn(shortcuts,key)) chooseTool(shortcuts[key]);
+  else if (key==="f") $("#fit").onclick();
+  else if (key==="+" || key==="=") $("#in").onclick();
+  else if (key==="-") $("#out").onclick();
+  else if (key==="0") $("#reset").onclick();
+  else if (key==="delete" && selected.size) attempt(erase(selection(),"user"));
+  else if ((key==="[" || key==="]") && marks.length) {
+    const index = marks.findIndex(m=>selected.has(m.id));
+    const next = key==="]" ? index+1 : index<0 ? -1 : index-1;
+    selected.clear();
+    selected.add(marks[(next+marks.length)%marks.length].id);
+    chooseTool("select");
+  } else if (event.target===canvas && key.startsWith("arrow")) {
+    const dx = (key==="arrowright")-(key==="arrowleft"), dy = (key==="arrowdown")-(key==="arrowup");
+    camera(view.x+dx*60/view.scale,view.y+dy*60/view.scale,view.scale);
+  } else return;
+  event.preventDefault();
 });
 for (const [name,color] of Object.entries(colors)) {
   const button = document.createElement("button");
@@ -297,47 +582,110 @@ for (const [name,color] of Object.entries(colors)) {
   };
   $("#colors").append(button);
 }
-function coords(event) {
+function screen(event) {
   const r = canvas.getBoundingClientRect();
-  return [Math.round((event.clientX-r.left)*1200/r.width), Math.round((event.clientY-r.top)*720/r.height)];
+  return [(event.clientX-r.left)*W/r.width,(event.clientY-r.top)*H/r.height];
 }
+function coords([u,v]) {
+  return [Math.round(view.x+u/view.scale),Math.round(view.y+v/view.scale)];
+}
+function pick(x,y) {
+  const pad = 2+6*W/canvas.getBoundingClientRect().width/view.scale;
+  return marks.findLast(mark=>touches(mark,[x,y,x,y],pad));
+}
+canvas.onwheel = event=>{
+  event.preventDefault();
+  if (drag || !label.hidden) return;
+  const [u,v] = screen(event);
+  const factor = Math.exp(-event.deltaY*(event.deltaMode ? 0.06 : 0.002));
+  const scale = clamp(view.scale*factor,0.5,8);
+  const change = 1/view.scale-1/scale;
+  camera(view.x+u*change,view.y+v*change,scale);
+};
 canvas.onpointerdown = event=>{
-  if (event.button || drag) return;
-  const [x,y] = coords(event);
-  if (tool==="type") {
+  if (event.button>1 || drag) return;
+  const mode = event.button===1 ? "pan" : tool;
+  const [u,v] = screen(event), [x,y] = coords([u,v]);
+  if (mode!=="pan" && !point([x,y])) {
+    status("Outside the drawing. Press 0 to reset the view.");
+    return;
+  }
+  if (mode==="type") {
     anchor = {x,y,color:ink};
-    label.style.left = "min("+x/12+"%,100% - min(230px,65%))";
-    label.style.top = "min("+y/7.2+"%,100% - 40px)";
+    label.style.left = "min("+u/W*100+"%,100% - min(230px,65%))";
+    label.style.top = "min("+v/H*100+"%,100% - 40px)";
     label.value = "";
     label.hidden = false;
     label.focus();
   } else {
+    canvas.focus({preventScroll:true});
     canvas.setPointerCapture(event.pointerId);
-    drag = {pointer:event.pointerId,points:[[x,y]],color:ink};
+    drag = {pointer:event.pointerId,mode,x,y,x2:x,y2:y,u,v,origin:{...view},color:ink,shift:event.shiftKey};
+    if (mode==="pen") drag.mark = {kind:"stroke",points:[[x,y]],color:ink};
+    if (mode==="erase") {
+      drag.erasing = new Map();
+      const mark = pick(x,y);
+      if (mark) drag.erasing.set(mark.id,mark);
+    }
   }
-  render(gptel.state.value);
+  render();
 };
 canvas.onpointermove = event=>{
-  if (event.pointerId!==drag?.pointer || drag.points.length>=2000) return;
-  const p = coords(event), last = drag.points.at(-1);
-  if (point(p) && Math.hypot(p[0]-last[0],p[1]-last[1])>=2) {
-    drag.points.push(p);
-    draw({color:drag.color,points:[last,p]});
+  if (event.pointerId!==drag?.pointer) return;
+  const [u,v] = screen(event), {x,y,mode,origin} = drag;
+  if (mode==="pan") {
+    camera(origin.x+(drag.u-u)/origin.scale,origin.y+(drag.v-v)/origin.scale,origin.scale);
+    return;
   }
+  const [a,b] = coords([u,v]), x2=clamp(a,0,W), y2=clamp(b,0,H);
+  drag.x2=x2;
+  drag.y2=y2;
+  if (mode==="pen") {
+    const points = drag.mark.points, [lastX,lastY] = points.at(-1);
+    if (points.length>=2000 || Math.hypot(x2-lastX,y2-lastY)<2) return;
+    points.push([x2,y2]);
+  } else if (mode==="erase") {
+    const mark = pick(x2,y2);
+    if (mark) drag.erasing.set(mark.id,mark);
+  } else if (shapes.includes(mode)) {
+    const mark = {kind:mode,color:drag.color,x,y,x2,y2};
+    drag.mark = validShape(mark) ? mark : null;
+  }
+  render();
 };
 canvas.onpointerup = event=>{
   if (event.pointerId!==drag?.pointer) return;
   canvas.onpointermove(event);
-  const stroke = drag;
+  const step = drag;
   drag = null;
-  attempt(add({kind:"stroke",points:stroke.points,color:stroke.color},"user"));
+  if (step.mark) return attempt(add(step.mark,"user"));
+  if (step.erasing?.size) return attempt(erase([...step.erasing.values()],"user"));
+  if (step.mode==="select") {
+    if (!step.shift) selected.clear();
+    const {x,y,x2,y2} = step;
+    if (Math.hypot(x-x2,y-y2)*view.scale<5) {
+      const mark = pick(x,y);
+      if (mark) {
+        if (selected.has(mark.id)) selected.delete(mark.id);
+        else selected.add(mark.id);
+      }
+    } else {
+      const area = box(step);
+      for (const mark of marks) if (touches(mark,area)) selected.add(mark.id);
+    }
+  }
+  render();
 };
-canvas.onpointercancel = event=>{
-  if (event.pointerId===drag?.pointer) { drag = null; render(gptel.state.value); }
+canvas.onlostpointercapture = canvas.onpointercancel = event=>{
+  if (event.pointerId===drag?.pointer) { drag = null; render(); }
 };
 label.onkeydown = event=>{
+  if (event.isComposing) return;
   if (event.key==="Enter" && label.value.trim()) attempt(add({kind:"label",...anchor,text:label.value},"user"));
-  if (["Escape","Enter"].includes(event.key)) select("pen");
+  if (["Escape","Enter"].includes(event.key)) {
+    chooseTool("pen");
+    canvas.focus({preventScroll:true});
+  }
 };
 $("form").onsubmit = async event=>{
   event.preventDefault();
@@ -372,7 +720,7 @@ if (gptel.chatAvailable === false) {
   $("form").hidden = true;
   $("#standalone").hidden = false;
 }
-gptel.state.watch(render);
+gptel.state.watch(watch);
 </script>
 </body>
 </html>
