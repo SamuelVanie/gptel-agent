@@ -140,6 +140,8 @@
             (should (string-search "Canvas tool" message))
             (should (string-suffix-p "Draw two boxes" message))
             (should (eq with-skill (and (string-search "Skill tool" message) t)))
+            (should (eq (and (not with-skill) (equal name "canvas"))
+                        (and (string-search gptel-agent-canvas--design-brief message) t)))
             (should-not (gptel-agent--find-builtin-tool "Canvas" gptel-tools))
             (should-not (gptel-canvas-list))))))))
 
