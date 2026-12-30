@@ -15,10 +15,12 @@
   (dolist (command '(gptel-canvas-open gptel-canvas-open-saved
                      gptel-canvas-save gptel-canvas-stop
                      gptel-canvas-history gptel-canvas-revert
-                     gptel-canvas-edit-source))
+                     gptel-canvas-edit-source gptel-agent-add-to-draft
+                     gptel-agent-draft gptel-agent-draft-queue))
     (should (commandp command)))
   (should-not (featurep 'gptel-canvas))
   (should-not (featurep 'gptel-canvas-edit))
+  (should-not (featurep 'gptel-agent-draft))
   (require 'gptel-openai)
   (setq gptel-backend (gptel-make-openai "startup" :host "example.invalid"
                                          :key "unused" :models '(test))
@@ -51,6 +53,32 @@
                             (equal (map-nested-elt tool '(:function :name)) name))
                           tools)))))
   ;; Check the lazily loaded introspection tools without orderless, too.
-  (require 'gptel-agent-tools-introspection))
+  (require 'gptel-agent-tools-introspection)
+  ;; A fresh browser action must work before M-x has loaded the draft
+  ;; package.  Keep the original text out of the action and vice versa.
+  (when (fboundp 'gnutls-hash-digest)
+    (with-temp-buffer
+      (setq-local gptel-mode t gptel-use-tools t gptel-tools nil
+                  gptel-agent-canvas-enabled t)
+      (insert "Existing unsent text")
+      (gptel-agent-canvas-enable)
+      (let ((gptel-agent-canvas-auto-save nil) board result)
+        (cl-letf (((symbol-function 'gptel-canvas-open)
+                   (lambda (app &rest _) (setq board app)))
+                  ((symbol-function 'yes-or-no-p) (lambda (&rest _) t))
+                  ((symbol-function 'gptel-send)
+                   (lambda (&rest _) (ert-fail "Draft started a turn"))))
+          (gptel-agent-canvas-whiteboard)
+          (should-not (featurep 'gptel-agent-draft))
+          (gptel-canvas-invoke board "chat.draft" '((message . "Review my sketch"))
+                               (lambda (value error-text)
+                                 (should-not error-text)
+                                 (setq result value))))
+        (should (alist-get 'drafted result))
+        (should (equal (buffer-string) "Existing unsent text"))
+        (should-not (bound-and-true-p gptel-canvas-http--server))
+        (with-current-buffer gptel-agent-draft--buffer
+          (should (string-match-p "Review my sketch" (buffer-string)))
+          (kill-buffer))))))
 
 ;;; clean-startup.el ends here
