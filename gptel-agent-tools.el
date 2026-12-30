@@ -4788,10 +4788,7 @@ questions and let their request continue.  Invalid answers leave BATCH open."
     (unless (or (null answers)
                 (and (or (proper-list-p answers) (vectorp answers))
                      (= (length answers) count)
-                     (seq-every-p (lambda (answer)
-                                    (and (stringp answer)
-                                         (not (string-blank-p answer))))
-                                  answers)))
+                     (seq-every-p #'gptel-agent--ask-nonblank-p answers)))
       (user-error "Supply one nonblank answer for each of the %d questions" count))
     (gptel-agent--ask-complete ov answers)))
 
@@ -4967,18 +4964,21 @@ If there are none here, offer waiting questions from other conversations."
       (gptel-agent--ask-display
        (buffer-local-value 'gptel-agent--question-queue buffer) t))))
 
+(defun gptel-agent--ask-nonblank-p (text)
+  "Whether TEXT is a nonblank question or answer."
+  (and (stringp text) (not (string-blank-p text))))
+
 (defun gptel-agent--ask-valid-item-p (item)
   "Return non-nil for a question ITEM with valid text and choices."
-  (let ((question (plist-get item :question))
-        (choices (plist-get item :choices)))
-    (and (stringp question) (not (string-empty-p (string-trim question)))
-         (or (listp choices) (vectorp choices))
+  (let ((choices (plist-get item :choices)))
+    (and (gptel-agent--ask-nonblank-p (plist-get item :question))
+         (or (proper-list-p choices) (vectorp choices))
          (seq-every-p
           (lambda (choice)
-            (and (stringp (plist-get choice :value))
+            (and (gptel-agent--ask-nonblank-p (plist-get choice :value))
                  (or (null (plist-get choice :description))
                      (stringp (plist-get choice :description)))
-                 (memq (plist-get choice :recommended) '(nil t :json-false))))
+                 (memq (plist-get choice :recommended) '(nil t :false :json-false))))
           choices))))
 
 (defun gptel-agent--ask-normalize (questions)
@@ -4986,11 +4986,11 @@ If there are none here, offer waiting questions from other conversations."
   (mapcar
    (lambda (item)
      (list :question (plist-get item :question)
-           :choices (append (append (plist-get item :choices) nil)
+           :choices (append (plist-get item :choices)
                             (list (list :value "Custom"
                                         :description "Provide your own custom response"
                                         :recommended :json-false)))))
-   (append questions nil)))
+   questions))
 
 (defun gptel-agent--ask-question-content (item)
   "Return ITEM's visible text and choices, ignoring JSON object key order."
@@ -5034,7 +5034,7 @@ CALLBACK receives an acknowledgement for edits, or the user's result for wait."
   (let* ((source (plist-get (gptel-fsm-info fsm) :buffer))
          (queue (plist-get (gptel-fsm-info fsm) :agent-questions))
          (action (or action "add"))
-         result deferred created)
+         result deferred)
     (cond
      ((or (not (buffer-live-p source))
           (memq (gptel-fsm-state fsm) '(DONE ABRT ERRS)))
@@ -5045,7 +5045,7 @@ CALLBACK receives an acknowledgement for edits, or the user's result for wait."
         (setq result "Error: Already waiting for answers. Add or update questions before wait."))
        ((and queue (gptel-agent--question-queue-result queue))
         (setq result "User cancelled interaction. Call AskUserQuestion with action=wait to collect the result."))
-       ((not (and (or (listp questions) (vectorp questions)) (> (length questions) 0)
+       ((not (and (or (proper-list-p questions) (vectorp questions)) (> (length questions) 0)
                   (seq-every-p #'gptel-agent--ask-valid-item-p questions)))
         (setq result (format "Error: %s requires nonempty question text and valid choices." action)))
        ((equal action "update")
@@ -5055,46 +5055,17 @@ CALLBACK receives an acknowledgement for edits, or the user's result for wait."
                        "Error: No questions are queued to update.")))
        (t
         (unless queue
-          (let* ((owner (with-current-buffer source
-                          (gptel-agent--ask-presentation-buffer)))
-                 (buffer (generate-new-buffer
-                          (format "*Questions: %s*" (buffer-name source)))))
-            (setq queue (gptel-agent--make-question-queue
-                         :fsm fsm :source source :owner owner :buffer buffer)
-                  created t)
-            (setf (gptel-fsm-info fsm)
-                  (plist-put (gptel-fsm-info fsm) :agent-questions queue))
-            (with-current-buffer owner (push queue gptel-agent--question-queues))
-            (with-current-buffer buffer
-              (special-mode)
-              (setq-local gptel-agent--question-queue queue)
-              (add-hook 'kill-buffer-hook #'gptel-agent--ask-buffer-killed nil t)
-              (gptel-agent--ask-multiple
-               (lambda (answer) (gptel-agent--ask-finish queue answer))
-               questions queue))))
-        (let ((ov (gptel-agent--question-queue-overlay queue)))
-          (with-current-buffer (overlay-buffer ov)
-            (unless created
-              (overlay-put ov 'gptel-ask--questions
-                           (append (overlay-get ov 'gptel-ask--questions)
-                                   (gptel-agent--ask-normalize questions)))
-              (dolist (property '(gptel-ask--answers gptel-ask--selections
-                                  gptel-ask--custom-responses))
-                (overlay-put ov property
-                             (vconcat (overlay-get ov property)
-                                      (make-vector (length questions)
-                                                   (and (eq property 'gptel-ask--selections) 0)))))
-              (gptel-agent--ask-update-overlay ov)))
+          (setq queue (gptel-agent--ask-create-queue fsm source)))
+        (let ((total (gptel-agent--ask-append queue questions)))
           (gptel-agent--ask-display queue)
-          (let ((total (length (overlay-get ov 'gptel-ask--questions))))
-            (setq result
-                  (format "status: collecting\nquestions: %d\nadded: %s\nUse these question numbers with action=update. When ready, call action=wait without questions for the answers."
-                          total (mapconcat #'number-to-string
-                                           (number-sequence (1+ (- total (length questions))) total)
-                                           ", "))))))))
+          (setq result
+                (format "status: collecting\nquestions: %d\nadded: %s\nUse these question numbers with action=update. When ready, call action=wait without questions for the answers."
+                        total (mapconcat #'number-to-string
+                                         (number-sequence (1+ (- total (length questions))) total)
+                                         ", ")))))))
      ((equal action "wait")
       (cond
-       ((and questions (> (length questions) 0))
+       ((not (or (null questions) (equal questions [])))
         (setq result "Error: wait takes no questions; add them in a separate call first."))
        ((not queue) (setq result "status: empty\nNo questions are queued."))
        ((gptel-agent--question-queue-callback queue)
@@ -5167,89 +5138,68 @@ CALLBACK receives an acknowledgement for edits, or the user's result for wait."
     (define-key map (kbd "C-c ?") 'gptel-agent-next-question)
     map))
 
-(defun gptel-agent--ask-draw-ui
-    (question choices selection &optional question-index answers)
-  "Return the interaction UI for QUESTION and CHOICES.
+(defun gptel-agent--ask-current-item (ov)
+  "Return the active question in OV."
+  (nth (overlay-get ov 'gptel-ask--index) (overlay-get ov 'gptel-ask--questions)))
 
-SELECTION is the highlighted choice.  When QUESTION-INDEX and ANSWERS are
-non-nil, also show navigation and completion state for a multi-question
-interaction."
-  (let* ((width (min (window-body-width) 80))
-         (wrap-width (max 10 (- width 4)))
-         (multi-p (and question-index answers))
-         (total (and multi-p (length answers)))
-         (answered (and multi-p
-                        (cl-count-if #'identity (append answers nil))))
-         (saved-answer (and multi-p (aref answers question-index)))
-         (header (propertize (format " 🤖 AGENT ASKS%s: %s"
-                                     (if multi-p
-                                         (format " (%d/%d)"
-                                                 (1+ question-index) total)
-                                       "")
-                                     (string-fill question wrap-width))
+(defun gptel-agent--ask-draw-ui (ov)
+  "Render the current question, choices and submission state of OV."
+  (let* ((item (gptel-agent--ask-current-item ov))
+         (question-index (overlay-get ov 'gptel-ask--index))
+         (choices (plist-get item :choices))
+         (selection (aref (overlay-get ov 'gptel-ask--selections) question-index))
+         (answers (overlay-get ov 'gptel-ask--answers))
+         (queue (overlay-get ov 'gptel-ask--queue))
+         (wrap-width (max 10 (- (min (window-body-width) 80) 4)))
+         (total (length answers))
+         (answered (cl-count-if #'identity answers))
+         (saved-answer (aref answers question-index))
+         (header (propertize (format " 🤖 AGENT ASKS (%d/%d): %s"
+                                     (1+ question-index) total
+                                     (string-fill (plist-get item :question) wrap-width))
                              'font-lock-face 'font-lock-keyword-face))
          (choice-strs
           (cl-loop for choice in choices
                    for idx from 0
                    collect
                    (let* ((selected (= idx selection))
-                          (val (or (plist-get choice :value) "Unknown"))
+                          (val (plist-get choice :value))
                           (desc (plist-get choice :description))
                           (reco (plist-get choice :recommended))
                           (mark (if selected " ● " " ○ "))
                           (face (if selected '(:inherit highlight :weight bold) 'default)))
                      (concat
                       (propertize mark 'font-lock-face face)
-                                  (propertize (format "[%d] %s%s" (1+ idx) val
-                                                      (if (and reco (not (eq reco :json-false)))
-                                                          " [RECOMMENDED]" "")) 'font-lock-face face)
+                      (propertize (format "[%d] %s%s" (1+ idx) val
+                                          (if (eq reco t) " [RECOMMENDED]" ""))
+                                  'font-lock-face face)
                       (when (and desc (not (equal desc "")))
                         (concat "\n    "
                                 (propertize (string-fill desc wrap-width)
                                             'font-lock-face 'font-lock-comment-face)))))))
          (status
-          (when multi-p
-            (concat
-             "\n "
-             (propertize
-              (format "Answered %d/%d%s"
-                      answered total
-                      (if saved-answer " • Current answer saved" " • Not saved"))
-              'font-lock-face (if saved-answer 'success 'warning)))))
+          (propertize
+           (format "\n Answered %d/%d%s"
+                   answered total
+                   (if saved-answer " • Current answer saved" " • Not saved"))
+           'font-lock-face (if saved-answer 'success 'warning)))
          (footer
           (propertize
-           (if multi-p
-               (concat
-                (format "\n [RET] %s  [M-p/←] Previous question  [M-n/→] Next question"
-                        (if (= question-index (1- total))
-                            "Save answer" "Save/Next"))
-                "\n [n/p] Choice Down/Up  [1-9] Select  [C-c C-c] Submit all  [C-c C-k] Cancel")
-             "\n [RET] Confirm [n/p] Down/Up [1-9] Select  [C-c C-k] Cancel")
-           'font-lock-face '(:inherit shadow :height 0.8)))
-         gptel-agent--hrule
-         (content (concat "\n" header "\n\n"
-                          (mapconcat #'identity choice-strs "\n")
-                          status footer "\n")))
-    content))
+           (concat
+            (format "\n [RET] %s  [M-p/←] Previous question  [M-n/→] Next question"
+                    (if (= question-index (1- total)) "Save answer" "Save/Next"))
+            "\n [n/p] Choice Down/Up  [1-9] Select  [C-c C-c] Submit all  [C-c C-k] Cancel")
+           'font-lock-face '(:inherit shadow :height 0.8))))
+    (concat "\n" header "\n\n" (mapconcat #'identity choice-strs "\n") status footer "\n"
+            (propertize
+             (if (gptel-agent--question-queue-callback queue)
+                 "\n Agent is waiting. Submit saved answers with C-c C-c.\n"
+               "\n Agent is still collecting questions. Save answers now; submit when it waits.\n")
+             'font-lock-face 'font-lock-comment-face))))
 
 (defun gptel-agent--ask-update-overlay (ov)
   "Redraw overlay OV based on its current properties."
-  (let* ((question (overlay-get ov 'gptel-ask--question))
-         (choices (overlay-get ov 'gptel-ask--choices))
-         (selection (overlay-get ov 'gptel-ask--selection))
-         (question-index (overlay-get ov 'gptel-ask--index))
-         (answers (overlay-get ov 'gptel-ask--answers))
-         (queue (overlay-get ov 'gptel-ask--queue))
-         (new-text
-          (concat
-           (gptel-agent--ask-draw-ui
-            question choices selection question-index answers)
-           (when queue
-             (propertize
-              (if (gptel-agent--question-queue-callback queue)
-                  "\n Agent is waiting. Submit saved answers with C-c C-c.\n"
-                "\n Agent is still collecting questions. Save answers now; submit when it waits.\n")
-              'font-lock-face 'font-lock-comment-face))))
+  (let* ((new-text (gptel-agent--ask-draw-ui ov))
          (inhibit-read-only t)
          (beg (overlay-start ov))
          (end (overlay-end ov)))
@@ -5259,37 +5209,29 @@ interaction."
       (insert new-text)
       (move-overlay ov beg (point)))))
 
-(defun gptel-agent--ask-select-choice (n)
-  "Select choice N and update display."
-  (interactive)
+(defun gptel-agent--ask-select-choice (n &optional cycling)
+  "Select choice N and update the display, silently when CYCLING."
   (when-let* ((ov (gptel-agent--ask-overlay-at-point))
-             (choices (overlay-get ov 'gptel-ask--choices)))
-    (when (< n (length choices))
-      (when-let* ((selections (overlay-get ov 'gptel-ask--selections))
-                  (idx (overlay-get ov 'gptel-ask--index)))
-        (unless (= n (aref selections idx))
-          (aset selections idx n)
-          ;; A changed selection is only an answer after RET saves it.
-          (aset (overlay-get ov 'gptel-ask--answers) idx nil)))
-      (overlay-put ov 'gptel-ask--selection n)
-      (gptel-agent--ask-update-overlay ov)
-      (let ((val (or (plist-get (nth n choices) :value) "Option")))
-        (message "Selected [%d]: %s" (1+ n) val)))))
+              (choices (plist-get (gptel-agent--ask-current-item ov) :choices))
+              (idx (overlay-get ov 'gptel-ask--index))
+              (selections (overlay-get ov 'gptel-ask--selections)))
+    (when (and (<= 0 n) (< n (length choices)))
+      (unless (= n (aref selections idx))
+        (aset selections idx n)
+        ;; A changed selection is only an answer after RET saves it.
+        (aset (overlay-get ov 'gptel-ask--answers) idx nil)
+        (gptel-agent--ask-update-overlay ov))
+      (unless cycling
+        (message "Selected [%d]: %s" (1+ n) (plist-get (nth n choices) :value))))))
 
 (defun gptel-agent--ask-cycle-choice (&optional prev)
   "Cycle to next or PREV choice."
   (interactive)
   (when-let* ((ov (gptel-agent--ask-overlay-at-point))
-              (len (length (overlay-get ov 'gptel-ask--choices)))
-              (curr (overlay-get ov 'gptel-ask--selection)))
-    (let ((next (mod (+ curr (if prev -1 1)) len)))
-      (when-let* ((selections (overlay-get ov 'gptel-ask--selections))
-                  (idx (overlay-get ov 'gptel-ask--index)))
-        (unless (= next (aref selections idx))
-          (aset selections idx next)
-          (aset (overlay-get ov 'gptel-ask--answers) idx nil)))
-      (overlay-put ov 'gptel-ask--selection next)
-      (gptel-agent--ask-update-overlay ov))))
+              (idx (overlay-get ov 'gptel-ask--index))
+              (curr (aref (overlay-get ov 'gptel-ask--selections) idx))
+              (choices (plist-get (gptel-agent--ask-current-item ov) :choices)))
+    (gptel-agent--ask-select-choice (mod (+ curr (if prev -1 1)) (length choices)) t)))
 
 (defun gptel-agent--ask-next-choice () (interactive) (gptel-agent--ask-cycle-choice))
 (defun gptel-agent--ask-prev-choice () (interactive) (gptel-agent--ask-cycle-choice t))
@@ -5299,17 +5241,11 @@ interaction."
   (when-let* ((questions (overlay-get ov 'gptel-ask--questions))
               (item (and (<= 0 idx) (< idx (length questions))
                          (nth idx questions))))
-    (let* ((choices (plist-get item :choices))
-           (selections (overlay-get ov 'gptel-ask--selections))
-           (selection (aref selections idx)))
-      (overlay-put ov 'gptel-ask--index idx)
-      (overlay-put ov 'gptel-ask--question (plist-get item :question))
-      (overlay-put ov 'gptel-ask--choices choices)
-      (overlay-put ov 'gptel-ask--selection selection)
-      (overlay-put ov 'keymap (gptel-agent--ask-make-keymap choices))
-      (gptel-agent--ask-update-overlay ov)
-      (goto-char (overlay-start ov))
-      t)))
+    (overlay-put ov 'gptel-ask--index idx)
+    (overlay-put ov 'keymap (gptel-agent--ask-make-keymap (plist-get item :choices)))
+    (gptel-agent--ask-update-overlay ov)
+    (goto-char (overlay-start ov))
+    t))
 
 (defun gptel-agent--ask-next-question ()
   "Move to the next question without submitting the interaction."
@@ -5342,49 +5278,37 @@ interaction."
     (delete-overlay ov)))
 
 (defun gptel-agent--ask-confirm-choice ()
-  "Save the current selection, or confirm a single-question interaction."
+  "Save the current answer without submitting the queue."
   (interactive)
   (when-let* ((ov (gptel-agent--ask-overlay-at-point))
-              (callback (overlay-get ov 'gptel-ask--callback))
-              (choices (overlay-get ov 'gptel-ask--choices))
-              (sel-idx (overlay-get ov 'gptel-ask--selection))
-              (choice (nth sel-idx choices))
-              (val (plist-get choice :value)))
-    (if-let* ((answers (overlay-get ov 'gptel-ask--answers))
-              (idx (overlay-get ov 'gptel-ask--index)))
-        (let* ((item (nth idx (overlay-get ov 'gptel-ask--questions)))
-               (custom-p (= sel-idx (1- (length choices))))
-               (custom-responses
-                (overlay-get ov 'gptel-ask--custom-responses))
-               (answer
-                (if custom-p
-                    (read-string "Enter your custom response: "
-                                 (aref custom-responses idx))
-                  val)))
-          ;; A tool call can append questions or replace this particular
-          ;; item while the user is typing in the minibuffer.
-          (when (overlay-buffer ov)
-            (with-current-buffer (overlay-buffer ov)
-              (if (not (eq item (nth idx (overlay-get ov 'gptel-ask--questions))))
-                  (message "Question %d changed while you were typing. Please answer it again." (1+ idx))
-                (when custom-p
-                  (aset (overlay-get ov 'gptel-ask--custom-responses) idx answer))
-                (aset (overlay-get ov 'gptel-ask--selections) idx sel-idx)
-                (aset (overlay-get ov 'gptel-ask--answers) idx answer)
-                (if (< idx (1- (length (overlay-get ov 'gptel-ask--answers))))
-                    (gptel-agent--ask-goto-question ov (1+ idx))
-                  (gptel-agent--ask-update-overlay ov)
-                  (message "Answer saved; review with M-p/← or submit with C-c C-c"))))))
-      ;; Treat the appended custom option (always the last in CHOICES)
-      ;; as the free-text sentinel, instead of relying on VAL being \"Custom\".
-      (if (= sel-idx (1- (length choices)))
-          (let (custom-response)
-            (unwind-protect
-                (setq custom-response (read-string "Enter your custom response: "))
-              (gptel-agent--ask-teardown ov))
-            (funcall callback custom-response))
-        (gptel-agent--ask-teardown ov)
-        (funcall callback val)))))
+              (idx (overlay-get ov 'gptel-ask--index))
+              (item (gptel-agent--ask-current-item ov))
+              (choices (plist-get item :choices))
+              (sel-idx (aref (overlay-get ov 'gptel-ask--selections) idx)))
+    ;; The appended free-text choice is last.  A model-supplied choice
+    ;; may also be named "Custom".
+    (let* ((custom-p (= sel-idx (1- (length choices))))
+           (answer (if custom-p
+                       (read-string "Enter your custom response: "
+                                    (aref (overlay-get ov 'gptel-ask--custom-responses) idx))
+                     (plist-get (nth sel-idx choices) :value))))
+      ;; A tool may append questions or replace this item in the minibuffer.
+      (when (overlay-buffer ov)
+        (with-current-buffer (overlay-buffer ov)
+          (cond
+           ((or (not (eq item (nth idx (overlay-get ov 'gptel-ask--questions))))
+                (/= sel-idx (aref (overlay-get ov 'gptel-ask--selections) idx)))
+            (message "Question %d changed while you were typing. Please answer it again." (1+ idx)))
+           ((not (gptel-agent--ask-nonblank-p answer))
+            (message "Enter a nonblank answer or cancel with C-c C-k"))
+           (t
+            (when custom-p
+              (aset (overlay-get ov 'gptel-ask--custom-responses) idx answer))
+            (aset (overlay-get ov 'gptel-ask--answers) idx answer)
+            (if (< idx (1- (length (overlay-get ov 'gptel-ask--answers))))
+                (gptel-agent--ask-goto-question ov (1+ idx))
+              (gptel-agent--ask-update-overlay ov)
+              (message "Answer saved; review with M-p/← or submit with C-c C-c")))))))))
 
 (defun gptel-agent--ask-complete (ov answers)
   "Close OV and deliver ANSWERS in order, or a cancellation for nil."
@@ -5406,15 +5330,14 @@ interaction."
   (interactive)
   (when-let* ((ov (gptel-agent--ask-overlay-at-point))
               (answers (overlay-get ov 'gptel-ask--answers)))
-    (cond
-     ((and-let* ((queue (overlay-get ov 'gptel-ask--queue)))
-        (not (gptel-agent--question-queue-callback queue)))
-      (message "Answers saved; the agent is still collecting questions"))
-     ((cl-position nil answers)
-      (let ((missing (cl-position nil answers)))
+    (let ((missing (cl-position nil answers)))
+      (cond
+       ((not (gptel-agent--question-queue-callback (overlay-get ov 'gptel-ask--queue)))
+        (message "Answers saved; the agent is still collecting questions"))
+       (missing
         (gptel-agent--ask-goto-question ov missing)
-        (message "Answer question %d before submitting" (1+ missing))))
-     (t (gptel-agent--ask-complete ov answers)))))
+        (message "Answer question %d before submitting" (1+ missing)))
+       (t (gptel-agent--ask-complete ov answers))))))
 
 (defun gptel-agent--ask-cancel ()
   "Cancel ask interaction."
@@ -5434,75 +5357,45 @@ buffer instead."
         parent)
       (current-buffer)))
 
-(defun gptel-agent--ask-question (callback question choices)
-  "Ask user QUESTION with CHOICES, calling CALLBACK with result.
-
-Always appends a custom option allowing the user to provide their own response."
-  (let ((presentation-buffer (gptel-agent--ask-presentation-buffer)))
-    (with-current-buffer presentation-buffer
-      (let* ((choices-list (append choices nil))
-             ;; Always add a custom option at the end
-             (choices-with-custom
-              (append choices-list
-                      (list (list :value "Custom"
-                                  :description "Provide your own custom response"
-                                  :recommended :json-false))))
-             (ui-text (gptel-agent--ask-draw-ui question choices-with-custom 0))
-             (inhibit-read-only t))
-        (goto-char (point-max))
-        (let ((start-pos (point)))
-          (unless (bolp) (insert "\n"))
-          (insert ui-text)
-          (insert "\n")
-          (let ((ov (make-overlay start-pos (point))))
-            (overlay-put ov 'gptel-ask t)
-            (overlay-put ov 'gptel-ask--question question)
-            (overlay-put ov 'gptel-ask--choices choices-with-custom)
-            (overlay-put ov 'gptel-ask--selection 0)
-            (overlay-put ov 'gptel-ask--callback callback)
-            (overlay-put ov 'keymap (gptel-agent--ask-make-keymap choices-with-custom))
-            (overlay-put ov 'evaporate t)
-            (overlay-put ov 'priority 1000)
-            (goto-char (overlay-start ov))
-            ;; `recenter' signals when the current buffer is not displayed.
-            ;; That error is interpreted by gptel as an async tool result,
-            ;; which would resume the model before the user has answered.
-            (when-let* ((window (get-buffer-window presentation-buffer 'visible)))
-              (set-window-point window (point))
-              (with-selected-window window
-                (recenter)))
-            ov))))))
-
 (defvar gptel-agent-question-functions nil
   "Functions called with overlay, questions and source when Ask waits.")
 
-(defun gptel-agent--ask-multiple (callback questions &optional queue)
-  "Display QUESTIONS and call CALLBACK with results.
-When QUEUE is non-nil, defer submission and attention hooks until it waits."
-  (let* ((source-buffer (current-buffer))
-         (qs (append questions nil))
-         (total (length qs)))
-    (if (= total 0)
-        (funcall callback "")
-      (let* ((normalized (gptel-agent--ask-normalize qs))
-             (first (car qs))
-             (ov (gptel-agent--ask-question
-                  callback
-                  (plist-get first :question)
-                  (append (plist-get first :choices) nil))))
-        (with-current-buffer (overlay-buffer ov)
-          (when queue
-            (setf (gptel-agent--question-queue-overlay queue) ov)
-            (overlay-put ov 'gptel-ask--queue queue))
-          (overlay-put ov 'gptel-ask--questions normalized)
-          (overlay-put ov 'gptel-ask--answers (make-vector total nil))
-          (overlay-put ov 'gptel-ask--selections (make-vector total 0))
-          (overlay-put ov 'gptel-ask--custom-responses (make-vector total nil))
-          (gptel-agent--ask-goto-question ov 0)
-          (unless queue
-            (run-hook-with-args 'gptel-agent-question-functions ov qs source-buffer)))
-        ;; Async tools must return nil while waiting for their callback.
-        nil))))
+(defun gptel-agent--ask-create-queue (fsm source)
+  "Create FSM's question buffer, owned by SOURCE or its visible parent."
+  (let* ((owner (with-current-buffer source (gptel-agent--ask-presentation-buffer)))
+         (buffer (generate-new-buffer (format "*Questions: %s*" (buffer-name source))))
+         (queue (gptel-agent--make-question-queue
+                 :fsm fsm :source source :owner owner :buffer buffer)))
+    (setf (gptel-fsm-info fsm) (plist-put (gptel-fsm-info fsm) :agent-questions queue))
+    (with-current-buffer owner (push queue gptel-agent--question-queues))
+    (with-current-buffer buffer
+      (special-mode)
+      (setq-local gptel-agent--question-queue queue)
+      (add-hook 'kill-buffer-hook #'gptel-agent--ask-buffer-killed nil t)
+      (let ((ov (make-overlay (point-min) (point-min))))
+        (setf (gptel-agent--question-queue-overlay queue) ov)
+        (overlay-put ov 'gptel-ask t)
+        (overlay-put ov 'gptel-ask--queue queue)
+        (overlay-put ov 'gptel-ask--callback
+                     (lambda (answer) (gptel-agent--ask-finish queue answer)))))
+    queue))
+
+(defun gptel-agent--ask-append (queue questions)
+  "Append QUESTIONS to QUEUE, preserving saved answers.  Return its new size."
+  (let ((ov (gptel-agent--question-queue-overlay queue)))
+    (with-current-buffer (overlay-buffer ov)
+      (overlay-put ov 'gptel-ask--questions
+                   (append (overlay-get ov 'gptel-ask--questions)
+                           (gptel-agent--ask-normalize questions)))
+      (dolist (property '(gptel-ask--answers gptel-ask--selections gptel-ask--custom-responses))
+        (overlay-put ov property
+                     (vconcat (overlay-get ov property)
+                              (make-vector (length questions)
+                                           (and (eq property 'gptel-ask--selections) 0)))))
+      (if (overlay-get ov 'gptel-ask--index)
+          (gptel-agent--ask-update-overlay ov)
+        (gptel-agent--ask-goto-question ov 0))
+      (length (overlay-get ov 'gptel-ask--questions)))))
 
 ;;; All tool declarations
 
