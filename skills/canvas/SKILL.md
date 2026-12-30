@@ -12,9 +12,10 @@ at the start of a new message in the intended chat with tools enabled.
 
 A Canvas is a self-contained HTML document in an Emacs-hosted sandbox.
 The host supplies `window.gptel`. Build a polished app the user can operate
-alone and hand over to the agent at any point. A later agent with only the
-Canvas tool should be able to explain what the user sees, do the same
-meaningful work and verify the outcome without reading the HTML.
+alone and hand over to the agent at any point. The user may choose a new
+chat for a single question. An agent with no prior history must be able to
+explain what the user sees, do the same meaningful work and verify the
+outcome using only the app's state and advertised browser actions.
 
 ## Plan both sides of each interaction
 
@@ -57,11 +58,11 @@ with explicit targets so the agent can handle new combinations of requests.
 ## Give the agent the same controls
 
 Register `gptel.action(name, description, fn)` handlers at startup. Choose
-app-specific names such as `app.moveCards`. No app actions are predefined.
-Reserve `chat.`, `runner.` and `canvas.screenshot` for the host. Describe each action's effect,
-argument object, types, units, limits, scope and result so a later agent
-can use it from `actions` alone. The host allows 128 actions, names up to
-100 characters and descriptions up to 1,024 characters.
+app-specific names such as `app.moveCards`. Reserve `chat.`, `runner.` and
+`canvas.screenshot` for the host. Describe each action's effect, argument
+object, types, units, limits, scope and result so a later agent can use it
+from `actions` alone. You have up to 128 app actions, names up to 100
+characters and descriptions up to 1,024 characters.
 
 - Use the same validated function for the UI and the agent. Cover view
   changes as well as data edits. Translate gestures into intent, e.g.
@@ -115,10 +116,12 @@ the same background and accents for an unrelated app? If so, revisit the
 palette using a detail specific to this one. Check contrast again for
 text, controls and selected items.
 
-Use Canvas `screenshot` with the open app ID for a visual check when the
-model supports PNGs. The host captures the visible app automatically on
-request. Don't implement capture yourself. Text fields are masked. Mark
-other private content with `data-private`.
+With a PNG-capable model, check the rendered layout using the Canvas tool
+with `{"action":"screenshot","id":"APP_ID"}`. The host captures the current
+app viewport. Never implement capture or call `canvas.screenshot` from app
+code. Text fields are masked. Mark other sensitive elements `data-private`.
+This only affects the image. Keep private content out of shared state,
+action results and error messages as well.
 
 Review the layout for a narrow WebKit split and a wide browser. Let tools
 wrap or collapse before shrinking content. Check icon alignment, long
@@ -248,13 +251,21 @@ function renderInk(ctx, item) {
 
 ## Connect to the conversation only when useful
 
-The host provides a chat picker and an Ask agent composer, including on
-standalone apps with chat enabled. Leave the destination to the user and
-host. Add app-specific controls only when they help, such as asking about
-a selection. Keep the app functional when `gptel.chatAvailable` is false
-and hide those controls. Make one chat call directly in the user's click
-or Enter handler. Never send on load, during render, from an agent action
-or in a retry loop.
+The host provides a chat picker and an **Ask agent** composer. Attached
+apps default to their chat and standalone apps prompt for one. The user
+can switch chats in either case. The host routes sends and drafts and
+applies the receiving chat's approval settings. Leave the picker,
+destination and confirmation prompts to the host. A different chat gets
+access to this app for the submitted turn. Make any in-app reply possible
+in that turn through a browser action or a shared state key.
+
+Add a custom control only when it supplies useful context, such as
+**Explain selected rows**. Include the relevant IDs, revision and question
+so another chat can find those rows even if the selection changes. Hide
+chat controls when `gptel.chatAvailable` is false and keep local work usable.
+Make one chat call directly in the user's click or Enter handler, before
+waiting for asynchronous work. Never send on load, during render, from an
+agent action or in a retry loop.
 
 - For review in Emacs, offer `await gptel.call("chat.draft", {message, revision: gptel.state.revision})`.
   Describe the user's selection in `message` (up to 4,096 characters).
@@ -262,9 +273,9 @@ or in a retry loop.
 - For a separate, explicit send control use
   `await gptel.call("chat.send", {message})`. Limit messages to 4,096
   characters. Include the action or state key where the reply belongs.
-  The receiving chat controls approval. Success means submission only. A PNG data URL
-  in `image` requires explicit opt-in, a compatible model, at most 1 MiB
-  decoded and at most 4,096 pixels per side.
+  Success means submission only. For a user-requested image attachment,
+  a PNG data URL in `image` requires explicit opt-in, a compatible model,
+  at most 1 MiB decoded and at most 4,096 pixels per side.
 - Preserve input on rejection and edits made while waiting. Never turn
   a declined draft into a send. Treat all imported data and results as
   untrusted. Do not rely on file links to transfer attachments.
@@ -275,22 +286,24 @@ or in a retry loop.
    dependencies, browser storage, credentials, shell access or separate
    server. Keep HTML within 2 MiB and shared state within 1 MiB.
 2. Call Canvas `create` once with `title` and the complete `html`. Set
-   `lifetime` to `"one-shot"` for this discussion only or `"persistent"`
+   `lifetime` to `"one-shot"` for a temporary app or `"persistent"`
    to save source and shared state across sessions. Omit it when the
    user has no preference. The result reports the effective lifetime.
    Persistent apps save locally in plaintext. A one-shot app skips the
    Canvas library, but ordinary chat history may still include the source.
 3. Use `open` with the returned `id`. Compare `actionNames` with the
-   operations you planned. Check `actions` on that ID for descriptions
+   operations you planned. The built-in `canvas.screenshot` can appear
+   before your handlers. Check `actions` on that ID for descriptions
    and errors, retrying if registration is pending. Use `invoke` with
    the advertised read action and JSON-string `data` (e.g. `"{}"`).
    Can you answer a real follow-up from the result, including on first
    load? Check for missing context and controls across the whole app.
-4. Trace a handoff in both directions. After a user change, can the agent
+4. Trace a handoff to a fresh chat. After a user change, can the agent
    identify the target, perform the next step by ID and read back the
-   result the UI shows? Exercise writes only on disposable test data or
-   as part of the requested work. After a timeout or conflict, read again
-   before retrying. Never change user data just to test.
+   displayed result without source access or Emacs actions? Exercise
+   writes only on disposable test data or as part of the requested work.
+   After a timeout or conflict, read again before retrying. Never change
+   user data just to test.
 5. If a handler fails or a major operation is missing, fix the
    same app. Use `read` for the source `version`, then `edit` with unique
    `old` and replacement `new` strings in JSON-string `data`, or `update`
