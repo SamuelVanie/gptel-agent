@@ -15,12 +15,15 @@ Workers and host-supervised runs cannot enable Canvas.
 
 Design a standalone interface around the user's task. Give each independent
 app its own document and tab. Choose whatever layout, interaction and
-visualization best suit its data. Include responsive styling, keyboard
-controls, empty and error states. Supply all CSS and JavaScript inline.
+visualization best suit its data. Keep the primary action and current result
+visible in a narrow Emacs split as well as a browser. Let controls wrap,
+collapse secondary panels and confine horizontal scrolling to wide diagrams.
+Support keyboard navigation, empty and error states. Supply all CSS and
+JavaScript inline.
 The sandbox provides `window.gptel`. Use no external requests, remote
 libraries, browser storage, credentials, command execution or second server.
 
-1. Use `list` to find this chat's apps. Use `create` with a title and a complete
+1. Use `list` to find this chat's active apps. Use `create` with a title and a complete
    HTML document in `html`, or `read` an existing app before replacing its
    document with `update`. All actions except list and create take the app's
    `id`. Updating preserves shared state but revokes added Runner access.
@@ -32,7 +35,12 @@ libraries, browser storage, credentials, command execution or second server.
    Return a JSON result. Keep selections, data and outcomes in shared state.
    Render with `gptel.state.watch`, called immediately and on changes. Use
    `gptel.state.value` for current data and `await gptel.state.patch({...})`
-   for shallow updates. Render untrusted text with `textContent`.
+   for shallow updates. Pass a synchronous function for edits that depend on
+   the latest data, e.g. `await gptel.state.patch(s => ({count: (s.count ?? 0) + 1}))`.
+   It runs once after earlier edits in this view settle. Object patches keep
+   the revision at submission. Another view can change state during either
+   operation. On conflict, show the error, preserve the draft and reconcile
+   with the refreshed state. Render untrusted text with `textContent`.
 4. For drawing, share strokes as inspectable records with points, colors,
    widths and stable IDs. Represent other meaningful user input as data too.
    Register actions for adding, editing and undoing marks. If the user
@@ -70,8 +78,9 @@ libraries, browser storage, credentials, command execution or second server.
 - For AI assistance, provide an explicit user control calling
   `await gptel.call("chat.send", {message})` with up to 4096 characters.
   Include the desired result key or action. Emacs shows the message for
-  approval and submits it to the original idle discussion. Acknowledgment
-  only means submitted. Return the actual answer via Canvas patch or invoke
+  approval and submits it to the original idle discussion. Preserve edits
+  made while waiting for approval. Acknowledgment only means submitted.
+  Return the actual answer via Canvas patch or invoke
   on the app ID supplied in the chat. Never trigger chat.send on load,
   in a loop, or from the agent's own tool call.
 - If a user explicitly chooses to attach an image, `chat.send` can accept

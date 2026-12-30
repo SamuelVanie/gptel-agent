@@ -2,11 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Whiteboard</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#112c2a;color:#ecf3e8;font:15px/1.45 system-ui,sans-serif}
-main{width:min(1360px,100%);height:100dvh;margin:auto;display:flex;flex-direction:column;gap:16px;padding:20px clamp(12px,3vw,48px)}
+main{width:min(1360px,100%);height:100vh;height:100dvh;margin:auto;display:flex;flex-direction:column;gap:16px;padding:20px clamp(12px,3vw,48px)}
 header,footer,.tools,form,.brand{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 header,footer{justify-content:space-between}
 .brand{font-size:20px;font-weight:650;letter-spacing:-.7px}
@@ -21,7 +22,7 @@ svg{display:block;width:18px;height:18px;fill:none;stroke:currentColor;stroke-wi
 #colors{display:flex;gap:5px;border-inline:1px solid #47635d;padding:0 10px}
 #colors button{border-radius:50%;width:26px;height:26px;min-height:0;border:4px solid #1f3e3a}
 #colors [aria-pressed=true]{outline:1.5px solid #fff}
-#sheet{flex:1;min-height:0;display:grid;place-items:center;container-type:size}
+#sheet{flex:1;min-height:min(42vw,180px);display:grid;place-items:center;container-type:size}
 #paper{position:relative;width:min(100cqw,166.666cqh);aspect-ratio:5/3;outline:1px solid #48645c;
   box-shadow:0 12px 40px #071a1926;border-radius:14px;overflow:hidden;background:#183833}
 canvas{display:block;width:100%;height:100%;cursor:crosshair;touch-action:none;
@@ -37,11 +38,24 @@ form input[type=text]{min-width:40px;padding:0 8px;flex:1}
 input::placeholder{color:#abc3b9}
 form button{background:#c9f693;color:#123629;padding:0 16px}
 form button:hover:enabled{background:#defabf}
-output{color:#bed3cb;font-size:13px}
+output{color:#bed3cb;font-size:13px;overflow-wrap:anywhere}
 #answer{margin:0 auto;width:min(100%,850px);max-height:17vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 #answer:empty{display:none}
-@media(max-width:740px){main{gap:10px;padding-block:12px}header{justify-content:center}.tools{gap:3px}button{padding:0 6px}footer{flex-direction:column}form{width:100%}}
-@media(max-height:500px){.brand,output{display:none}header{justify-content:center}main{padding-block:5px;gap:6px}}
+@media(max-width:740px){
+  main{gap:10px;padding-block:12px}header{justify-content:center}
+  .tools{gap:3px;justify-content:center}button{padding:0 6px}
+  footer{flex-direction:column;gap:6px}form{width:100%}
+}
+@media(max-width:480px){
+  #colors{order:1;flex-basis:100%;justify-content:center;border:0}
+  #colors button{width:34px;height:34px}
+  form{flex-wrap:wrap;justify-content:space-between;gap:4px;padding:8px}
+  form input[type=text]{flex-basis:100%;font-size:16px}
+  #hint{padding:10px;font-size:13px}#hint b{font-size:22px}
+}
+@media(max-height:500px){
+  .brand{display:none}header{justify-content:center}main{padding-block:5px;gap:6px}
+}
 </style>
 </head>
 <body>
@@ -105,7 +119,8 @@ function render({marks=[],answer=""}) {
   $("#hint").hidden = !!marks.length || !!drag || !label.hidden;
   $("#undo").disabled = !marks.length;
   $("#answer").textContent = answer;
-  status(marks.length + (marks.length === 1 ? " mark" : " marks") + "   ·   1200 × 720");
+  if (!$("form button").disabled)
+    status(marks.length + (marks.length === 1 ? " mark" : " marks") + "   ·   1200 × 720");
 }
 function point(p) {
   return Array.isArray(p) && p.length === 2 && p.every((v,i)=>Number.isFinite(v) && v>=0 && v<=[1200,720][i]);
@@ -228,14 +243,16 @@ label.onkeydown = event=>{
 };
 $("form").onsubmit = async event=>{
   event.preventDefault();
-  const input = $("form input"), button = $("form button");
+  const input = $("form input"), button = $("form button"), image = $("#image");
+  if (button.disabled) return;
+  const draft = input.value, attach = image.checked;
   button.disabled = true;
   try {
     await pending;
     status("Confirm in Emacs…");
-    const message = "Inspect this drawing with board.inspect. Reply via the answer state key, or use board.stroke and board.label to draw if requested.\n"+input.value;
+    const message = "Inspect this drawing with board.inspect. Reply via the answer state key, or use board.stroke and board.label to draw if requested.\n"+draft;
     const request = {message};
-    if ($("#image").checked) {
+    if (attach) {
       const copy = document.createElement("canvas");
       copy.width = canvas.width;
       copy.height = canvas.height;
@@ -246,8 +263,9 @@ $("form").onsubmit = async event=>{
       request.image = copy.toDataURL("image/png");
     }
     await gptel.call("chat.send",request);
-    $("#image").checked = false;
-    input.value = "";
+    // The user can start a follow-up while confirmation is pending in Emacs.
+    if (image.checked === attach) image.checked = false;
+    if (input.value === draft) input.value = "";
     status("Sent to your Emacs chat");
   } catch (error) { status(error.message); }
   finally { button.disabled = false; }

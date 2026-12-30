@@ -52,14 +52,17 @@ Use =Ask agent= on the board to start a request in the owning chat.
 Optionally check =Send image= for a PNG snapshot with a vision-capable
 model. An image is sent only for that request. Emacs shows the message,
 destination, model and any attachment size for approval. A busy chat or
-unsent draft blocks submission. The answer can come back as text on the
-board or as changes to the drawing.
+unsent draft in Emacs blocks submission. You can start typing a follow-up
+on the board while Emacs waits for confirmation. The answer can come back
+as text on the board or as changes to the drawing.
 
 * Work with Runner
 
 With [[https://github.com/SamuelVanie/gptel-runner][gptel-runner]] on =load-path=, open its independent dashboard using
 =M-x gptel-runner-show-canvas=. The dashboard works without an Agent grant.
 Pick a run in the sidebar and a step in the graph to see its output.
+In a narrow split, use the run picker and =Show graph= to choose a step.
+Use =Hide graph= to leave more room for results.
 
 - To work together on the dashboard, run =M-x gptel-agent-canvas-attach-runner=
   in an enabled chat. Ask the agent to select a run and show its artifacts.
@@ -120,8 +123,14 @@ Treat generated code as code and review it before granting access.
   names and types in the description. Return JSON-compatible values.
 - Read =gptel.state.value=, render with =gptel.state.watch(fn)= and update
   with =await gptel.state.patch({selected: id})=. Patches replace top-level
-  keys. Reinspect after a conflict. The HTML limit is 2 MiB and the shared
-  state limit is 1 MiB. Prefer compact records and summaries.
+  keys and use the revision from submission time. For edits that depend on
+  previous changes, pass a synchronous function. It runs after earlier
+  writes from this view settle. Another view can still change the data,
+  so preserve user input and inspect the latest state after a conflict.
+
+  #+begin_src js
+  await gptel.state.patch(state => ({count: (state.count ?? 0) + 1}))
+  #+end_src
 - Use =await gptel.call(name, args)= for registered actions or authorized
   Emacs operations. Reserve =chat.= and =runner.= for the host. A
   =chat.send= response confirms submission. Ask the agent to patch a
