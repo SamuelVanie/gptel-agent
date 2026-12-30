@@ -108,8 +108,38 @@ actions register. Do not copy launch URLs, keys or full HTML into replies.
 ## Work on the user's whiteboard
 
 Use the board the user opened with `M-x gptel-agent-canvas-whiteboard`.
-Check its advertised actions first. Saved boards can still run an earlier
-version of the drawing tools. Use `invoke` for the following operations.
+Check its advertised actions with Canvas `inspect` first. Use `invoke`
+on the intended app ID with JSON **string** `data` for these operations.
+
+- For handwriting, cursive or “write without the text tool”, use
+  `board.handwrite`. It draws connected pen paths. Reserve `board.label`
+  for typed text. Inspect the drawing for empty space first. Use the
+  top-left x,y and a size of 16–160 (default 48). A phrase can contain
+  up to 80 characters, including Latin letters, common accents, digits
+  and punctuation. For example, to handwrite a greeting use
+
+  ```json
+  {"action":"invoke","id":"APP_ID","name":"board.handwrite","data":"{\"x\":80,\"y\":60,\"text\":\"Bonjour !\",\"size\":64,\"color\":\"lime\"}"}
+  ```
+
+  Keep the returned ID. Use the returned `bounds` [left,top,right,bottom]
+  to position the next line. If the phrase won't fit, reduce the size or
+  split it. Verify the mark with `board.inspect` by ID.
+- For custom letterforms, unsupported characters, or when the user asks
+  you to plot each stroke yourself, use `board.ink`. Lift the pen between
+  paths. The following example draws an H in three strokes as one mark.
+
+  ```json
+  {"action":"invoke","id":"APP_ID","name":"board.ink","data":"{\"paths\":[[[60,60],[55,120]],[[100,60],[95,120]],[[57,92],[98,88]]],\"color\":\"chalk\"}"}
+  ```
+
+  Use up to 128 paths and 2,000 points total. For a single unbroken line
+  use `board.stroke`. Avoid drawing lines across gaps between strokes.
+- If an older board lacks these actions, use separate `board.stroke`
+  calls for a simple sketch. For longer lettering suggest
+  `C-u M-x gptel-agent-canvas-whiteboard` in the owning chat to copy
+  committed drawings into a current board. Check the new ID. Never
+  silently substitute a typed label or rewrite the board's HTML.
 
 - If the user refers to a selection, read `board.inspect` with
   `{"selected":true}`. For an Emacs draft with mark IDs, prefer those IDs
@@ -128,7 +158,7 @@ version of the drawing tools. Use `invoke` for the following operations.
   ```
 
 - `board.shape` takes the same fields plus `kind` (rect, ellipse, line or
-  arrow). Use `board.label` with x, y and up to 80 characters of text, or
+  arrow). Use `board.label` with x, y and up to 80 typed characters, or
   `board.stroke` with up to 2,000 points like `[[10,20],[30,40]]`.
   Colors are chalk, lime, orange and blue. Remember returned IDs.
 - To show a detail on request use `board.select` with `ids` or `region`,

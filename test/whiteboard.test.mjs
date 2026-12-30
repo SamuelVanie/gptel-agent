@@ -13,7 +13,9 @@ function openBoard(initial={}, chatAvailable=true) {
   let data = structuredClone(initial), revision = 0, id = 0, render, writes = 0;
   function createElement() {
     const context = {
-      clearRect(){},beginPath(){},lineTo(){},moveTo(){},stroke(){},arc(){},fill(){},
+      strokes:[],clearRect(){this.strokes=[];this.labels=[];},
+      beginPath(){this.path=[];},lineTo(...p){this.path.push(p);},moveTo(...p){this.path.push(p);},
+      stroke(){this.strokes.push(this.path);},arc(){},fill(){},
       labels:[],fillRect(){},fillText(text){this.labels.push(text);},
       measureText(text){return {width:text.length*12};},
       ellipse(){},setLineDash(){},strokeRect(){},setTransform(...args){this.transform=args;}
@@ -84,6 +86,13 @@ test("the bundled Canvas skill invokes the shipped drawing actions",async ()=>{
   const board = openBoard();
   const examples = Array.from(skill.matchAll(/```json\s+([\s\S]*?)```/g),
                              match=>JSON.parse(match[1]));
+  for (const [name,kind] of [["board.handwrite","handwriting"],["board.ink","ink"]]) {
+    const example = examples.find(item=>item.name===name);
+    assert.equal(example?.action,"invoke");
+    const {id} = await board.call(name,JSON.parse(example.data));
+    assert.equal((await board.call("board.inspect",{id})).kind,kind);
+    await board.call("board.undo",{id});
+  }
   const arrow = examples.find(item=>item.name==="board.arrow");
   assert.equal(arrow?.action,"invoke");
   const {id} = await board.call(arrow.name,JSON.parse(arrow.data));
@@ -93,6 +102,103 @@ test("the bundled Canvas skill invokes the shipped drawing actions",async ()=>{
   assert.equal(mark.color,"blue");
   await board.call("board.undo",{id});
   assert.equal(await board.call("board.inspect",{id}),null);
+});
+
+test("handwriting uses pen paths without text, even in a crop and after restore",async ()=>{
+  const {call,$,state,images,calls} = openBoard();
+  const text = "Bonjour, ça va ? Éléonore";
+  const {id,bounds} = await call("board.handwrite",{x:45,y:60,text,size:50,color:"blue"});
+  const ctx = $("canvas").getContext();
+  assert.ok(ctx.strokes.length>20);
+  assert.deepEqual(ctx.labels,[]);
+  assert.deepEqual(bounds.slice(0,2),[45,60]);
+  const strokes = structuredClone(ctx.strokes);
+  for (const [x,y] of strokes.flat()) {
+    assert.ok(x>=45 && x<=bounds[2] && y>=60 && y<=bounds[3]);
+  }
+  const {marks} = state.value;
+  assert.equal(marks.length,1);
+  assert.equal(marks[0].kind,"handwriting");
+  assert.equal(marks[0].text,text);
+  assert.ok(JSON.stringify(marks).length<250);
+  assert.deepEqual(openBoard({marks}).$("canvas").getContext().strokes,strokes);
+  assert.deepEqual((await call("board.inspect",{id})).bounds,bounds);
+  await call("board.label",{x:50,y:60,text:"typed"});
+  assert.deepEqual(ctx.labels,["typed"]);
+  await call("board.select",{ids:[id]});
+  $("#crop").checked=true;
+  await $("#draft").onclick();
+  assert.deepEqual(calls[0].args.ids,[id]);
+  assert.equal(images[0].width,Math.ceil(bounds[2]+12)-33);
+  assert.deepEqual(images[0].labels,[]);
+  await call("board.erase",{id});
+  assert.equal(ctx.strokes.length,0);
+  await call("board.undo",{id});
+  assert.deepEqual(ctx.strokes,strokes);
+});
+
+test("lettering covers the printable ASCII range, common accents and explicit line breaks",async ()=>{
+  const {call,$} = openBoard();
+  const ascii = Array.from({length:94},(_,i)=>String.fromCharCode(i+33)).join("");
+  for (const text of [ascii.slice(0,47),ascii.slice(47),"Cœur, cafe\u0301\nnaïve… À demain !"]) {
+    const {id,bounds} = await call("board.handwrite",{x:0,y:0,text,size:24});
+    assert.ok(bounds.every(Number.isFinite));
+    if (text.includes("\n")) assert.ok(bounds[3]>45);
+    assert.ok($("canvas").getContext().strokes.length>=text.length/2);
+    await call("board.undo",{id});
+  }
+});
+
+test("multi-stroke ink leaves gaps, keeps dots and undoes the entire mark at once",async ()=>{
+  const board = openBoard();
+  const {call,$,state} = board;
+  const paths = [[[30,10],[30,100]],[[90,10],[90,100]],[[60,120]]];
+  const {id} = await call("board.ink",{paths,color:"orange"});
+  assert.equal(board.writes,1);
+  assert.equal(state.value.marks.length,1);
+  assert.deepEqual($("canvas").getContext().strokes,paths.slice(0,2));
+  assert.deepEqual((await call("board.inspect",{id})).paths,paths);
+  const read = (x,y)=>call("board.inspect",{region:{x,y,x2:x+1,y2:y+1}});
+  const summary = (await read(30,55)).marks[0];
+  assert.equal(summary.strokeCount,3);
+  assert.equal(summary.pointCount,5);
+  assert.equal(summary.paths,undefined);
+  assert.equal((await read(60,55)).total,0);
+  assert.equal((await read(60,120)).total,1);
+  await call("board.undo",{id});
+  assert.deepEqual(state.value.marks,[]);
+  await call("board.redo",{id});
+  assert.deepEqual(state.value.marks[0].paths,paths);
+});
+
+test("malformed pen paths and unsupported or overflowing writing never produce partial marks",async ()=>{
+  const board = openBoard();
+  for (const paths of [null,[],[[]],[[0,0]],[[[5,3]],[[1201,4]]],[[[NaN,4]]],
+                       Array(129).fill([[0,1]]),[Array(2000).fill([0,1]),[[0,2]]]]) {
+    await assert.rejects(board.call("board.ink",{paths}),/paths/);
+  }
+  for (const args of [{x:-1},{text:"  "},{size:15},{size:161},{size:NaN},{x:1199},
+                      {y:709},{text:"a".repeat(81)},{text:"Hello 🧩"},{color:"red"}]) {
+    await assert.rejects(board.call("board.handwrite",{x:40,y:20,text:"Hello",...args}));
+  }
+  assert.equal(board.writes,0);
+  assert.equal(board.$("#recovery").hidden,true);
+  const {call} = openBoard({marks:[{id:"bad",kind:"ink",paths:[[]]},
+    {id:"other",kind:"handwriting",text:"X",x:4,y:3,size:-4}]});
+  assert.equal((await call("board.inspect")).skipped,2);
+});
+
+test("lost handwriting replies recover once and Ask agent recommends the pen actions",async ()=>{
+  const {$,call,state,calls} = openBoard();
+  state.rejectNext="lost reply";
+  await assert.rejects(call("board.handwrite",{x:40,y:40,text:"Hi"}),/Resolve/);
+  await $("#retry").onclick();
+  assert.equal(state.value.marks.length,1);
+  await call("board.undo",{id:state.value.marks[0].id});
+  assert.deepEqual(state.value.marks,[]);
+  $("form input").value="Handwrite hello";
+  await $("form").onsubmit({preventDefault(){}});
+  assert.match(calls[0].args.message,/board\.handwrite.*board\.ink.*\nHandwrite hello$/);
 });
 
 test("a rejected stroke stays visible across renders and retries with the original ID",async ()=>{
