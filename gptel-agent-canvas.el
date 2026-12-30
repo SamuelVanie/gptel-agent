@@ -16,6 +16,7 @@
 (declare-function gptel-runner-canvas-app-p "gptel-runner-canvas" (app))
 (declare-function gptel-runner-canvas-actions "gptel-runner-canvas" ())
 (declare-function gptel-canvas-whiteboard "gptel-canvas" (owner actions))
+(declare-function gptel-agent-draft-from-canvas "gptel-agent-draft" (app args))
 
 (defcustom gptel-agent-canvas-auto-save t
   "Save newly generated apps and whiteboards in the local Canvas library.
@@ -87,6 +88,55 @@ Explicitly saved or restored apps always persist subsequent changes."
   (or (cl-find id (gptel-agent-canvas--apps grant)
                :key #'gptel-canvas-id :test #'equal)
       (user-error "No such canvas in this chat")))
+
+(defun gptel-agent-canvas--resolve (id)
+  "Return the exact live app, a saved title or `unavailable' for ID.
+Return nil for an unrecognized reference.  Never follow a saved ID to a
+different chat's live instance, even after an explicit ownership transfer."
+  (when (and (stringp id) (gptel-agent-canvas--chat-p (current-buffer)))
+    (let ((grant (gptel-agent-canvas--current))
+          (app (gptel-canvas-get id)))
+      (cond
+       ((and grant app (memq app (gptel-agent-canvas--apps grant))) app)
+       ((and (gptel-canvas--save-id-p id) (member id gptel-agent-session--canvases))
+        (cond
+         ((null app) (or (ignore-errors (alist-get 'title (gptel-canvas--read id)))
+                         'unavailable))
+         ((and (not (gptel-canvas-owner app))
+               (not (gptel-canvas--actions app))
+               (gptel-canvas-saved-file app)
+               (equal (gptel-canvas-saved-file app) (ignore-errors (gptel-canvas--file id))))
+          app)
+         (t 'unavailable)))))))
+
+;;;###autoload
+(defun gptel-agent-canvas-reference (id)
+  "Return safe metadata for canvas ID in this chat, or nil if unknown.
+The plist contains only :id, :title and :status.  This never launches an
+app, starts a listener or enables Canvas."
+  (when-let* ((target (gptel-agent-canvas--resolve id))
+              (title (cond ((stringp target) target)
+                           ((eq target 'unavailable) "Canvas")
+                           (t (gptel-canvas-title target)))))
+    (list :id (substring-no-properties id)
+          :title (replace-regexp-in-string "[[:cntrl:]]+" " " (substring-no-properties title))
+          :status (cond ((stringp target) 'saved)
+                        ((eq target 'unavailable) 'unavailable)
+                        ((gptel-canvas--online-p target) 'online)
+                        (t 'offline)))))
+
+;;;###autoload
+(defun gptel-agent-canvas-visit (id &optional display)
+  "Visit canvas ID from this chat, rechecking access before opening.
+DISPLAY is as for `gptel-canvas-open'.  Closed saved apps open standalone,
+without granting any chat or Runner access."
+  (let ((target (gptel-agent-canvas--resolve id)))
+    (cond
+     ((gptel-canvas-p target) (gptel-canvas-open target display))
+     ((stringp target) (gptel-canvas-open (gptel-canvas-restore id nil nil) display))
+     ((eq target 'unavailable)
+      (user-error "Canvas unavailable here. Check the library or use gptel-agent-canvas-attach"))
+     (t (user-error "No such canvas in this chat")))))
 
 ;;;###autoload
 (defun gptel-agent-canvas-disable ()
@@ -258,9 +308,20 @@ this command.  Access lasts until disabled or the chat is closed."
             (gptel-send))))
       '((submitted . t)))))
 
+(defun gptel-agent-canvas--draft (grant app args)
+  "Offer ARGS from APP as a draft in the owning chat under GRANT."
+  (unless (and (fboundp 'gptel-agent-draft-from-canvas)
+               (eq (gptel-canvas-owner app) (gptel-agent-canvas--grant-owner grant))
+               (eq app (gptel-agent-canvas--app grant (gptel-canvas-id app))))
+    (user-error "Drafts are unavailable for this canvas"))
+  (with-current-buffer (gptel-agent-canvas--grant-owner grant)
+    (gptel-agent-draft-from-canvas app args)))
+
 (defun gptel-agent-canvas--actions (grant)
   "Return the default generated-app actions for GRANT."
-  (list (cons "chat.send" (apply-partially #'gptel-agent-canvas--send grant))))
+  (cons (cons "chat.send" (apply-partially #'gptel-agent-canvas--send grant))
+        (when (fboundp 'gptel-agent-draft-from-canvas)
+          (list (cons "chat.draft" (apply-partially #'gptel-agent-canvas--draft grant))))))
 
 (defun gptel-agent-canvas--remember (app)
   "Record APP's stable ID in its owning chat, without persisting grants."

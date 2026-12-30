@@ -106,6 +106,14 @@ IDs. Restoring a chat leaves apps closed and grants inactive. Use
 with =This chat= and active apps with =live=. The agent can list only
 the apps active in its chat, including any attached Runner dashboard.
 
+For chat integrations, =(gptel-agent-canvas-reference id)= returns only
+=:id=, =:title= and =:status=, or =nil= for an unknown ID. Live apps report
+=online= or =offline=. A closed reference reports =saved=, or =unavailable=
+if missing or active under another owner. Looking it up never runs the app.
+Call =(gptel-agent-canvas-visit id display)= from the chat on an explicit
+user action. It checks access again. A closed saved app opens standalone.
+Use =gptel-agent-canvas-attach= to grant chat access.
+
 | Command | Effect |
 |---------+--------|
 | =gptel-canvas-open= | Choose an active app and open another view. |
@@ -186,7 +194,8 @@ Treat generated code as code and review it before granting access.
 - Register each meaningful operation with =gptel.action(name, description, fn)=.
   Use the same handler for buttons and for agent actions. Include argument
   names and types in the description. Return JSON-compatible values.
-- Read =gptel.state.value=, render with =gptel.state.watch(fn)= and update
+- Read =gptel.state.value= and its read-only =gptel.state.revision= together.
+  Render with =gptel.state.watch(fn)= and update
   with =await gptel.state.patch({selected: id})=. Patches replace top-level
   keys and use the revision from submission time. For edits that depend on
   previous changes, pass a synchronous function. It runs after earlier
@@ -202,6 +211,11 @@ Treat generated code as code and review it before granting access.
   result field or invoke an action when the work is done. If
   =gptel.chatAvailable= is false, hide the chat controls and explain how
   to attach the app in Emacs. Local controls should still work.
+- With [[file:drafts.org][draft support]] loaded or autoloaded, a chat-owned app can offer
+  =await gptel.call("chat.draft", {message, ids, revision})=. Supply a
+  message and optionally selected mark IDs, their state revision and an
+  =image= PNG data URL. Emacs asks before adding the material to a draft.
+  This action never submits a request.
 
 The local HTTP listener starts on first open, binds to 127.0.0.1 and
 stops when the last app is revoked. Keep launch URLs private. The host

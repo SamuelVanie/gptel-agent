@@ -209,16 +209,26 @@ Fail without changing APP if OLD is absent or ambiguous.  Like
           (gptel-canvas-id app) (gptel-canvas-secret app)))
 
 ;;;###autoload
-(defun gptel-canvas-open (app)
-  "Open APP in the user's browser."
+(defun gptel-canvas-open (app &optional display)
+  "Open APP using DISPLAY, either `browser' or `xwidget'.
+By default use `gptel-canvas-display'."
   (interactive (list (gptel-canvas--choose)))
-  (if (eq gptel-canvas-display 'xwidget)
-      (progn
-        (unless (and (display-graphic-p) (featurep 'xwidget-internal)
-                     (require 'xwidget nil t))
-          (user-error "WebKit unavailable here. Set gptel-canvas-display to browser"))
-        (xwidget-webkit-browse-url (gptel-canvas-url app) t))
-    (browse-url-default-browser (gptel-canvas-url app) t))
+  (gptel-canvas--check app)
+  (pcase (or display gptel-canvas-display)
+    ('xwidget
+     (unless (and (display-graphic-p) (featurep 'xwidget-internal)
+                  (require 'xwidget nil t))
+       (user-error "WebKit unavailable here. Set gptel-canvas-display to browser"))
+     (condition-case nil
+         (xwidget-webkit-browse-url (gptel-canvas-url app) t)
+       (error (user-error "Could not open Canvas in WebKit"))))
+    ('browser
+     ;; A browser error can contain the private launch URL.  Do not pass
+     ;; it through a tool callback or include it in a chat transcript.
+     (condition-case nil
+         (browse-url-default-browser (gptel-canvas-url app) t)
+       (error (user-error "Could not open Canvas in the external browser"))))
+    (_ (user-error "Unknown Canvas display")))
   (gptel-canvas-id app))
 
 (defun gptel-canvas-whiteboard (owner actions)

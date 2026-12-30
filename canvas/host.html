@@ -68,6 +68,7 @@ function install(state, revision, chatAvailable) {
   window.gptel = Object.freeze({
     chatAvailable,
     state: Object.freeze({
+      get revision() { return revision; },
       get value() { return structuredClone(state); },
       watch(fn) {
         watchers.add(fn);
