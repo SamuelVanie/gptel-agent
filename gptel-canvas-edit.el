@@ -98,10 +98,7 @@ Preserve current app data.  A source replacement revokes extra grants."
       (user-error "Canvas source changed.  Diff with C-c C-d or reload with C-c C-r"))
     (unless (equal html (gptel-canvas-html app))
       (save-current-buffer
-        (if (equal 2 (cdr (func-arity #'gptel-canvas-update)))
-            ;; Earlier hosts accept two arguments.  The guard above still applies.
-            (gptel-canvas-update app html)
-          (gptel-canvas-update app html version)))
+        (gptel-canvas-update app html version))
       ;; Resetting pending browser requests runs their callbacks synchronously.
       ;; Only acknowledge our exact publication in the original editor.
       (unless (and (eq editor (current-buffer))

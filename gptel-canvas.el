@@ -145,16 +145,28 @@ trusted functions of (APP ARGS).  ARGS and STATE use JSON symbol alists."
 
 (defun gptel-canvas--reset (app)
   "Revoke APP's runtime bindings and fail any pending browser calls."
-  (setf (gptel-canvas-extra app) nil
-        (gptel-canvas-browser-actions app) nil
-        (gptel-canvas-errors app) nil
-        (gptel-canvas-client app) nil
-        (gptel-canvas-last-seen app) nil)
-  (dolist (req (copy-sequence (gptel-canvas-requests app)))
-    (gptel-canvas--finish
-     app req nil (if (gptel-canvas--request-delivered req)
-                     "Canvas closed or replaced after delivery. Check state before retrying"
-                   "Canvas closed or replaced"))))
+  ;; A callback may immediately poll the replacement or queue new work.
+  ;; Detach the entire old queue before invoking any callback.
+  (let ((requests (gptel-canvas-requests app)))
+    (setf (gptel-canvas-requests app) nil
+          (gptel-canvas-extra app) nil
+          (gptel-canvas-browser-actions app) nil
+          (gptel-canvas-errors app) nil
+          (gptel-canvas-client app) nil
+          (gptel-canvas-last-seen app) nil)
+    ;; Only the head has a timer.
+    (when-let* ((head (car requests))
+                (timer (gptel-canvas--request-timer head)))
+      (cancel-timer timer))
+    (dolist (req requests)
+      (condition-case err
+          (funcall (gptel-canvas--request-callback req)
+                   nil (if (gptel-canvas--request-delivered req)
+                           "Canvas closed or replaced after delivery. Check state before retrying"
+                         "Canvas closed or replaced"))
+        ((error quit)
+         (display-warning 'gptel-canvas
+                          (format "Canvas cancellation callback failed (%s)" (car err))))))))
 
 (defun gptel-canvas--check-version (app expected-version)
   "Require the live APP to match EXPECTED-VERSION before changing source."

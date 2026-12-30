@@ -75,6 +75,30 @@
         (should-not (gptel-canvas-requests app))
         (should (alist-get 'reload (gptel-canvas--api id key gptel-canvas-test--poll)))))))
 
+(ert-deftest gptel-canvas-host-replacement-detaches-old-queue-before-callbacks ()
+  (gptel-canvas-test--with-app
+    (let ((poll (cons '(version . 2) gptel-canvas-test--poll))
+          warning leaked failures)
+      (gptel-canvas--api id key gptel-canvas-test--poll)
+      (gptel-canvas-invoke
+       app "draw" nil
+       (lambda (_ failure)
+         (push failure failures)
+         (setq leaked (alist-get 'request (gptel-canvas--api id key poll)))
+         (gptel-canvas-invoke app "draw" '((new . t)) #'ignore)
+         (error "Broken callback")))
+      (gptel-canvas-invoke app "draw" nil (lambda (_ failure) (push failure failures)))
+      (should (alist-get 'request (gptel-canvas--api id key gptel-canvas-test--poll)))
+      (cl-letf (((symbol-function 'display-warning) (lambda (&rest args) (setq warning args))))
+        (gptel-canvas-update app "<p>Replacement</p>"))
+      (should warning)
+      (should-not leaked)
+      (should (equal (car failures) "Canvas closed or replaced"))
+      (should (string-match-p "after delivery" (cadr failures)))
+      (should (length= (gptel-canvas-requests app) 1))
+      (should (equal '((new . t))
+                     (alist-get 'args (alist-get 'request (gptel-canvas--api id key poll))))))))
+
 (ert-deftest gptel-canvas-host-grants-are-versioned ()
   (gptel-canvas-test--with-app
     (let ((call '((method . "call") (name . "runner.test") (version . 1))))
