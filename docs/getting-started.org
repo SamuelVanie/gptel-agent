@@ -20,12 +20,12 @@ repository directory.
 
 ** Straight or Elpaca
 
-Include the bundled =agents/= and =skills/= directories in the recipe.
+Include the bundled =agents/=, =skills/= and =canvas/= directories in the recipe.
 
 #+begin_src emacs-lisp
 (straight-use-package
  '(gptel-agent :type git :host github :repo "SamuelVanie/gptel-agent"
-               :files (:defaults "agents" "skills")))
+               :files (:defaults "agents" "skills" "canvas")))
 (gptel-agent-update)
 #+end_src
 
@@ -33,7 +33,7 @@ For Elpaca, use the following recipe.
 
 #+begin_src emacs-lisp
 (elpaca (gptel-agent :host github :repo "SamuelVanie/gptel-agent"
-                     :files (:defaults "agents" "skills"))
+                     :files (:defaults "agents" "skills" "canvas"))
   (gptel-agent-update))
 #+end_src
 

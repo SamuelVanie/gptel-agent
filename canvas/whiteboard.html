@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Whiteboard</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#112c2a;color:#ecf3e8;font:15px/1.45 system-ui,sans-serif}
+main{width:min(1360px,100%);height:100dvh;margin:auto;display:flex;flex-direction:column;gap:16px;padding:20px clamp(12px,3vw,48px)}
+header,footer,.tools,form,.brand{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,footer{justify-content:space-between}
+.brand{font-size:20px;font-weight:650;letter-spacing:-.7px}
+.brand svg{height:36px;width:36px}
+.tools,form{border-radius:16px;background:#1f3e3a;padding:6px;border:1px solid #36554f}
+button,input{font:inherit;border:0;border-radius:10px;min-height:36px;color:inherit;background:transparent}
+button{cursor:pointer;display:flex;align-items:center;gap:6px;padding:0 10px;font-weight:550;font-size:14px}
+button:disabled{opacity:.42;cursor:default}
+button:hover:enabled,button[aria-pressed=true]{background:#365953}
+:focus-visible{outline:2px solid #f8c773}
+svg{display:block;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+#colors{display:flex;gap:5px;border-inline:1px solid #47635d;padding:0 10px}
+#colors button{border-radius:50%;width:26px;height:26px;min-height:0;border:4px solid #1f3e3a}
+#colors [aria-pressed=true]{outline:1.5px solid #fff}
+#sheet{flex:1;min-height:0;display:grid;place-items:center;container-type:size}
+#paper{position:relative;width:min(100cqw,166.666cqh);aspect-ratio:5/3;outline:1px solid #48645c;
+  box-shadow:0 12px 40px #071a1926;border-radius:14px;overflow:hidden;background:#183833}
+canvas{display:block;width:100%;height:100%;cursor:crosshair;touch-action:none;
+  background:radial-gradient(#395852 1px,transparent 1px) 0 0/2% 3.33333%}
+#hint{position:absolute;inset:0;display:grid;place-content:center;pointer-events:none;color:#a6bbb4;text-align:center}
+#hint b{font:italic 28px Georgia,serif;color:#e3ecdc;margin-bottom:8px}
+[hidden]{display:none!important}
+#label{position:absolute;width:min(230px,65%);background:#102b28;padding:8px}
+form{flex:1;max-width:680px;flex-wrap:nowrap}
+form label{display:flex;align-items:center;font-size:13px;gap:4px;white-space:nowrap;cursor:pointer}
+form input[type=checkbox]{accent-color:#c9f693;cursor:pointer}
+form input[type=text]{min-width:40px;padding:0 8px;flex:1}
+input::placeholder{color:#abc3b9}
+form button{background:#c9f693;color:#123629;padding:0 16px}
+form button:hover:enabled{background:#defabf}
+output{color:#bed3cb;font-size:13px}
+#answer{margin:0 auto;width:min(100%,850px);max-height:17vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+#answer:empty{display:none}
+@media(max-width:740px){main{gap:10px;padding-block:12px}header{justify-content:center}.tools{gap:3px}button{padding:0 6px}footer{flex-direction:column}form{width:100%}}
+@media(max-height:500px){.brand,output{display:none}header{justify-content:center}main{padding-block:5px;gap:6px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect fill="#c9f693" stroke="none" width="36" height="36" rx="11"/><path stroke="#112c2a" stroke-width="2.5" d="M8 21Q25 -3 16 16T20 21T28 18"/></svg>Whiteboard</div>
+<div class="tools" role="group" aria-label="Drawing tools">
+  <button id="pen" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 20l5-1L21 7l-4-4L5 15zM14 6l4 4M5 15l4 4"/></svg>Draw</button>
+  <button id="type" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 7V4h16v3M12 4v16M8 20h8"/></svg>Label</button>
+  <div id="colors" role="group" aria-label="Ink"></div>
+  <button id="undo" title="Undo the last mark"><svg viewBox="0 0 24 24"><path d="M9 5l-6 6 6 6M3 11h11q7 0 7 8"/></svg>Undo</button>
+</div>
+</header>
+<section id="sheet" aria-label="Drawing surface">
+  <div id="paper">
+    <canvas width="1200" height="720" aria-label="Shared drawing, 1200 by 720"></canvas>
+    <div id="hint"><b>Start with a sketch</b>Draw here, or ask your agent to make the first mark.</div>
+    <input id="label" placeholder="Type a label and press Enter" aria-label="New label" maxlength="80" hidden>
+  </div>
+</section>
+<p id="answer" aria-live="polite"></p>
+<footer>
+  <output></output>
+  <form><input type="text" required maxlength="3500" placeholder="Ask your agent about this drawing…" aria-label="Question for the agent">
+    <label title="Attach a PNG of this drawing for a vision-capable model"><input type="checkbox" id="image">Send image</label>
+    <button>Ask agent <svg viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></button>
+  </form>
+</footer>
+</main>
+<script>
+"use strict";
+const $ = selector => document.querySelector(selector);
+const canvas = $("canvas"), ctx = canvas.getContext("2d"), label = $("#label");
+const colors = {chalk:"#f5f4df",lime:"#c9f693",orange:"#ffad74",blue:"#83d3ff"};
+let ink = "chalk", tool = "pen", drag, anchor;
+const status = text => $("output").textContent = text;
+function attempt(promise) { promise.catch(error => { render(gptel.state.value); status(error.message); }); }
+function draw(mark) {
+  ctx.fillStyle = ctx.strokeStyle = colors[mark.color] || colors.chalk;
+  if (mark.kind === "label") {
+    ctx.font = "600 26px system-ui";
+    ctx.textBaseline = "top";
+    ctx.fillText(mark.text, Math.max(0,Math.min(mark.x,1200-ctx.measureText(mark.text).width)), Math.min(683,mark.y),1200);
+  } else {
+    ctx.lineWidth = 4;
+    ctx.lineCap = ctx.lineJoin = "round";
+    ctx.beginPath();
+    for (const [x,y] of mark.points) ctx.lineTo(x,y);
+    ctx.stroke();
+    if (mark.points.length === 1) {
+      ctx.beginPath();
+      ctx.arc(...mark.points[0],2,0,Math.PI*2);
+      ctx.fill();
+    }
+  }
+}
+function render({marks=[],answer=""}) {
+  ctx.clearRect(0,0,1200,720);
+  marks.forEach(draw);
+  if (drag) draw(drag);
+  $("#hint").hidden = !!marks.length || !!drag || !label.hidden;
+  $("#undo").disabled = !marks.length;
+  $("#answer").textContent = answer;
+  status(marks.length + (marks.length === 1 ? " mark" : " marks") + "   ·   1200 × 720");
+}
+function point(p) {
+  return Array.isArray(p) && p.length === 2 && p.every((v,i)=>Number.isFinite(v) && v>=0 && v<=[1200,720][i]);
+}
+// Serialize complete edits so a fast second gesture includes the first stroke.
+let pending = Promise.resolve();
+function edit(change) {
+  const run = pending.then(async () => {
+    const marks = gptel.state.value.marks || [];
+    const mark = change(marks);
+    await gptel.state.patch({marks});
+    return {id:mark.id,count:marks.length};
+  });
+  pending = run.catch(()=>{});
+  return run;
+}
+function add(mark) {
+  if (!Object.hasOwn(colors,mark.color)) throw Error("Use chalk, lime, orange or blue");
+  mark.id = crypto.randomUUID();
+  return edit(marks => { marks.push(mark); return mark; });
+}
+gptel.action("board.stroke","Draw {points:[[x,y],…],color?}. Up to 2000 points, 1200×720 from top left. Colors chalk, lime, orange or blue.",
+  async ({points,color="lime"})=>{
+    if (!Array.isArray(points) || !points.length || points.length>2000 || !points.every(point))
+      throw Error("Invalid stroke coordinates");
+    return add({kind:"stroke",color,points});
+  });
+gptel.action("board.label","Write {x,y,text,color?} on the board, up to 80 characters.",
+  async ({x,y,text,color="lime"})=>{
+    if (!point([x,y]) || typeof text!=="string" || !text.trim() || text.length>80)
+      throw Error("Provide a label and board coordinates");
+    return add({kind:"label",color,x,y,text});
+  });
+gptel.action("board.undo","Remove the latest mark, optionally verify its id with {id}.",
+  ({id}={})=>edit(marks=>{
+    if (!marks.length || (id && marks.at(-1).id !== id)) throw Error("No matching last mark");
+    return marks.pop();
+  }));
+gptel.action("board.inspect","Summarize strokes and labels. Pass {id} to get an exact stroke.",
+  ({id}={})=>{
+    const {marks=[],answer} = gptel.state.value;
+    if (id) return marks.find(m=>m.id===id) || null;
+    return {width:1200,height:720,answer,marks:marks.map(m=>{
+      if (m.kind==="label") return m;
+      const step = Math.ceil(m.points.length/24);
+      return {...m,points:m.points.filter((_,i,a)=>!(i%step) || i===a.length-1)};
+    })};
+  });
+function select(next) {
+  tool = next;
+  for (const key of ["pen","type"]) $("#"+key).setAttribute("aria-pressed",key===next);
+  canvas.style.cursor = next==="pen" ? "crosshair" : "text";
+  label.hidden = true;
+  render(gptel.state.value);
+}
+$("#pen").onclick = ()=>select("pen");
+$("#type").onclick = ()=>select("type");
+function undo() { attempt(gptel.call("board.undo")); }
+$("#undo").onclick = undo;
+document.addEventListener("keydown",event=>{
+  if ((event.ctrlKey || event.metaKey) && event.key==="z" && event.target.tagName!=="INPUT") {
+    event.preventDefault();
+    undo();
+  }
+});
+for (const [name,color] of Object.entries(colors)) {
+  const button = document.createElement("button");
+  button.title = name;
+  button.setAttribute("aria-label",name);
+  button.setAttribute("aria-pressed",name===ink);
+  button.style.background = color;
+  button.onclick = ()=>{
+    $('#colors [aria-pressed=true]').setAttribute("aria-pressed",false);
+    button.setAttribute("aria-pressed",true);
+    ink = name;
+  };
+  $("#colors").append(button);
+}
+function coords(event) {
+  const r = canvas.getBoundingClientRect();
+  return [Math.round((event.clientX-r.left)*1200/r.width), Math.round((event.clientY-r.top)*720/r.height)];
+}
+canvas.onpointerdown = event=>{
+  if (event.button || drag) return;
+  const [x,y] = coords(event);
+  if (tool==="type") {
+    anchor = {x,y,color:ink};
+    label.style.left = "min("+x/12+"%,100% - min(230px,65%))";
+    label.style.top = "min("+y/7.2+"%,100% - 40px)";
+    label.value = "";
+    label.hidden = false;
+    label.focus();
+  } else {
+    canvas.setPointerCapture(event.pointerId);
+    drag = {pointer:event.pointerId,points:[[x,y]],color:ink};
+  }
+  render(gptel.state.value);
+};
+canvas.onpointermove = event=>{
+  if (event.pointerId!==drag?.pointer || drag.points.length>=2000) return;
+  const p = coords(event), last = drag.points.at(-1);
+  if (point(p) && Math.hypot(p[0]-last[0],p[1]-last[1])>=2) {
+    drag.points.push(p);
+    draw({color:drag.color,points:[last,p]});
+  }
+};
+canvas.onpointerup = event=>{
+  if (event.pointerId!==drag?.pointer) return;
+  canvas.onpointermove(event);
+  const stroke = drag;
+  drag = null;
+  attempt(gptel.call("board.stroke",stroke));
+};
+canvas.onpointercancel = event=>{
+  if (event.pointerId===drag?.pointer) { drag = null; render(gptel.state.value); }
+};
+label.onkeydown = event=>{
+  if (event.key==="Enter" && label.value.trim()) attempt(gptel.call("board.label",{...anchor,text:label.value}));
+  if (["Escape","Enter"].includes(event.key)) select("pen");
+};
+$("form").onsubmit = async event=>{
+  event.preventDefault();
+  const input = $("form input"), button = $("form button");
+  button.disabled = true;
+  try {
+    await pending;
+    status("Confirm in Emacs…");
+    const message = "Inspect this drawing with board.inspect. Reply via the answer state key, or use board.stroke and board.label to draw if requested.\n"+input.value;
+    const request = {message};
+    if ($("#image").checked) {
+      const copy = document.createElement("canvas");
+      copy.width = canvas.width;
+      copy.height = canvas.height;
+      const context = copy.getContext("2d");
+      context.fillStyle = "#183833";
+      context.fillRect(0,0,copy.width,copy.height);
+      context.drawImage(canvas,0,0);
+      request.image = copy.toDataURL("image/png");
+    }
+    await gptel.call("chat.send",request);
+    $("#image").checked = false;
+    input.value = "";
+    status("Sent to your Emacs chat");
+  } catch (error) { status(error.message); }
+  finally { button.disabled = false; }
+};
+gptel.state.watch(render);
+</script>
+</body>
+</html>

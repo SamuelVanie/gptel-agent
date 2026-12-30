@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connecting to Emacs</title>
+<style>
+  :root { color-scheme: light dark; font: 14px/1.5 system-ui,sans-serif }
+  body { margin: 0 }
+  iframe { border: 0; width: 100%; height: 100dvh; display: block }
+  output { position: fixed; bottom: 1em; left: 1em; right: 1em; margin: auto;
+           width: fit-content; padding: 8px 14px; border-radius: 6px;
+           background: Canvas; color: CanvasText; border: 1px solid GrayText }
+  output:empty { display: none }
+</style>
+</head>
+<body>
+<!-- Allow submit events for inline JS handlers. CSP forbids form navigation. -->
+<iframe sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" title="Canvas"></iframe>
+<output role="status">Connecting to Emacs…</output>
+<script>
+"use strict";
+// This function is copied into the opaque frame. Its only channel to
+// the host is a message port. It never receives the session credential.
+function install(state, revision) {
+  const {port1: port, port2} = new MessageChannel();
+  const handlers = new Map(), pending = new Map(), watchers = new Set();
+  let next = 0, patchQueue = Promise.resolve();
+  function send(data) { port.postMessage(data); }
+  function report(error) { send({type:"error", message:String(error).slice(0,1000)}); }
+  function rpc(type, data) {
+    return new Promise((resolve,reject) => {
+      const id = ++next;
+      send({type, id, ...data});
+      pending.set(id, {resolve, reject});
+    });
+  }
+  function apply(snapshot) {
+    if (snapshot.revision <= revision) return;
+    revision = snapshot.revision;
+    state = snapshot.state;
+    for (const fn of watchers) {
+      try { fn(structuredClone(state)); } catch(error) { report(error); }
+    }
+  }
+  async function local(name, args) {
+    const handler = handlers.get(name);
+    if (!handler) throw Error("Unknown canvas action " + name);
+    return handler.run(args);
+  }
+  port.onmessage = async ({data}) => {
+    if (data.type === "state") return apply(data);
+    if (data.type === "invoke") {
+      const {id, name, args} = data.request;
+      try {
+        const value = await local(name, args);
+        send({type:"result", id, result:JSON.parse(JSON.stringify(value ?? null))});
+      } catch(error) { send({type:"result", id, error:String(error)}); }
+      return;
+    }
+    const p = pending.get(data.id);
+    if (!p) return;
+    pending.delete(data.id);
+    if (data.error) p.reject(Error(data.error));
+    else p.resolve(data.result);
+  };
+  window.gptel = Object.freeze({
+    state: Object.freeze({
+      get value() { return structuredClone(state); },
+      watch(fn) {
+        watchers.add(fn);
+        fn(structuredClone(state));
+        return () => watchers.delete(fn);
+      },
+      patch(patch) {
+        const data = structuredClone(patch);
+        const run = async () => {
+          const snapshot = await rpc("patch", {patch:data, revision});
+          apply(snapshot);
+          return structuredClone(state);
+        };
+        const completion = patchQueue.then(run);
+        patchQueue = completion.catch(() => {});
+        return completion;
+      }
+    }),
+    action(name, description, run) {
+      if (typeof name !== "string" || !name || name.length>100 ||
+          /^(chat|runner)\./.test(name) || typeof description !== "string" ||
+          description.length>1024 || typeof run !== "function" ||
+          (!handlers.has(name) && handlers.size>=128))
+        throw Error("Invalid action definition or reserved name");
+      handlers.set(name, {description, run});
+      send({type:"register", name, description});
+    },
+    call(name, args={}) {
+      return handlers.has(name) ? local(name, args) : rpc("call", {name, args});
+    }
+  });
+  addEventListener("error", event => report(event.message));
+  addEventListener("unhandledrejection", event => report(event.reason));
+  parent.postMessage("connect", "*", [port2]);
+}
+(async function host() {
+  const frame = document.querySelector("iframe"), status = document.querySelector("output");
+  addEventListener("hashchange", () => location.reload());
+  const [id, token] = location.hash.slice(1).split(".");
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id || "")) {
+    status.textContent = "Open this application from Emacs.";
+    return;
+  }
+  const storage = "gptel:" + id;
+  if (token) {
+    sessionStorage.setItem(storage, token);
+    history.replaceState(null, "", "/#" + id);
+  }
+  const key = sessionStorage.getItem(storage);
+  if (!key) { status.textContent = "Reopen this canvas from Emacs."; return; }
+  const client = crypto.randomUUID(), actions = new Map();
+  let version, revision, port, lastError = 0, failures = 0;
+  async function request(method, fields={}) {
+    const response = await fetch("/api/" + id, {
+      method:"POST", credentials:"omit", cache:"no-store", redirect:"error",
+      headers:{"Content-Type":"application/json","X-Canvas-Key":key},
+      body:JSON.stringify({method, version, client, ...fields})
+    });
+    const data = await response.json();
+    if (!response.ok) throw Object.assign(Error(data.error || "Request failed"), {status:response.status});
+    return data.result;
+  }
+  function update(snapshot) {
+    if (snapshot.revision > revision) {
+      revision = snapshot.revision;
+      port.postMessage({type:"state", revision, state:snapshot.state});
+    }
+  }
+  async function handle({data}) {
+    if (!data || typeof data !== "object") return;
+    try {
+      switch (data.type) {
+        case "register":
+          if (typeof data.name === "string" && typeof data.description === "string" &&
+              !/^(chat|runner)\./.test(data.name) && actions.size<128)
+            actions.set(data.name, data.description);
+          return;
+        case "error":
+          if (Date.now() - lastError > 500) {
+            lastError = Date.now();
+            await request("error", {message:String(data.message).slice(0,1000)});
+          }
+          return;
+        case "result":
+          await request("result", {id:data.id, result:data.result,
+              error:data.error ? String(data.error).slice(0,1000) : undefined});
+          return;
+        case "call":
+        case "patch": {
+          const result = data.type === "call"
+            ? await request("call", {name:data.name, args:data.args})
+            : await request("patch", {revision:data.revision, patch:data.patch});
+          if (data.type === "patch") update(result);
+          port.postMessage({id:data.id, result});
+          return;
+        }
+      }
+    } catch (error) {
+      if (data.type === "call" || data.type === "patch")
+        port.postMessage({id:data.id, error:error.message});
+      else if (data.type === "result")
+        status.textContent = "Emacs did not receive the result. Check the app before retrying.";
+    }
+  }
+  async function poll() {
+    try {
+      const message = await request("poll", {
+        revision, active:document.hasFocus(),
+        actions:Array.from(actions, ([name, description])=>({name, description}))
+      });
+      if (message.reload) return location.reload();
+      failures = 0;
+      update(message);
+      if (message.request) port.postMessage({type:"invoke", request:message.request});
+      status.textContent = "";
+    } catch (error) {
+      if (!error.status && ++failures <= 5) {
+        status.textContent = "Reconnecting to Emacs…";
+        setTimeout(poll, 500 * 2 ** (failures-1));
+        return;
+      }
+      status.textContent = "Disconnected from Emacs. Reopen this app from its owning session.";
+      return;
+    }
+    setTimeout(poll, document.hidden ? 1600 : 550);
+  }
+  // Accept one port, exclusively from the new sandboxed document.
+  function connect(event) {
+    if (event.source !== frame.contentWindow || event.origin !== "null" ||
+        event.data !== "connect" || !event.ports[0]) return;
+    removeEventListener("message",connect);
+    port = event.ports[0];
+    port.onmessage = handle;
+    setTimeout(poll,0);
+  }
+  try {
+    const doc = await request("load");
+    version = doc.version;
+    revision = doc.revision;
+    document.title = frame.title = doc.title;
+    addEventListener("message", connect);
+    const serialized = JSON.stringify(JSON.stringify(doc.state)).replaceAll("<", "\\u003c");
+    const restrict = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+                     "img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'";
+    frame.srcdoc = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
+      restrict + '"><script>(' + install.toString() + ')(JSON.parse(' + serialized + '),' +
+      revision + ');<\/script>' + doc.html.replace(/^\s*<!doctype\s+html\s*>/i, "");
+  } catch (error) {
+    status.textContent = error.message + ". Reopen the canvas from its owning Emacs session.";
+  }
+})();
+</script>
+</body>
+</html>

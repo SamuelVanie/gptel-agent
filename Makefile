@@ -12,7 +12,7 @@ ISOLATE = set -eu; \
   trap 'rm -rf "$$home"' EXIT; \
   unset EMACSLOADPATH EMACSNATIVELOADPATH XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME; \
   export HOME="$$home"
-STAGE = mkdir "$$home/package"; cp -R agents skills "$$home/package/"
+STAGE = mkdir "$$home/package"; cp -R agents skills canvas "$$home/package/"
 SOURCES = $(STAGE); cp $(ELFILES) "$$home/package/"
 TEST_SOURCES = $(SOURCES); mkdir "$$home/package/test"; cp test/*.el "$$home/package/test/"
 ERT = -L "$$home/package/test" -l "$$home/package/test/run-tests.el"
@@ -22,7 +22,7 @@ ERT = -L "$$home/package/test" -l "$$home/package/test/run-tests.el"
 check: clean-build test
 
 clean:
-	$(RM) gptel-agent*.elc gptel-ediff-prehook.elc test/gptel-agent*.elc
+	$(RM) gptel-agent*.elc gptel-canvas*.elc gptel-ediff-prehook.elc test/gptel-agent*.elc test/gptel-canvas*.elc
 
 compile: clean
 	@$(ISOLATE); \

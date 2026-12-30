@@ -23,6 +23,6 @@ jobs:
     - name: Run
       env:
         LOCAL_REPO: ${{ github.workspace }}
-        RECIPE: (gptel-agent :fetcher github :repo "SamuelVanie/gptel-agent" :files (:defaults "agents" "skills"))
+        RECIPE: (gptel-agent :fetcher github :repo "SamuelVanie/gptel-agent" :files (:defaults "agents" "skills" "canvas"))
         EXIST_OK: true
       run: make -C ~/melpazoid
