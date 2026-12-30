@@ -67,6 +67,34 @@ Use =M-x gptel-agent-canvas-disable= to withdraw the grant and close
 that chat's generated apps. Saved apps remain in the local library.
 If you opted out of automatic saving, save any new apps you want to keep first.
 
+* Choose where to ask
+
+With =gptel-agent-canvas-enabled= on, apps and whiteboards have a chat bar
+below the app. Choose =Ask agent= to type a question, then =Send= or
+=Add to draft=. This also works for saved apps without their own chat buttons.
+
+- A standalone app starts with =Choose chat…=. Select an open gptel chat
+  or interactive discussion with tools enabled in the Emacs minibuffer.
+  Sending without a destination opens the same picker.
+- An attached app starts with its owning chat. Click the chat name to
+  switch. The return arrow switches back to the attached chat.
+- The choice applies to sends and drafts from this view, including the
+  app's own controls. It resets on reload. If a chat closes, choose again.
+
+Only the selected chat receives the message. Its model, history and
+=gptel-confirm-tool-calls= setting apply. With =auto= or =t=, Emacs asks
+before sending or adding to a draft. With =nil=, it skips those prompts.
+Accepting a single batch of tool calls leaves the setting unchanged.
+
+Choosing a different chat keeps the app attached to its original owner.
+For that request the selected chat can inspect this app, take a screenshot,
+invoke its browser controls and change shared state. Those edits are visible
+to everyone using the app. The request cannot change the app's source,
+invoke Emacs actions or access other canvases through the Canvas tool.
+Send again from the app for another turn, or attach it for ongoing access
+from the chat. The Runner dashboard and isolated previews have separate
+controls.
+
 * Ask about the current view
 
 With the view open, ask “Can you take a screenshot and explain why these
@@ -103,8 +131,8 @@ request identifies the attached whiteboard, even if you have yet to save
 it. With several boards in one chat, open or focus the one you want to
 use. The agent can check the current board with =list= and inspect its
 marks and actions before drawing. Keep the view open while you work.
-For a saved board opened standalone, run =M-x gptel-agent-canvas-attach=
-in the intended chat first.
+For a standalone board, ask from the chat bar or run
+=M-x gptel-agent-canvas-attach= to continue directly from the chat.
 
 [[file:canvas-whiteboard.png]]
 
@@ -114,12 +142,11 @@ only when useful by checking =Cropped PNG= first. Return to the draft with
 =M-x gptel-agent-draft=. To add text from a file, select a region there
 and run =M-x gptel-agent-add-to-draft= for the same chat.
 
-Use =Ask agent= on the board to start a request in the owning chat.
+Use =Ask agent= on the board to start a request in the selected chat.
 Optionally check =Send image= for a PNG of the whole board with a vision-capable
-model. An image is sent only for that request. When =gptel-confirm-tool-calls=
-is =auto= or =t=, Emacs shows the message, destination, model and any
-attachment size for approval. Setting it to =nil= in the receiving chat
-skips the send and draft confirmation prompts. A busy chat or
+model. An image is sent only for that request. When confirmation is enabled,
+Emacs shows the message, destination, model and any attachment size for
+approval. A busy chat or
 unsent draft in Emacs blocks submission. You can start typing a follow-up
 on the board while Emacs waits for confirmation. The answer can come back
 as text on the board or as changes to the drawing. See the [[file:whiteboard.org][whiteboard
@@ -165,8 +192,9 @@ and explicitly select the data and actions to expose.
 * Reopen a saved app
 
 Run =M-x gptel-canvas-open-saved= to use a saved app on its own. Drawing
-and other local controls work without a chat. To use =Ask agent=, run
-=M-x gptel-agent-canvas-attach= in the destination chat. This enables
+and other local controls work without a chat. Use the chat bar for a
+question or draft. For ongoing access from the destination chat, run
+=M-x gptel-agent-canvas-attach= there. This enables
 Canvas there if needed, subject to the setup above.
 
 Each app has one live instance per Emacs session. Opening a live app
@@ -189,7 +217,7 @@ For chat integrations, =(gptel-agent-canvas-reference id)= returns only
 if missing or active under another owner. Looking it up never runs the app.
 Call =(gptel-agent-canvas-visit id display)= from the chat on an explicit
 user action. It checks access again. A closed saved app opens standalone.
-Use =gptel-agent-canvas-attach= to grant chat access.
+Use =gptel-agent-canvas-attach= to grant ongoing chat access.
 
 | Command | Effect |
 |---------+--------|
@@ -350,12 +378,14 @@ Action names belong to the app and can change after a reload.
   await gptel.state.patch(state => ({count: (state.count ?? 0) + 1}))
   #+end_src
 - Use =await gptel.call(name, args)= for registered actions or authorized
-  Emacs operations. Reserve =chat.= and =runner.= for the host. A
-  =chat.send= response confirms submission. Ask the agent to patch a
-  result field or invoke an action when the work is done. If
-  =gptel.chatAvailable= is false, hide the chat controls and explain how
-  to attach the app in Emacs. Local controls should still work.
-- With [[file:drafts.org][draft support]] loaded or autoloaded, a chat-owned app can offer
+  Emacs operations. Reserve =chat.= and =runner.= for the host. The host
+  supplies the chat picker and a general composer. For app-specific
+  questions, call =chat.send= or =chat.draft= directly from the user's
+  click or Enter handler. The host supplies the destination. Hide these
+  controls when =gptel.chatAvailable= is false. Keep local controls working.
+  A =chat.send= response confirms submission. Ask the agent to patch a
+  result field or invoke an action when the work is done.
+- With [[file:drafts.org][draft support]] loaded or autoloaded, an app can offer
   =await gptel.call("chat.draft", {message, revision: gptel.state.revision})=.
   Describe the selection in =message= (up to 4,096 characters). This
   action never submits a request.

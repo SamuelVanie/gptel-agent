@@ -18,6 +18,8 @@ builds on [[https://github.com/karthink/gptel-agent][karthink's gptel-agent]] fo
   Type or complete =/use-canvas= to operate an app or draw on the whiteboard.
   Try “Use the whiteboard to sketch a triangle.” Reopen a saved app with
   =M-x gptel-canvas-open-saved= or attach it to a chat with =M-x gptel-agent-canvas-attach=.
+  Use the chat bar below an app to choose a discussion for a question or draft.
+  With a vision model, you can ask the agent to look at the current view.
 - Pin a project, search messages and reopen a saved app with
   =M-x gptel-agent-sessions=. Sessions support autosave and automatic titles.
 

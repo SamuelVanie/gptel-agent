@@ -39,8 +39,8 @@ stay with the original board.
 * Review a selection in Emacs
 
 Use *Add to draft* with 1–20 selected marks. Emacs checks their IDs
-against the revision you saw. It shows a preview with a bounded summary
-of those marks. Review it before adding it to the [[file:drafts.org][editable draft]].
+against the revision you saw. With confirmation enabled, review a
+summary of those marks before adding it to the [[file:drafts.org][editable draft]].
 You can do this while your chat is busy. Nothing goes to the model until
 you send it.
 
@@ -53,9 +53,11 @@ To request the selection from Emacs, use =C-u M-x gptel-agent-add-to-draft=.
 Choose the owning chat and board. When more than one view is open, use
 *Add to draft* in the view showing your selection.
 
-*Ask agent* submits the question using the chat's confirmation setting.
-Its *Send image* option includes the entire saved drawing. A
-standalone board needs an attached chat for either handoff.
+Use the chat bar below the board to choose where to send a question
+or draft. A standalone board prompts for a chat on first use. On an
+attached board, click the chat name to switch without moving the board.
+*Ask agent* uses the selected chat's confirmation setting. Its
+*Send image* option includes the entire saved drawing.
 
 * Drawing controls
 

@@ -308,7 +308,11 @@
             (let* ((standalone (gptel-canvas-open-saved id))
                    (load-data (gptel-canvas--api id (gptel-canvas-secret standalone)
                                                  '((method . "load")))))
-              (should (eq :false (alist-get 'chatAvailable load-data)))
+              ;; The trusted picker starts empty. No chat owns the saved app.
+              (should (eq t (alist-get 'chatAvailable load-data)))
+              (should (zerop (hash-table-count (alist-get 'chat load-data))))
+              (should-not (gptel-canvas-owner standalone))
+              (should-not (gptel-canvas--actions standalone))
               (should (equal (gptel-canvas-state standalone) state))
               (gptel-canvas-save standalone)
               (should (equal (gptel-canvas-versions id) '(2 1)))

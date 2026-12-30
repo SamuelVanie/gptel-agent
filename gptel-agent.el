@@ -113,6 +113,10 @@
 (autoload 'gptel-agent-canvas-whiteboard "gptel-agent-canvas" nil t)
 (autoload 'gptel-agent-canvas-attach-runner "gptel-agent-canvas" nil t)
 (autoload 'gptel-agent-canvas-connect-runner "gptel-agent-canvas" nil t)
+(autoload 'gptel-agent-canvas--host-chat "gptel-agent-canvas-chat")
+(defvar gptel-canvas-chat-function)
+(with-eval-after-load 'gptel-canvas
+  (setq gptel-canvas-chat-function #'gptel-agent-canvas--host-chat))
 (autoload 'gptel-agent-add-to-draft "gptel-agent-draft" nil t)
 (autoload 'gptel-agent-draft "gptel-agent-draft" nil t)
 (autoload 'gptel-agent-draft-send "gptel-agent-draft" nil t)

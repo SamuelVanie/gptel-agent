@@ -58,6 +58,10 @@
 (defvar-local gptel-canvas--inspected nil)
 (defvar gptel-canvas-save-hook nil
   "Functions called with the app after an explicit save or restore.")
+(defvar gptel-canvas-chat-function nil
+  "Optional trusted host handler for choosing and addressing a chat.
+Called with APP, METHOD and DATA.  On load return a chat configuration
+or nil to leave the app's original capabilities unchanged.")
 (defconst gptel-canvas--max-bytes (* 1024 1024))
 
 (defun gptel-canvas-available-p ()
@@ -664,15 +668,25 @@ Show the response in a read-only buffer.  Do not retry failed actions."
             method (alist-get 'method data)))
     (cond
      ((equal method "load")
-      (append (gptel-canvas--snapshot app)
-              (list (cons 'title (gptel-canvas-title app))
-                    (cons 'html (gptel-canvas-html app))
-                    (cons 'chatAvailable (if (assoc "chat.send" (gptel-canvas-actions app))
-                                             t :false))
-                    (cons 'version (gptel-canvas-version app)))))
+      (let ((chat (and gptel-canvas-chat-function
+                       (funcall gptel-canvas-chat-function app method data))))
+        (append (gptel-canvas--snapshot app)
+                (when chat (list (cons 'chat chat)))
+                (list (cons 'title (gptel-canvas-title app))
+                      (cons 'html (gptel-canvas-html app))
+                      (cons 'chatAvailable (if (or chat (assoc "chat.send" (gptel-canvas-actions app)))
+                                               t :false))
+                      (cons 'version (gptel-canvas-version app))))))
      ((not (equal (alist-get 'version data) (gptel-canvas-version app)))
       (if (equal method "poll") '((reload . t))
         (user-error "This version of the canvas has expired")))
+     ((member method '("chooseChat" "chat"))
+      ;; Only the outer host can choose a destination.  It is never a
+      ;; registered app action or part of the untrusted argument object.
+      (unless gptel-canvas-chat-function (user-error "Chat unavailable"))
+      (when gptel-canvas--calling (user-error "Another canvas action is in progress"))
+      (let ((gptel-canvas--calling t))
+        (funcall gptel-canvas-chat-function app method data)))
      ((equal method "call")
       (gptel-canvas--call app (alist-get 'name data) (alist-get 'args data)))
      ((equal method "patch")

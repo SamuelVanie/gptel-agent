@@ -248,9 +248,13 @@ function renderInk(ctx, item) {
 
 ## Connect to the conversation only when useful
 
-Keep the app functional standalone. When `gptel.chatAvailable` is false,
-hide chat controls. Use host calls only after an explicit user gesture.
-Never send on load, during render, from an agent action or in a retry loop.
+The host provides a chat picker and an Ask agent composer, including on
+standalone apps with chat enabled. Leave the destination to the user and
+host. Add app-specific controls only when they help, such as asking about
+a selection. Keep the app functional when `gptel.chatAvailable` is false
+and hide those controls. Make one chat call directly in the user's click
+or Enter handler. Never send on load, during render, from an agent action
+or in a retry loop.
 
 - For review in Emacs, offer `await gptel.call("chat.draft", {message, revision: gptel.state.revision})`.
   Describe the user's selection in `message` (up to 4,096 characters).

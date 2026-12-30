@@ -380,9 +380,10 @@ function render() {
 // different view's work, or an unattributed mark on a restored board.
 const historyByAuthor = {user:{done:[],undone:[]},agent:{done:[],undone:[]}};
 const rejected = [];
-let pending = Promise.resolve();
+let pending = Promise.resolve(), pendingChanges = 0;
 function enqueue(change) {
-  const run = pending.then(change);
+  pendingChanges++;
+  const run = pending.then(change).finally(()=>{ pendingChanges--; });
   pending = run.catch(()=>{});
   return run;
 }
@@ -821,10 +822,12 @@ $("form").onsubmit = async event=>{
   event.preventDefault();
   const input = $("form input"), button = $("form button"), image = $("#image");
   if (button.disabled || gptel.chatAvailable===false) return;
+  // A chat call needs the current gesture. Waiting for an edit to cross
+  // the bridge would lose that gesture and could change the attached PNG.
+  if (pendingChanges) return status("Saving changes. Please send again when the board is ready.");
   const draft = input.value, attach = image.checked;
   button.disabled = true;
   try {
-    await pending;
     status("Sending to Emacs…");
     const message = "Inspect this drawing with board.inspect. Reply via the answer state key. For handwriting use board.handwrite with x, y, text and optional size and color. For custom pen strokes use board.ink with paths. Reserve board.label for typed text.\n"+draft;
     const request = {message};

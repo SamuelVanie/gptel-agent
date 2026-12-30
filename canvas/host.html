@@ -6,8 +6,29 @@
 <title>Connecting to Emacs</title>
 <style>
   :root { color-scheme: light dark; font: 14px/1.5 system-ui,sans-serif }
-  body { margin: 0 }
-  iframe { border: 0; width: 100%; height: 100vh; height: 100dvh; display: block }
+  body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column }
+  iframe { border: 0; width: 100%; flex: 1; min-height: 0 }
+  [hidden] { display: none !important }
+  #chat { flex: none; max-height: 70%; overflow: auto; padding: 6px 10px;
+          border-top: 1px solid ButtonBorder; font-size: 13px; background: Canvas }
+  #chatBar, #composer { display: flex; gap: 6px; align-items: center }
+  #chat button { display: flex; align-items: center; gap: 6px; min-height: 32px;
+                 border: 1px solid transparent; border-radius: 7px; padding: 4px 10px;
+                 font: inherit; font-weight: 550; white-space: nowrap; cursor: pointer;
+                 color: CanvasText; background: ButtonFace }
+  #chat button:hover:enabled { border-color: GrayText }
+  #chat button:disabled { opacity: .55; cursor: default }
+  #chat :focus-visible { outline: 2px solid Highlight; outline-offset: 1px }
+  #chat svg { width: 16px; height: 16px; fill: none; stroke: currentColor;
+              stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none }
+  #chat #destination { min-width: 0; background: transparent; padding-inline: 5px }
+  #destination span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  #chat #ask { margin-left: auto }
+  #chat #send { background: CanvasText; color: Canvas }
+  #composer { padding-top: 6px; flex-wrap: wrap; justify-content: flex-end }
+  #question { flex: 1 1 230px; min-width: 0; resize: vertical; font: inherit; padding: 6px 9px;
+              border-radius: 7px; border: 1px solid GrayText; max-height: 35vh }
+  #feedback:not(:empty) { padding: 4px 5px 0; overflow-wrap: anywhere }
   output { position: fixed; bottom: 1em; left: 1em; right: 1em; margin: auto;
            width: fit-content; box-sizing: border-box; max-width: calc(100% - 2em);
            overflow-wrap: anywhere; padding: 8px 14px; border-radius: 6px;
@@ -18,6 +39,25 @@
 <body>
 <!-- Allow submit events for inline JS handlers. CSP forbids form navigation. -->
 <iframe sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" title="Canvas"></iframe>
+<footer id="chat" aria-label="Canvas chat" hidden>
+  <div id="chatBar">
+    <button id="destination" title="Choose a chat in Emacs">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z"/></svg>
+      <span dir="auto"></span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+    <button id="attached" title="Use attached chat" aria-label="Use attached chat" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 4-5 5 5 5M3 9h12a6 6 0 0 1 0 12h-2"/></svg>
+    </button>
+    <button id="ask" aria-expanded="false" aria-controls="composer">Ask agent</button>
+  </div>
+  <div id="composer" hidden>
+    <textarea id="question" rows="2" maxlength="4096" aria-label="Message to agent" placeholder="Ask about this canvas…"></textarea>
+    <button id="draft">Add to draft</button>
+    <button id="send">Send</button>
+  </div>
+  <div id="feedback" role="status"></div>
+</footer>
 <output role="status">Connecting to Emacs…</output>
 <script>
 "use strict";
@@ -520,7 +560,7 @@ function install(state, revision, chatAvailable) {
   if (!key) { status.textContent = "Reopen this canvas from Emacs."; return; }
   const client = crypto.randomUUID(), actions = new Map();
   const view = history.state?.view;
-  let version, revision, port, lastError = 0, failures = 0;
+  let version, revision, port, chat, lastError = 0, failures = 0;
   async function request(method, fields={}) {
     const response = await fetch("/api/" + id, {
       method:"POST", credentials:"omit", cache:"no-store", redirect:"error",
@@ -536,6 +576,79 @@ function install(state, revision, chatAvailable) {
       revision = snapshot.revision;
       port.postMessage({type:"state", revision, state:snapshot.state});
     }
+  }
+  // The destination belongs to this view. Neither the chat label nor the
+  // routing token crosses the message port, even when Emacs reports an error.
+  function setupChat(owner) {
+    const $ = id => document.getElementById(id);
+    const destination = $("destination"), attached = $("attached"), feedback = $("feedback");
+    const ask = $("ask"), composer = $("composer"), question = $("question");
+    const send = $("send"), draft = $("draft");
+    let current, busy = false, edits = 0;
+    function select(choice) {
+      current = choice;
+      destination.querySelector("span").textContent = choice.label || "Choose chat…";
+      destination.title = choice.label ? "Change chat · " + choice.label : "Choose a chat in Emacs";
+      attached.hidden = !owner.target || choice.target === owner.target;
+      feedback.textContent = "";
+    }
+    function controls() {
+      destination.disabled = attached.disabled = busy;
+      send.disabled = draft.disabled = busy || !question.value.trim();
+    }
+    async function route(name, args) {
+      if (busy) throw Error("Another chat action is in progress");
+      busy = true;
+      controls();
+      try {
+        if (!name || !current.target) {
+          feedback.textContent = "Choose a chat in Emacs…";
+          const choice = await request("chooseChat");
+          if (!choice?.target || !choice.label) throw Error("No chat selected");
+          select(choice);
+          if (!name) return;
+        }
+        const sending = name === "chat.send";
+        feedback.textContent = sending ? "Sending to Emacs…" : "Adding to draft…";
+        const result = await request("chat", {name, args, target:current.target});
+        if ((sending ? result?.submitted : result?.drafted) !== true)
+          throw Error("Check the chat in Emacs before retrying.");
+        feedback.textContent = sending ? "Sent" : "Added to draft in Emacs";
+        return sending ? {submitted:true} : {drafted:true};
+      } catch (error) {
+        feedback.textContent = error.message;
+        throw Error("Check the Canvas chat bar for details");
+      } finally {
+        busy = false;
+        controls();
+      }
+    }
+    destination.onclick = event => {
+      if (event.isTrusted) return route().catch(()=>{});
+    };
+    attached.onclick = event => {
+      if (event.isTrusted && !busy) select(owner);
+    };
+    ask.onclick = () => {
+      composer.hidden = !composer.hidden;
+      ask.setAttribute("aria-expanded", String(!composer.hidden));
+      ask.textContent = composer.hidden ? "Ask agent" : "Close";
+      if (!composer.hidden) question.focus();
+    };
+    question.oninput = () => { edits++; controls(); };
+    send.onclick = draft.onclick = async event => {
+      if (!event.isTrusted || busy || !question.value.trim()) return;
+      const before = edits;
+      try {
+        await route(event.currentTarget === send ? "chat.send" : "chat.draft", {message:question.value});
+        if (edits === before) question.value = "";
+        controls();
+      } catch { /* Leave the message intact. The chat bar already shows the error. */ }
+    };
+    select(owner);
+    controls();
+    $("chat").hidden = false;
+    return route;
   }
   async function handle({data}) {
     if (!data || typeof data !== "object") return;
@@ -567,10 +680,14 @@ function install(state, revision, chatAvailable) {
           if (data.type === "call" && /^chat\./.test(data.name) &&
               navigator.userActivation && !navigator.userActivation.isActive)
             throw Error("Chat needs a user gesture in this view");
-          const result = data.type === "call"
-            ? await request("call", {name:data.name, args:data.args})
-            : await request("patch", {revision:data.revision, patch:data.patch});
-          if (data.type === "patch") update(result);
+          let result;
+          if (data.type === "patch") {
+            result = await request("patch", {revision:data.revision, patch:data.patch});
+            update(result);
+          } else if (chat && (data.name === "chat.send" || data.name === "chat.draft")) {
+            const {message, image, ids, revision} = data.args || {};
+            result = await chat(data.name, {message, image, ids, revision});
+          } else result = await request("call", {name:data.name, args:data.args});
           port.postMessage({id:data.id, result});
           return;
         }
@@ -629,13 +746,14 @@ function install(state, revision, chatAvailable) {
     version = doc.version;
     revision = doc.revision;
     document.title = frame.title = doc.title;
+    if (doc.chat) chat = setupChat(doc.chat);
     addEventListener("message", connect);
     const serialized = JSON.stringify(JSON.stringify(doc.state)).replaceAll("<", "\\u003c");
     const restrict = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
                      "img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'";
     frame.srcdoc = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
       restrict + '"><script>(' + install.toString() + ')(JSON.parse(' + serialized + '),' +
-      revision + ',' + (doc.chatAvailable === true) + ');<\/script>' + doc.html.replace(/^\s*<!doctype\s+html\s*>/i, "");
+      revision + ',' + (!!chat || doc.chatAvailable === true) + ');<\/script>' + doc.html.replace(/^\s*<!doctype\s+html\s*>/i, "");
   } catch (error) {
     reconnect(error.message + ". Reopen the canvas from Emacs or try again.", () => location.reload());
   }

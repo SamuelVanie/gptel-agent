@@ -18,11 +18,14 @@ the start of a new message in the intended chat with tools enabled.
 2. Use `list` to find this chat's live canvases. `activeCanvas`
    identifies the current app and `activeWhiteboard` the current drawing
    board. Check again if the user switches views. Ask if still ambiguous.
-3. Keep the chosen `id` throughout the operation. For a disconnected view,
-   use `open` on that ID. A saved app opened standalone needs the user to
-   run `M-x gptel-agent-canvas-attach` in this chat. For an explicit request
-   to restore a closed saved ID, use `restore` with approval, then `open`.
-   Never substitute a new board for a specific saved app or drawing.
+3. Keep the chosen `id` throughout the operation. The app's chat bar lets
+   the user choose this chat even for a standalone app. If Canvas is
+   limited to one app for this turn, use its advertised operations and
+   ask the user to keep the view open. For ongoing access from this chat,
+   the user can run `M-x gptel-agent-canvas-attach` on a saved app.
+4. When available, use `open` on the disconnected ID. For an explicit
+   request to restore a closed saved ID, use `restore` with approval,
+   then `open`. Never substitute a new board for a specific app or drawing.
 
 ## Use the app's controls
 

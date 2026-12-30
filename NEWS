@@ -4,6 +4,12 @@
 
 ** Saved Canvas apps
 
+- Use the chat bar on standalone and attached apps to send a question or
+  draft to a chosen discussion. The receiving chat's tool confirmation
+  setting applies. Choosing a different chat shares this app for one
+  request and keeps its existing attachment.
+- The Canvas =screenshot= action gives vision models a PNG of the live
+  app viewport. Existing apps get this action automatically.
 - Type or complete =/use-canvas= to operate an app or draw on a shared
   whiteboard. Direct whiteboard requests can also prompt for access.
   The agent can open a first board and reuse it across turns, including

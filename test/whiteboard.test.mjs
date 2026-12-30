@@ -492,7 +492,28 @@ test("oversized selections stay inspectable without silently drafting the first 
   assert.deepEqual(calls,[]);
 });
 
-test("unattached boards allow selection but never call chat actions",async ()=>{
+test("a question during a pending edit stays unsent until another gesture",async ()=>{
+  const {$,call,calls,state,images} = openBoard();
+  let release;
+  const save = state.patch;
+  state.patch = patch=>new Promise(resolve=>{ release=()=>resolve(save.call(state,patch)); });
+  const edit = call("board.label",{x:100,y:100,text:"North"});
+  await settle();
+  $("form input").value = "Review this";
+  $("#image").checked = true;
+  const ask = ()=>$("form").onsubmit({preventDefault(){}});
+  await ask();
+  release();
+  await edit;
+  assert.deepEqual(calls,[]);
+  assert.equal($("form input").value,"Review this");
+  assert.equal($("#image").checked,true);
+  await ask();
+  assert.equal(calls.length,1);
+  assert.deepEqual(images[0].labels,["North"]);
+});
+
+test("boards with chat disabled allow selection but never call chat actions",async ()=>{
   const {$,call,calls} = openBoard({},false);
   await call("board.label",{x:50,y:10,text:"Offline"});
   await call("board.select",{ids:["mark-1"]});

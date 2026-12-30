@@ -20,7 +20,7 @@
 (defvar-local gptel-agent-draft--pending nil "Armed delivery for this draft.")
 
 (cl-defstruct (gptel-agent-draft--ref (:constructor gptel-agent-draft--reference))
-  text latest png)
+  text latest png guest)
 
 (defun gptel-agent-draft--chat-p (buffer)
   "Whether BUFFER accepts user drafts."
@@ -178,12 +178,15 @@
                                  (or (not file) (verify-visited-file-modtime (current-buffer))))))
                  (gptel-agent-draft--quote a b))))))
 
-(defun gptel-agent-draft--owner (app)
-  "Validate APP and return its current owner."
-  (let ((owner (gptel-canvas-owner app)))
+(defun gptel-agent-draft--owner (app &optional guest)
+  "Validate APP and return its owner or the explicitly chosen GUEST chat."
+  (let ((owner (if guest (gptel-agent-canvas--grant-owner guest) (gptel-canvas-owner app))))
     (unless (and (gptel-agent-draft--chat-p owner)
                  (eq app (gptel-canvas-get (gptel-canvas-id app)))
-                 (with-current-buffer owner (gptel-agent-canvas--current)))
+                 (if guest
+                     (and (eq app (gptel-agent-canvas--grant-guest guest))
+                          (gptel-agent-canvas--active-p guest))
+                   (with-current-buffer owner (gptel-agent-canvas--current))))
       (user-error "Canvas is no longer attached to this interactive chat"))
     owner))
 
@@ -246,9 +249,9 @@
                                           (seq-every-p #'numberp point))
                                 collect point)))))))))
 
-(defun gptel-agent-draft--snapshot (app owner ids message)
-  "Render APP's MESSAGE and only selected IDS, checking OWNER."
-  (unless (eq owner (gptel-agent-draft--owner app)) (user-error "Canvas changed owner"))
+(defun gptel-agent-draft--snapshot (app owner ids message &optional guest)
+  "Render APP's MESSAGE and only selected IDS, checking OWNER or GUEST."
+  (unless (eq owner (gptel-agent-draft--owner app guest)) (user-error "Canvas changed owner"))
   (let* ((marks (alist-get 'marks (gptel-canvas-state app)))
          (data (when ids
                  ;; json-serialize can return UTF-8 bytes instead of decoded text.
@@ -264,8 +267,8 @@
               (concat "\n> " (replace-regexp-in-string
                               "\n" "\n> " (gptel-agent-canvas--literal message) t t))))))
 
-(defun gptel-agent-draft--canvas-ref (app ids revision message)
-  "Bind IDS and MESSAGE to APP's current REVISION."
+(defun gptel-agent-draft--canvas-ref (app ids revision message &optional guest)
+  "Bind IDS and MESSAGE to APP's current REVISION and optional GUEST."
   (when (and revision (not (equal revision (gptel-canvas-revision app))))
     (user-error "Canvas changed, select again"))
   (unless (and (or (null ids) (vectorp ids)) (<= (length ids) 20)
@@ -274,10 +277,10 @@
                (stringp message) (<= (length message) 4096)
                (or (> (length ids) 0) (not (string-blank-p message))))
     (user-error "Provide a message or up to 20 selected IDs with a revision"))
-  (let* ((owner (gptel-agent-draft--owner app))
+  (let* ((owner (gptel-agent-draft--owner app guest))
          (selected (delete-dups (append ids nil)))
-         (reader (lambda () (gptel-agent-draft--snapshot app owner selected message))))
-    (gptel-agent-draft--reference :text (funcall reader) :latest reader)))
+         (reader (lambda () (gptel-agent-draft--snapshot app owner selected message guest))))
+    (gptel-agent-draft--reference :text (funcall reader) :latest reader :guest guest)))
 
 (defun gptel-agent-draft--board (chat)
   "Read selected marks from an open board owned by CHAT."
@@ -324,15 +327,15 @@ a live whiteboard belonging to the chosen chat."
       (gptel-agent-draft--board chat))))
 
 ;;;###autoload
-(defun gptel-agent-draft-from-canvas (app args)
-  "Add APP's ARGS to the draft under the chat's confirmation policy."
+(defun gptel-agent-draft-from-canvas (app args &optional guest)
+  "Add APP's ARGS to the owner or GUEST draft under its confirmation policy."
   (when (active-minibuffer-window) (user-error "Finish the minibuffer first"))
-  (unless (eq (gptel-agent-draft--owner app) (current-buffer)) (user-error "Wrong chat"))
+  (unless (eq (gptel-agent-draft--owner app guest) (current-buffer)) (user-error "Wrong chat"))
   (let* ((owner (current-buffer))
          (grant (gptel-agent-canvas--current))
          (ids (alist-get 'ids args))
          (ref (gptel-agent-draft--canvas-ref
-               app ids (alist-get 'revision args) (alist-get 'message args)))
+               app ids (alist-get 'revision args) (alist-get 'message args) guest))
          (image (alist-get 'image args))
          (png (when image
                 (unless (> (length ids) 0) (user-error "Select marks to attach a crop"))
@@ -434,6 +437,14 @@ a live whiteboard belonging to the chosen chat."
   "Start a single request for the exact reviewed STAMP."
   (let ((draft (current-buffer))
         (text (buffer-substring-no-properties (point-min) (point-max)))
+        ;; Only a live, unchanged reference grants one turn in its app.
+        ;; Older references remain ordinary quotes in a combined draft.
+        (guest (cl-loop for ref in gptel-agent-draft--refs
+                        for latest in (cadr stamp)
+                        when (and (gptel-agent-draft--ref-guest ref)
+                                  (equal latest (gptel-agent-draft--ref-text ref)))
+                        collect (gptel-agent-draft--ref-guest ref) into guests
+                        finally return (car (last guests))))
         (png (cl-some #'gptel-agent-draft--ref-png gptel-agent-draft--refs)))
     (when png
       (unless (yes-or-no-p (format "Send the attached PNG (%d bytes) with this message to %s? "
@@ -445,7 +456,7 @@ a live whiteboard belonging to the chosen chat."
     (with-current-buffer gptel-agent-draft--chat
       (gptel-agent-draft--idle)
       (gptel-agent-canvas--submit
-       text (gptel-agent-canvas--current) png
+       text (or guest (gptel-agent-canvas--current)) png
        (lambda ()
          (when (buffer-live-p draft)
            (with-current-buffer draft (gptel-agent-draft--release (car stamp)))))))))

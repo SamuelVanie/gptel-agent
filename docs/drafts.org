@@ -64,9 +64,14 @@ disk, review the visiting buffer against disk before refreshing the quote.
 
 * Refer to selected marks
 
-Select up to 20 marks in an attached [[file:canvas.org][whiteboard]].  Use the board's
-Add to draft action or =C-u M-x gptel-agent-add-to-draft= in Emacs.
-The latter asks for a chat and one of its open boards.  The board view
+Select up to 20 marks in a [[file:canvas.org][whiteboard]].  The board's Add to draft uses
+the chat selected in the bar below the board.  You can choose a chat
+even on a standalone board.  When you send, the most recent unchanged
+reference from a board shared this way gives the agent access to that
+board for the request.  Earlier references remain quoted text.
+
+In Emacs, =C-u M-x gptel-agent-add-to-draft= asks for a chat and
+one of its attached boards.  The board view
 that handles the inspection supplies the selection.  With multiple
 views, use Add to draft in the view showing the intended marks.
 
