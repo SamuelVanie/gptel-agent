@@ -20,6 +20,9 @@
 (require 'gptel-canvas-http)
 
 (declare-function xwidget-webkit-browse-url "xwidget" (url &optional new-session))
+(declare-function xwidget-webkit-goto-uri "xwidget.c" (xwidget uri))
+(declare-function xwidget-at "xwidget" (pos))
+(defvar xwidget-webkit-buffer-name-format)
 
 (defgroup gptel-canvas nil
   "Browser applications backed by Emacs."
@@ -39,7 +42,7 @@
 
 (cl-defstruct (gptel-canvas (:constructor gptel-canvas--make))
   id title html owner actions extra secret state saved-file saved-stamp
-  (revision 0) (version 1) browser-actions last-seen client errors requests)
+  (revision 0) (version 1) browser-actions last-seen client errors requests views)
 
 (cl-defstruct (gptel-canvas--request (:constructor gptel-canvas--request-create))
   id action args callback live-p delivered timer)
@@ -47,6 +50,9 @@
 (defvar gptel-canvas--apps (make-hash-table :test #'equal))
 (defvar gptel-canvas--sequence 0)
 (defvar gptel-canvas--calling nil)
+(defvar-local gptel-canvas--view-id nil)
+(defvar-local gptel-canvas--view-seen nil)
+(defvar-local gptel-canvas--origin nil)
 (defvar gptel-canvas-save-hook nil
   "Functions called with the app after an explicit save or restore.")
 (defconst gptel-canvas--max-bytes (* 1024 1024))
@@ -208,20 +214,86 @@ Fail without changing APP if OLD is absent or ambiguous.  Like
           (gptel-canvas-http-start gptel-canvas--host-file #'gptel-canvas--api)
           (gptel-canvas-id app) (gptel-canvas-secret app)))
 
+(defun gptel-canvas--webkit-p ()
+  "Whether a WebKit view can be created on the selected frame."
+  (and (display-graphic-p) (featurep 'xwidget-internal) (require 'xwidget nil t)))
+
+(defun gptel-canvas--views (app)
+  "Return APP's surviving embedded view buffers, newest first."
+  (setf (gptel-canvas-views app)
+        (seq-filter (lambda (buffer)
+                      (and (buffer-live-p buffer)
+                           (buffer-local-value 'gptel-canvas--view-id buffer)))
+                    (gptel-canvas-views app))))
+
+(defun gptel-canvas--start-view (app)
+  "Launch APP in a fresh WebKit buffer in the selected window."
+  ;; WebKit inserts its initial URL into the buffer, invisibly.  Navigate
+  ;; only after creation, and avoid user formats that include the URI.
+  (let ((source (current-buffer)))
+    (xwidget-webkit-browse-url "about:blank" t)
+    (when (eq source (current-buffer)) (error "No new WebKit buffer"))
+    (setq-local xwidget-webkit-buffer-name-format "*Canvas: %T*"
+                gptel-canvas--view-id (number-to-string (cl-incf gptel-canvas--sequence))
+                gptel-canvas--view-seen (float-time))
+    (use-local-map (copy-keymap (current-local-map)))
+    (local-set-key (kbd "C-c r") #'gptel-canvas-return)
+    (xwidget-webkit-goto-uri
+     (xwidget-at (point-min)) (concat (gptel-canvas-url app) "." gptel-canvas--view-id))
+    (push (current-buffer) (gptel-canvas-views app))))
+
+(defun gptel-canvas--beside (app new-view)
+  "Display APP beside the selected window, optionally forcing NEW-VIEW."
+  (unless (gptel-canvas--webkit-p)
+    (user-error "WebKit unavailable here. Use M-x gptel-canvas-open-externally"))
+  (let* ((origin (selected-window))
+         (source (window-buffer origin))
+         (switch-to-buffer-obey-display-actions nil)
+         (views (unless new-view (gptel-canvas--views app)))
+         (view (or (seq-find #'get-buffer-window views) (car views)))
+         (visible (and view (get-buffer-window view)))
+         (target (or visible (ignore-errors (split-window-right))
+                     (ignore-errors (split-window-below))
+                     (user-error "Enlarge the frame or use gptel-canvas-open-externally")))
+         success)
+    (unwind-protect
+        (with-selected-window target
+          (cond
+           ;; A different, healthy tab can mask this view going offline.
+           ;; Preserve the stale buffer and any unsent input it holds.
+           ((or (not view)
+                (>= (- (float-time) (buffer-local-value 'gptel-canvas--view-seen view)) 10))
+            (condition-case nil
+                (gptel-canvas--start-view app)
+              (error (user-error "Could not open Canvas in WebKit. Try gptel-canvas-open-externally"))))
+           ((not visible) (switch-to-buffer view)))
+          (unless (eq target origin)
+            (setq-local gptel-canvas--origin (cons origin source)))
+          (setq success t))
+      (when (and (not success) (window-live-p target))
+        (if visible (set-window-buffer target view) (delete-window target))))))
+
 ;;;###autoload
-(defun gptel-canvas-open (app &optional display)
+(defun gptel-canvas-return ()
+  "Return from a WebKit canvas to the window that opened it."
+  (interactive)
+  (let ((window (car gptel-canvas--origin))
+        (buffer (cdr gptel-canvas--origin)))
+    (cond
+     ((not (buffer-live-p buffer)) (user-error "No live originating buffer"))
+     ((and (window-live-p window) (eq (window-buffer window) buffer))
+      (select-window window))
+     (t (pop-to-buffer buffer)))))
+
+;;;###autoload
+(defun gptel-canvas-open (app &optional display new-view)
   "Open APP using DISPLAY, either `browser' or `xwidget'.
-By default use `gptel-canvas-display'."
-  (interactive (list (gptel-canvas--choose)))
+By default use `gptel-canvas-display'.  Reuse an embedded view unless
+NEW-VIEW (interactively, a prefix argument) is non-nil.  Return APP's ID."
+  (interactive (list (gptel-canvas--choose) nil current-prefix-arg))
   (gptel-canvas--check app)
   (pcase (or display gptel-canvas-display)
-    ('xwidget
-     (unless (and (display-graphic-p) (featurep 'xwidget-internal)
-                  (require 'xwidget nil t))
-       (user-error "WebKit unavailable here. Set gptel-canvas-display to browser"))
-     (condition-case nil
-         (xwidget-webkit-browse-url (gptel-canvas-url app) t)
-       (error (user-error "Could not open Canvas in WebKit"))))
+    ('xwidget (gptel-canvas--beside app new-view))
     ('browser
      ;; A browser error can contain the private launch URL.  Do not pass
      ;; it through a tool callback or include it in a chat transcript.
@@ -230,6 +302,24 @@ By default use `gptel-canvas-display'."
        (error (user-error "Could not open Canvas in the external browser"))))
     (_ (user-error "Unknown Canvas display")))
   (gptel-canvas-id app))
+
+;;;###autoload
+(defun gptel-canvas-open-beside (app &optional new-view)
+  "Open APP beside the current window, reusing WebKit unless NEW-VIEW."
+  (interactive (list (gptel-canvas--choose) current-prefix-arg))
+  (gptel-canvas-open app 'xwidget new-view))
+
+;;;###autoload
+(defun gptel-canvas-open-externally (app)
+  "Open APP in the external browser without changing the display default."
+  (interactive (list (gptel-canvas--choose)))
+  (gptel-canvas-open app 'browser))
+
+;;;###autoload
+(defun gptel-canvas-new-view (app)
+  "Open another view of APP using `gptel-canvas-display'."
+  (interactive (list (gptel-canvas--choose)))
+  (gptel-canvas-open app nil t))
 
 (defun gptel-canvas-whiteboard (owner actions)
   "Create a drawing board for OWNER with the supplied host ACTIONS."
@@ -356,6 +446,12 @@ Once delivered, the action cannot be recalled or automatically retried."
                            (stringp description) (<= (length description) 1024))))
                   actions))
       (user-error "Invalid client or action descriptions"))
+    (when-let* ((view (alist-get 'view data))
+                ((stringp view))
+                (buffer (seq-find (lambda (b)
+                                    (equal view (buffer-local-value 'gptel-canvas--view-id b)))
+                                  (gptel-canvas--views app))))
+      (with-current-buffer buffer (setq gptel-canvas--view-seen (float-time))))
     (when (or (eq t (alist-get 'active data))
               (not (gptel-canvas--online-p app))
               (equal client (gptel-canvas-client app)))
@@ -583,7 +679,7 @@ browser credentials and chat content are never part of a checkpoint."
 ;;;###autoload
 (defun gptel-canvas-open-saved (id)
   "Run a saved canvas by ID without starting a chat.
-If already active, open another view of the existing live app."
+If already active, show the existing live app."
   (interactive (list (gptel-canvas--choose-saved)))
   (let ((app (gptel-canvas-get id)))
     (when (and app (not (equal (gptel-canvas--file id) (gptel-canvas-saved-file app))))

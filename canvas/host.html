@@ -115,7 +115,7 @@ function install(state, revision, chatAvailable) {
 (async function host() {
   const frame = document.querySelector("iframe"), status = document.querySelector("output");
   addEventListener("hashchange", () => location.reload());
-  const [id, token] = location.hash.slice(1).split(".");
+  const [id, token, launchView] = location.hash.slice(1).split(".");
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(id || "")) {
     status.textContent = "Open this application from Emacs.";
     return;
@@ -123,11 +123,14 @@ function install(state, revision, chatAvailable) {
   const storage = "gptel:" + id;
   if (token) {
     sessionStorage.setItem(storage, token);
-    history.replaceState(null, "", "/#" + id);
+    // Keep an embedded view's non-secret identity across source reloads.
+    // Each document still gets its own client for action delivery.
+    history.replaceState({view:launchView}, "", "/#" + id);
   }
   const key = sessionStorage.getItem(storage);
   if (!key) { status.textContent = "Reopen this canvas from Emacs."; return; }
   const client = crypto.randomUUID(), actions = new Map();
+  const view = history.state?.view;
   let version, revision, port, lastError = 0, failures = 0;
   async function request(method, fields={}) {
     const response = await fetch("/api/" + id, {
@@ -184,7 +187,7 @@ function install(state, revision, chatAvailable) {
   async function poll() {
     try {
       const message = await request("poll", {
-        revision, active:document.hasFocus(),
+        revision, view, active:document.hasFocus(),
         actions:Array.from(actions, ([name, description])=>({name, description}))
       });
       if (message.reload) return location.reload();
@@ -198,10 +201,21 @@ function install(state, revision, chatAvailable) {
         setTimeout(poll, 500 * 2 ** (failures-1));
         return;
       }
-      status.textContent = "Disconnected from Emacs. Reopen this app from its owning session.";
+      reconnect("Disconnected from Emacs. Reopen the app from Emacs or try again.", poll);
       return;
     }
     setTimeout(poll, document.hidden ? 1600 : 550);
+  }
+  function reconnect(message, retry) {
+    status.textContent = message + " ";
+    const button = document.createElement("button");
+    button.textContent = "Retry connection";
+    button.onclick = () => {
+      button.disabled = true;
+      status.textContent = "Reconnecting to Emacs…";
+      retry();
+    };
+    status.append(button);
   }
   // Accept one port, exclusively from the new sandboxed document.
   function connect(event) {
@@ -225,7 +239,7 @@ function install(state, revision, chatAvailable) {
       restrict + '"><script>(' + install.toString() + ')(JSON.parse(' + serialized + '),' +
       revision + ',' + (doc.chatAvailable === true) + ');<\/script>' + doc.html.replace(/^\s*<!doctype\s+html\s*>/i, "");
   } catch (error) {
-    status.textContent = error.message + ". Reopen the canvas from its owning Emacs session.";
+    reconnect(error.message + ". Reopen the canvas from Emacs or try again.", () => location.reload());
   }
 })();
 </script>

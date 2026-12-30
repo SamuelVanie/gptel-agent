@@ -95,7 +95,7 @@ and other local controls work without a chat. To use =Ask agent=, run
 Canvas there if needed, subject to the setup above.
 
 Each app has one live instance per Emacs session. Opening a live app
-adds another view with the existing owner and grants. Attaching it to a
+retains its existing owner and grants. Attaching it to a
 different chat asks you to confirm the move, disconnects old views,
 revokes the previous URL and removes any extra Runner access. The old
 chat keeps a reference to the saved app.
@@ -116,7 +116,11 @@ Use =gptel-agent-canvas-attach= to grant chat access.
 
 | Command | Effect |
 |---------+--------|
-| =gptel-canvas-open= | Choose an active app and open another view. |
+| =gptel-canvas-open= | Show an active app using the configured display. |
+| =gptel-canvas-open-beside= | Show or reuse a WebKit view without leaving the draft. |
+| =gptel-canvas-return= | Return to the originating window from WebKit with =C-c r=. |
+| =gptel-canvas-open-externally= | Open in the default browser this time. |
+| =gptel-canvas-new-view= | Request a separate view using the configured display. |
 | =gptel-agent-canvas-restore= | Attach a saved app in a chat that already has Canvas enabled. |
 | =gptel-agent-canvas-detach= | Remove this chat's reference and close the app if this chat owns it. |
 | =gptel-canvas-save= | Save a generated app or whiteboard and record a version. |
@@ -165,13 +169,27 @@ restore. The state =revision= and the saved history numbers are separate.
 
 * Connected views
 
+The default display is the external browser. With WebKit, Emacs splits
+to the right or below and leaves your original window selected. Reopening
+an embedded view also works after hiding its window. Use =C-u M-x
+gptel-canvas-open-beside= for another independent WebKit view. In Lisp,
+call =(gptel-canvas-open app 'xwidget)= to reuse the view or
+=(gptel-canvas-open app 'xwidget t)= to request another one. Pass
+='browser= to open externally. The return value is the app ID.
+
 Closing a tab leaves the app in memory. Browser actions need a connected
 view. The focused tab takes precedence if several show the same app.
 Changes in shared data propagate to the other views. If the entire Emacs
 frame is hidden, WebKit can pause the JavaScript timer that checks for
 agent actions. After ten seconds without a check-in, Emacs marks the
 view offline. Show the frame again before asking the agent to operate
-the page. You can keep the dashboard beside the chat in a split window.
+the page. Wait for the app to register the desired action.
+
+Use *Retry connection* in a disconnected view to resume polling without
+repeating the last action. If the listener changed or a tab closed, reopen
+the app from Emacs. Opening beside a stale WebKit view starts a fresh
+view in its place. The older buffer remains available to recover local
+input. Closing the app with =gptel-canvas-stop= revokes all views.
 
 Runner jobs and authorized Emacs operations such as checking status
 and reading results remain available while the view is offline.

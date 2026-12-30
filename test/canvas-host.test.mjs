@@ -5,8 +5,8 @@ import {test} from "node:test";
 import {runInNewContext} from "node:vm";
 import {MessageChannel} from "node:worker_threads";
 
-const source = readFileSync(new URL("../canvas/host.html", import.meta.url), "utf8")
-  .split("<script>")[1].split("</script>")[0];
+const html = readFileSync(new URL("../canvas/host.html", import.meta.url), "utf8");
+const source = html.slice(html.indexOf("<script>")+8, html.lastIndexOf("</script>"));
 
 test("the read-only state revision follows the exact snapshot given to watchers", async t => {
   const window = {};
@@ -32,3 +32,57 @@ test("the read-only state revision follows the exact snapshot given to watchers"
   await updated;
   assert.deepEqual(snapshots, [[1,4],[2,5],[3,6]]);
 });
+
+test("reconnect polls the same embedded view without repeating a delivered action", async () => {
+  const frame = {contentWindow:{}};
+  const status = {append(button) { this.button = button; }};
+  const location = {hash:"#ink.private.17"};
+  const history = {replaceState(state, title, url) {
+    this.state = state;
+    location.hash = url.slice(1);
+  }};
+  const document = {
+    querySelector(selector) { return selector === "iframe" ? frame : status; },
+    createElement() { return {}; },
+    hasFocus() { return true; }
+  };
+  const listeners = {}, calls = [], timers = [], messages = [];
+  const fetch = async (path, options) => {
+    const request = JSON.parse(options.body);
+    calls.push(request);
+    assert.equal(options.headers["X-Canvas-Key"], "private");
+    if (calls.length === 3)
+      return {ok:false, status:400, json:async () => ({error:"offline"})};
+    const result = calls.length === 1
+      ? {version:1, title:"Ink", state:{}, revision:0, html:"<p>Ready</p>"}
+      : calls.length === 2 ? {request:{id:5, name:"draw", args:{}}} : {};
+    return {ok:true, json:async () => ({result})};
+  };
+  await runInNewContext(source, {
+    document, location, history, sessionStorage:new MapStorage(), fetch,
+    addEventListener(type, fn) { listeners[type] = fn; },
+    removeEventListener() {}, crypto:{randomUUID:() => "fresh-client"},
+    setTimeout(fn) { timers.push(fn); }
+  });
+  assert.equal(location.hash, "#ink");
+  assert.ok(!frame.srcdoc.includes("private"));
+  const port = {postMessage(message) { messages.push(message); }};
+  listeners.message({source:frame.contentWindow, origin:"null", data:"connect", ports:[port]});
+  await timers.shift()();
+  assert.equal(messages.length, 1);
+  await timers.shift()();
+  assert.equal(status.button.textContent, "Retry connection");
+  assert.equal(timers.length, 0);
+  status.button.onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(status.textContent, "");
+  assert.equal(timers.length, 1);
+  assert.deepEqual(calls.map(x => x.method), ["load","poll","poll","poll"]);
+  assert.ok(calls.slice(1).every(x => x.view === "17" && x.client === "fresh-client"));
+  assert.equal(messages.length, 1);
+});
+
+class MapStorage extends Map {
+  setItem(k,v) { this.set(k,v); }
+  getItem(k) { return this.get(k); }
+}
