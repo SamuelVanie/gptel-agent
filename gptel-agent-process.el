@@ -234,6 +234,13 @@ Return non-nil while output and completion still belong to JOB."
        (not (gptel-agent--job-send job))
        (not (gptel-agent--job-eof job))))
 
+(defun gptel-agent--process-stop-idle-timer ()
+  "Stop retention checks when the last managed process has been removed."
+  (when (and (null gptel-agent--process-registry)
+             gptel-agent--process-retention-timer)
+    (cancel-timer gptel-agent--process-retention-timer)
+    (setq gptel-agent--process-retention-timer nil)))
+
 (defun gptel-agent--process-prune (&optional reserve)
   "Expire completed jobs and make room for RESERVE new jobs, if possible."
   ;; A failed termination must retain its resource reservation and bounded
@@ -263,10 +270,7 @@ Return non-nil while output and completion still belong to JOB."
             (progn (gptel-agent--process-dispose job) (cl-decf count))
           (error (message "Could not clean up %s; retaining its quota: %s"
                           (gptel-agent--job-id job) (error-message-string err)))))))
-  (when (and (null gptel-agent--process-registry)
-             gptel-agent--process-retention-timer)
-    (cancel-timer gptel-agent--process-retention-timer)
-    (setq gptel-agent--process-retention-timer nil)))
+  (gptel-agent--process-stop-idle-timer))
 
 (defun gptel-agent--process-summary (job)
   "Return JOB's identity, status and execution context."
@@ -349,10 +353,7 @@ Failed cleanup retains its quota and bounded output filter for later retry."
               (setq gptel-agent--processes (delq job gptel-agent--processes))))
           (setf (gptel-agent--job-cleanup-pending job) nil
                 (gptel-agent--job-disposed job) t)
-          (when (and (null gptel-agent--process-registry)
-                     gptel-agent--process-retention-timer)
-            (cancel-timer gptel-agent--process-retention-timer)
-            (setq gptel-agent--process-retention-timer nil)))
+          (gptel-agent--process-stop-idle-timer))
       (setf (gptel-agent--job-disposing job) nil))))
 
 (defun gptel-agent--process-cleanup ()
@@ -363,6 +364,13 @@ Failed cleanup retains its quota and bounded output filter for later retry."
       (error (message "Could not clean up %s: %s"
                       (gptel-agent--job-id job) (error-message-string err))))))
 (put 'gptel-agent--process-cleanup 'permanent-local-hook t)
+
+(defun gptel-agent--process-check-launch (job)
+  "Reject JOB if a file handler cancelled it during startup."
+  (when (or (gptel-agent--job-disposed job)
+            (gptel-agent--job-cleanup-pending job)
+            (not (buffer-live-p (gptel-agent--job-owner job))))
+    (error "Background Bash launch was cancelled")))
 
 (defun gptel-agent--start-background-process (command)
   "Start COMMAND as a managed job and return its process object.
@@ -417,20 +425,14 @@ Use `gptel-agent--manage-process' to read output or control the job."
           (when-let* ((err (gptel-agent--job-launch-error job)))
             (error "Could not capture background Bash output: %s"
                    (error-message-string err)))
-          (when (or (gptel-agent--job-disposed job)
-                    (gptel-agent--job-cleanup-pending job)
-                    (not (buffer-live-p owner)))
-            (error "Background Bash launch was cancelled"))
+          (gptel-agent--process-check-launch job)
           ;; Managed input is UTF-8 (or literal unibyte data).  Change only
           ;; input coding, preserving the output decoder across early events.
           (let ((coding (process-coding-system process)))
             (unless (file-remote-p (gptel-agent--job-directory job))
               (set-process-coding-system process (car coding) 'no-conversion)))
           ;; file-remote-p may itself service events in a filename handler.
-          (when (or (gptel-agent--job-disposed job)
-                    (gptel-agent--job-cleanup-pending job)
-                    (not (buffer-live-p owner)))
-            (error "Background Bash launch was cancelled"))
+          (gptel-agent--process-check-launch job)
           (setq initialized t)
           process)
       (setf (gptel-agent--job-launching job) nil)
