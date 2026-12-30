@@ -20,6 +20,23 @@
            (vector (list :content "Verify" :activeForm (or active "Verifying")
                          :status (or status "in_progress")))))
 
+(ert-deftest gptel-agent-todo-toggle-finds-nearest-task-list-and-keeps-it-hidden ()
+  (gptel-agent-todo-header-test--with-chat
+    (should-error (gptel-agent-toggle-todos) :type 'user-error)
+    (gptel-agent-todo-header-test--write)
+    (let ((ov (cdr (get-char-property-and-overlay (point-min) 'gptel-agent--todos))))
+      (should (= (point) (overlay-end ov)))
+      (gptel-agent-toggle-todos)
+      (should-not (overlay-get ov 'after-string))
+      (gptel-agent-todo-header-test--write nil "Rechecking")
+      (should-not (overlay-get ov 'after-string))
+      (insert "More conversation")
+      (gptel-agent-toggle-todos)
+      (should (string-match-p "Rechecking" (overlay-get ov 'after-string)))
+      (goto-char (point-min))
+      (gptel-agent-toggle-todos)
+      (should-not (overlay-get ov 'after-string)))))
+
 (ert-deftest gptel-agent-todo-header-native-status-and-other-post-hooks-survive ()
   (gptel-agent-todo-header-test--with-chat
     (let* ((header header-line-format)

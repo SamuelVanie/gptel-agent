@@ -13,7 +13,7 @@
                 header-line-format (list nil nil gptel--header-line-info)
                 gptel--fsm-last (gptel-make-fsm :info (list :position (point-marker))))
     (gptel-agent--write-todo
-     [(:content "Verify" :activeForm "Verifying" :status "in_progress")])
+     '((:content "Verify" :activeForm "Verifying" :status "in_progress")))
     (should (string-match-p "Task: Verifying" (nth 2 header-line-format)))
     (gptel-agent--write-todo
      [(:content "Verify" :activeForm "Verifying" :status "completed")])

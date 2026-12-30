@@ -1745,26 +1745,28 @@ Leave compact and custom headers intact; the overlay still shows their tasks."
       ;; Register per request/update, independently of overlay creation.
       (plist-put info :post (cons cleanup (plist-get info :post))))))
 
+(defun gptel-agent--todo-overlay-at (position)
+  "Return the task list overlay at accessible POSITION, if any."
+  (when (>= position (point-min))
+    (cdr (get-char-property-and-overlay position 'gptel-agent--todos))))
+
 (defun gptel-agent-toggle-todos ()
-  "Toggle the display of the gptel agent todo list."
+  "Toggle the task list at point or the nearest preceding list."
   (interactive)
-  (pcase-let ((`(,prop-value . ,ov)
-               (or (get-char-property-and-overlay (point) 'gptel-agent--todos)
-                   (get-char-property-and-overlay
-                    (previous-single-char-property-change
-                     (point) 'gptel-agent--todos nil (point-min))
-                    'gptel-agent--todos))))
-    (if-let* ((fmt (overlay-get ov 'after-string)))
-        (progn (overlay-put ov 'gptel-agent--todos fmt)
-               (overlay-put ov 'after-string nil))
-      (overlay-put ov 'after-string
-                   (and (stringp prop-value) prop-value))
-      (overlay-put ov 'gptel-agent--todos t))))
+  (let ((ov (or (gptel-agent--todo-overlay-at (point))
+                (gptel-agent--todo-overlay-at (1- (point)))
+                (gptel-agent--todo-overlay-at
+                 (1- (previous-single-char-property-change
+                      (point) 'gptel-agent--todos nil (point-min)))))))
+    (unless ov (user-error "No task list at or before point"))
+    (overlay-put ov 'after-string
+                 (unless (overlay-get ov 'after-string)
+                   (overlay-get ov 'gptel-agent--todos)))))
 
 (defun gptel-agent--write-todo (todos)
   "Display a formatted task list in the buffer.
 
-TODOS is a list of plists with keys :content, :activeForm, and :status.
+TODOS is a sequence of plists with keys :content, :activeForm, and :status.
 Completed items are displayed with strikethrough and shadow face.
 At most one item should have status \"in_progress\".  Worker task lists are
 displayed in their own diagnostic buffer, independently of the parent chat."
@@ -1782,17 +1784,16 @@ displayed in their own diagnostic buffer, independently of the parent chat."
           (if run (point-min)
             (previous-single-property-change where-to 'gptel nil (point-min)))))
     (gptel-agent--todo-header-update
-     info (cl-loop for todo across todos
-                   when (equal (plist-get todo :status) "in_progress")
-                   return (plist-get todo :activeForm)))
+     info (plist-get (seq-find (lambda (todo) (equal (plist-get todo :status) "in_progress"))
+                               todos)
+                     :activeForm))
     (unless (= where-from where-to)
-      (pcase-let ((`(,_ . ,todo-ov)
-                   (get-char-property-and-overlay where-from 'gptel-agent--todos)))
+      (let* ((todo-ov (gptel-agent--todo-overlay-at where-from))
+             (hidden (and todo-ov (not (overlay-get todo-ov 'after-string)))))
         (if todo-ov
             ;; Move if reusing an old overlay and the text has changed.
             (move-overlay todo-ov where-from where-to)
           (setq todo-ov (make-overlay where-from where-to nil t))
-          (overlay-put todo-ov 'gptel-agent--todos t)
           (overlay-put todo-ov 'evaporate t)
           (overlay-put todo-ov 'priority -40)
           (overlay-put todo-ov 'keymap (define-keymap
@@ -1807,7 +1808,7 @@ displayed in their own diagnostic buffer, independently of the parent chat."
                                                'face '(:inherit shadow :strike-through t))))
                      ("in_progress"
                       (concat "● " (propertize (plist-get todo :activeForm)
-                                               'face '(:inherit bold :inherit warning))))
+                                               'face '(:inherit warning :weight bold))))
                      (_ (concat "○ " (plist-get todo :content)))))
                  todos "\n"))
                (todo-display
@@ -1815,7 +1816,7 @@ displayed in their own diagnostic buffer, independently of the parent chat."
                  (unless (= (char-before (overlay-end todo-ov)) 10) "\n")
                  gptel-agent--hrule
                  (propertize "Task list: [ "
-                             'face '(:inherit font-lock-comment-face :inherit bold))
+                             'face '(:inherit font-lock-comment-face :weight bold))
                  (save-excursion
                    (goto-char (1- (overlay-end todo-ov)))
                    (propertize (substitute-command-keys "\\[gptel-agent-toggle-todos]")
@@ -1823,7 +1824,8 @@ displayed in their own diagnostic buffer, independently of the parent chat."
                  (propertize " to toggle display ]\n" 'face 'font-lock-comment-face)
                  formatted-todos "\n"
                  gptel-agent--hrule)))
-          (overlay-put todo-ov 'after-string todo-display)))))
+          (overlay-put todo-ov 'gptel-agent--todos todo-display)
+          (unless hidden (overlay-put todo-ov 'after-string todo-display))))))
   t)
 
 ;;; Skill tool
@@ -3998,7 +4000,7 @@ ARG-VALUES contains type, description, prompt and optional continuation args."
                         'font-lock-face 'font-lock-escape-face)
             " " (propertize (prin1-to-string desc)
                             'font-lock-face
-                            '(:inherit font-lock-constant-face :inherit bold))
+                            '(:inherit font-lock-constant-face :weight bold))
             (if-let* ((id (nth 5 arg-values))
                       ((stringp id))
                       ((not (string-blank-p id))))
