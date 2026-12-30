@@ -1,0 +1,134 @@
+#+title: Canvas apps in gptel
+
+[[file:../README.org][gptel-agent]]
+
+A canvas is an independent HTML, CSS and JavaScript app. It opens in your
+browser and stays connected to the Emacs session that created it. You and
+your agent can inspect the same data and use the same named actions. Open
+as many independent apps as you need and switch between their tabs.
+
+* Enable Canvas
+
+Follow [[file:getting-started.org][the installation instructions]]. Keep =canvas/=, =agents/= and =skills/=
+beside the Lisp files when installing or rebuilding. Use an Emacs build with
+GnuTLS and a modern browser. Native Emacs canvas image support is optional.
+
+#+begin_src emacs-lisp
+(require 'gptel-agent)
+(setq gptel-agent-canvas-enabled t)
+(gptel-agent-update)
+;; Optional on a graphical Emacs build with WebKit
+;; (setq gptel-canvas-display 'xwidget)
+#+end_src
+
+The setting offers a manual skill. It does not open a port or give a
+model access. In a main gptel chat or an open, interactive managed
+discussion with tools enabled, type =/canvas= and
+accept the completion. Add a request and send the prompt. For example,
+
+#+begin_quote
+Build a board for triaging the tickets I paste below. Let me filter by
+assignee, move cards between columns and ask you to draft a response.
+Make the same filters and card moves available to you. Open the board.
+#+end_quote
+
+Alternatively run =M-x gptel-agent-canvas-enable= in the chat to grant
+the tool without inserting a skill request. A grant belongs to that
+chat. It does not pass to other chats, workers or restored sessions.
+Workers and supervised runs cannot activate Canvas.
+Use =M-x gptel-agent-canvas-disable= to withdraw the grant and close
+that chat's generated apps. Save any apps you want to keep first.
+
+* Try a drawing
+
+Run =M-x gptel-agent-canvas-whiteboard= in an enabled chat. Draw, place
+labels or undo the last mark. Ask in your chat, “Add a blue arrow pointing
+to my label.” The agent can inspect the coordinates, colors and text and
+add marks on that same board. This works even with text-only models.
+
+[[file:canvas-whiteboard.png]]
+
+Use =Ask agent= on the board to start a request in the owning chat.
+Optionally check =Send image= for a PNG snapshot with a vision-capable
+model. An image is sent only for that request. Emacs shows the message,
+destination, model and any attachment size for approval. A busy chat or
+unsent draft blocks submission. The answer can come back as text on the
+board or as changes to the drawing.
+
+* Work with Runner
+
+With [[https://github.com/SamuelVanie/gptel-runner][gptel-runner]] on =load-path=, open its independent dashboard using
+=M-x gptel-runner-show-canvas=. The dashboard works without an Agent grant.
+Pick a run in the sidebar and a step in the graph to see its output.
+
+- To work together on the dashboard, run =M-x gptel-agent-canvas-attach-runner=
+  in an enabled chat. Ask the agent to select a run and show its artifacts.
+- To let a custom app launch a workflow or display its results, run
+  =M-x gptel-agent-canvas-connect-runner= and select the app. Updating the
+  app's source revokes this additional grant.
+- Either grant exposes the session's visible jobs, runs, prompts, outputs
+  and published artifacts. Grant access only to trusted apps and chats.
+  Runner checks actions and asks you in Emacs before starting or changing
+  runs. Set =gptel-runner-canvas-workflows= to list the registered workflows
+  and named string inputs available to launch. For example,
+
+#+begin_src emacs-lisp
+(setq gptel-runner-canvas-workflows '((implement-ticket ticket title)))
+#+end_src
+
+Runner uses its normal worker and model configuration. A generated app
+does not acquire credentials for ticket trackers or code hosts. To show
+real tickets or reply to a review, use an authorized integration in Emacs
+and explicitly select the data and actions to expose.
+
+* Manage apps
+
+| Command | Effect |
+|---------+--------|
+| =gptel-canvas-open= | Choose an active app and open another view. |
+| =gptel-canvas-save= | Save a generated app's current source and data locally. |
+| =gptel-agent-canvas-restore= | Reopen a saved app in an enabled chat with fresh credentials. |
+| =gptel-canvas-stop= | Revoke one app's URL and discard its in-memory state. |
+
+Closing a tab leaves the app in memory. Browser actions need a connected
+view. The focused tab takes precedence if several show the same app.
+Changes in shared data propagate to the other views. If the entire Emacs
+frame is hidden, WebKit can pause the JavaScript timer that checks for
+agent actions. After ten seconds without a check-in, Emacs marks the
+view offline. Show the frame again before asking the agent to operate
+the page. You can keep the dashboard beside the chat in a split window.
+
+Runner jobs and authorized Emacs operations such as checking status
+and reading results remain available while the view is offline.
+Stopping the Runner dashboard leaves its jobs running.
+
+Saved files in =gptel-canvas-directory= contain plaintext HTML and JSON.
+They may include sensitive data. They exclude runtime grants, browser
+keys and chat history. Saving is explicit. Check the source and contents
+before reopening a saved app.
+
+* Build a custom interface
+
+Read the [[file:../skills/canvas/SKILL.md][manual skill]] for an example and the tool protocol. An app can
+use any layout, drawing surface or visualization it can implement in one
+self-contained document. Put CSS, JavaScript and assets inline. The app
+runs in a sandboxed frame with external fetches and form navigation blocked.
+Treat generated code as code and review it before granting access.
+
+- Register each meaningful operation with =gptel.action(name, description, fn)=.
+  Use the same handler for buttons and for agent actions. Include argument
+  names and types in the description. Return JSON-compatible values.
+- Read =gptel.state.value=, render with =gptel.state.watch(fn)= and update
+  with =await gptel.state.patch({selected: id})=. Patches replace top-level
+  keys. Reinspect after a conflict. The HTML limit is 2 MiB and the shared
+  state limit is 1 MiB. Prefer compact records and summaries.
+- Use =await gptel.call(name, args)= for registered actions or authorized
+  Emacs operations. Reserve =chat.= and =runner.= for the host. A
+  =chat.send= response confirms submission. Ask the agent to patch a
+  result field or invoke an action when the work is done.
+
+The local HTTP listener starts on first open, binds to 127.0.0.1 and
+stops when the last app is revoked. Keep launch URLs private. The host
+checks the browser origin and an app-specific key, and exposes only
+registered operations. It provides no general Elisp evaluator, shell or
+filesystem API.

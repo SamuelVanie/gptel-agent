@@ -12,6 +12,7 @@ builds on [[https://github.com/karthink/gptel-agent][karthink's gptel-agent]] fo
 - Set tool policies that control allowed calls by name and argument.
 - Let the agent start and manage separate chat threads called discussions.
 - Run Bash in the background and manage jobs with the =Process= tool.
+- Build and operate standalone [[file:docs/canvas.org][browser apps]] from a chat using the opt-in =/canvas= skill.
 - Session management with autosave, and auto generation of the discussion name.
 
 [[https://github.com/SamuelVanie/gptel-ui][gptel-ui]] is an optional reading view with foldable tool output and shortcuts
@@ -63,6 +64,7 @@ Tests for unavailable optional integrations and local servers may skip.
 
 - [[file:docs/getting-started.org][Getting started]] · Manual, Straight, and Elpaca installation, planning, and UI shortcuts.
 - [[file:docs/agents-and-skills.org][Sub-agents and skills]] · Worker configuration, delegation, and custom skills.
+- [[file:docs/canvas.org][Canvas]] · Shared drawings, custom HTML apps and the Runner dashboard.
 - [[file:docs/discussions.org][Discussions and sessions]] · Thread management, chat messages, and restoring sessions.
 - [[file:docs/workspace.org][Workspace and policies]] · Project instructions, tool permissions, and Ediff review.
 - [[file:docs/tools.org][Shell, web, and search tools]] · Background jobs, web requests, and saved output.

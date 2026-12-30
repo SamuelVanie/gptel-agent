@@ -88,6 +88,13 @@
 (declare-function gptel-org--get-topic-start "gptel-org")
 (declare-function gptel-agent--update-skill-tool "gptel-agent-tools")
 (declare-function gptel-agent--full-agent-definitions "gptel-agent-tools")
+(declare-function gptel-canvas-available-p "gptel-canvas" ())
+(autoload 'gptel-agent-canvas-enable "gptel-agent-canvas" nil t)
+(autoload 'gptel-agent-canvas-disable "gptel-agent-canvas" nil t)
+(autoload 'gptel-agent-canvas-restore "gptel-agent-canvas" nil t)
+(autoload 'gptel-agent-canvas-whiteboard "gptel-agent-canvas" nil t)
+(autoload 'gptel-agent-canvas-attach-runner "gptel-agent-canvas" nil t)
+(autoload 'gptel-agent-canvas-connect-runner "gptel-agent-canvas" nil t)
 (defvar org-inhibit-startup)
 (defvar project-prompter)
 (defvar gptel-org-branching-context)
@@ -110,6 +117,20 @@ Set user-invocable to true for main presets.  Other definitions are workers."
   (expand-file-name "skills/" (file-name-directory
                               (or load-file-name (buffer-file-name))))
   "Directory containing skills shipped with gptel-agent.")
+
+(defcustom gptel-agent-canvas-enabled nil
+  "Offer the manual /canvas completion when browser apps are available.
+Accept that completion or run `gptel-agent-canvas-enable' in an interactive
+chat to grant Canvas tools to that chat.  Loading the skill alone
+never grants tools.  See also `gptel-agent-canvas-disable'."
+  :type 'boolean
+  :group 'gptel-agent)
+
+(defun gptel-agent--canvas-available-p ()
+  "Whether the optional bundled Canvas skill can be used."
+  (and gptel-agent-canvas-enabled
+       (require 'gptel-canvas nil t)
+       (gptel-canvas-available-p)))
 
 (defcustom gptel-agent-skill-dirs
   (append '("~/.claude/skills/"
@@ -536,7 +557,8 @@ Call RECORD-PATH on directories before listing them, and on dangling links."
   "Return the current directory and skill discovery configuration."
   (list (file-name-as-directory (file-truename default-directory))
         (copy-sequence gptel-agent-skill-dirs)
-        gptel-agent--bundled-skill-dir))
+        gptel-agent--bundled-skill-dir
+        (gptel-agent--canvas-available-p)))
 
 (defun gptel-agent--ensure-skills (&optional completion)
   "Return this buffer's skills, refreshing on scope changes or repairs.
@@ -595,8 +617,11 @@ With RETRY, try even previously failed files whose versions are unchanged."
                 (push stamp failures)
               (condition-case err
                   (pcase-let ((`(,name . ,metadata) (gptel-agent--cached-read-skill-file file nil)))
-                    (setf (alist-get name skills nil nil #'string-equal)
-                          (cons (file-name-directory file) metadata)))
+                    (unless (and (equal name "canvas")
+                                 (equal dir gptel-agent--bundled-skill-dir)
+                                 (not (gptel-agent--canvas-available-p)))
+                      (setf (alist-get name skills nil nil #'string-equal)
+                            (cons (file-name-directory file) metadata))))
                 (error
                  (unless (or (member stamp gptel-agent--skill-failures) (member stamp failures))
                    (display-warning 'gptel-agent
@@ -955,6 +980,12 @@ instructions and allowed-tools are loaded only when the model calls Skill."
                   (lambda (name status)
                     (when (and (memq status '(finished sole)) (assoc name skills)
                                (equal (buffer-substring-no-properties start (point)) name))
+                      ;; Grant only on accepting our own completion.  A personal
+                      ;; skill with the same name is an ordinary manual skill.
+                      (when (and (equal name "/canvas")
+                                 (equal (cadr (assoc name skills))
+                                        (expand-file-name "canvas/" gptel-agent--bundled-skill-dir)))
+                        (gptel-agent-canvas-enable))
                       (atomic-change-group
                         (delete-region start (point))
                         (insert (format "Use the Skill tool to load %S."

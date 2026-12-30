@@ -16,6 +16,7 @@
 (require 'tabulated-list)
 
 (declare-function gptel-agent--project-preset-menu "gptel-agent")
+(declare-function gptel-agent-canvas-disable "gptel-agent-canvas" ())
 
 (defcustom gptel-agent-discussion-report-limit 16000
   "Maximum characters in a discussion report or transcript page."
@@ -1105,8 +1106,11 @@ EXTRA-TOOLS appends registered tool names or categories after the preset."
             (setq-local
                         ;; Strip parent-only closures even if a custom preset
                         ;; replaces the normal prompt transforms.
-                        gptel-tools (cl-remove "MainChat" gptel-tools
-                                               :key #'gptel-agent--builtin-tool-name :test #'equal))
+                        gptel-tools (cl-remove-if
+                                     (lambda (tool)
+                                       (member (gptel-agent--builtin-tool-name tool)
+                                               '("MainChat" "Canvas")))
+                                     gptel-tools))
             (add-hook 'kill-buffer-hook #'gptel-agent-discussion--kill nil t)
             (insert (gptel-prompt-prefix-string))
             (when worktree
@@ -1252,6 +1256,9 @@ SOURCE is `user' for direct user steering; otherwise it is the manager."
               gptel-agent-discussion--inbox nil
               gptel-agent-discussion--paused t)
         (gptel-abort (current-buffer))
+        ;; Closing retains the transcript but ends its explicit app grants.
+        (when (bound-and-true-p gptel-agent-canvas--grant)
+          (gptel-agent-canvas-disable))
         (when (timerp gptel-agent-discussion--timer)
           (cancel-timer gptel-agent-discussion--timer))
         (setq gptel-agent-discussion--timer nil)))
