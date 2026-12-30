@@ -1,6 +1,6 @@
 ---
 name: canvas
-description: Build and operate standalone browser apps together in this gptel chat.
+description: Work with interactive views, shared drawings and saved HTML apps beside this Emacs chat or in a browser.
 disable-model-invocation: true
 ---
 
@@ -13,9 +13,9 @@ Workers and host-supervised runs cannot enable Canvas.
 
 ## Build the app
 
-Design a standalone interface around the user's task. Give each independent
-app its own document and tab. Choose whatever layout, interaction and
-visualization best suit its data. Keep the primary action and current result
+Keep prose, source changes, decisions and approval in Emacs. Use a canvas
+for direct manipulation, visual comparison or exploration. Reuse an existing
+app when the user is iterating. Keep the primary action and current result
 visible in a narrow Emacs split as well as a browser. Let controls wrap,
 collapse secondary panels and confine horizontal scrolling to wide diagrams.
 Support keyboard navigation, empty and error states. Supply all CSS and
@@ -23,10 +23,9 @@ JavaScript inline.
 The sandbox provides `window.gptel`. Use no external requests, remote
 libraries, browser storage, credentials, command execution or second server.
 
-1. Use `list` to find this chat's active apps. Use `create` with a title and a complete
-   HTML document in `html`, or `read` an existing app before replacing its
-   document with `update`. All actions except list and create take the app's
-   `id`. Updating preserves shared state but revokes added Runner access.
+1. Use `list` to find this chat's active apps. For a new one use `create`
+   with a descriptive title and a complete HTML document in `html`.
+   All actions except list and create take the app's `id`.
 2. Use `open` to launch a new app. For an existing open app, update in place.
    Use `inspect` to see online status, errors, state, revision and available
    actions. Verify the app and its expected actions before claiming success.
@@ -64,6 +63,28 @@ libraries, browser storage, credentials, command execution or second server.
   });
 </script>
 ```
+
+## Revise an existing app
+
+Use the smallest operation for the requested change. For a filter, button,
+drawing or navigation request, prefer an advertised action. Change shared
+data with `patch` at the current state `revision`. For a code change, use
+`read` to obtain the HTML and live source `version`. These counters are
+independent. Refresh them after restoring or reattaching an app.
+
+For one unique, exact replacement use `edit`. Encode `data` as a JSON string.
+Substitute the real app ID, version and text in this example.
+
+```json
+{"action":"edit","id":"APP_ID","version":3,"data":"{\"old\":\"<h1>Tickets</h1>\",\"new\":\"<h1>Open tickets</h1>\"}"}
+```
+
+For a larger rewrite use `update` with the full `html` and the `version`
+you read. On a conflict, read again and reconcile the other edits. Never
+omit the version to force a stale rewrite. Both changes preserve shared
+data, reload views and revoke extra Runner access. Check that the updated
+app handles existing data, that the view reconnects and that the expected
+actions register. Do not copy launch URLs, keys or full HTML into replies.
 
 ## Collaborate
 
