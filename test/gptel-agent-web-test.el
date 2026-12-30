@@ -453,17 +453,11 @@
 
 (ert-deftest gptel-agent-web-async-worker-result-is-bounded-before-reading ()
   (gptel-agent-web-test--with-queue
-    (let ((real-make-process (symbol-function 'make-process)) results job)
-      (cl-letf (((symbol-function 'make-process)
-                 (lambda (&rest args)
-                   (let* ((command (plist-get args :command))
-                          (form (read (cadr (member "--eval" command))))
-                          (result-file (car (last form))))
-                     (apply real-make-process
-                            (plist-put args :command
-                                       (list "/bin/sh" "-c"
-                                             "printf '%30000s' x > \"$1\""
-                                             "fake-worker" result-file)))))))
+    (let (results job)
+      (cl-letf (((symbol-function 'gptel-agent-subprocess-command)
+                 (lambda (_library form &optional _executable)
+                   (list "/bin/sh" "-c" "printf '%30000s' x > \"$1\""
+                         "fake-worker" (car (last form))))))
         (setq job (gptel-agent--web-enqueue
                    (lambda (value) (push value results))
                    'youtube "https://youtu.be/test" '(:max-chars 1000)))

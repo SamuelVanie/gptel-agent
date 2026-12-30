@@ -10,6 +10,11 @@
     (should-not (locate-library library)))
   (require 'gptel-agent)
   (should (string-suffix-p ".elc" (symbol-file 'gptel-agent 'defun)))
+  ;; Worker commands must load the same compiled-only installation.
+  (dolist (worker '(gptel-agent-search-worker gptel-agent-web-worker))
+    (let ((command (gptel-agent-subprocess-command
+                    (symbol-name worker) `(unless (featurep ',worker) (kill-emacs 1)))))
+      (should (zerop (apply #'call-process (car command) nil nil nil (cdr command))))))
   ;; A source-only load path or Straight build may have no generated
   ;; autoloads.  M-x must find the entry points without starting a host.
   (dolist (command '(gptel-canvas-open gptel-canvas-open-saved

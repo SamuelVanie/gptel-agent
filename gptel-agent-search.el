@@ -7,6 +7,7 @@
 (require 'json)
 (require 'gptel)
 (require 'gptel-agent-tool-identity)
+(require 'gptel-agent-subprocess)
 (require 'gptel-agent-path)
 (require 'gptel-agent-access)
 
@@ -31,11 +32,6 @@ Callers can lower this using max_results.  Context can be cut at this limit."
   "Maximum UTF-8 protocol bytes retained during repository traversal.
 This also bounds candidate paths and metadata before sorting or searching."
   :type 'natnum :group 'gptel-agent)
-
-(defconst gptel-agent--repo-worker
-  (expand-file-name "gptel-agent-search-worker.el"
-                    (file-name-directory (or load-file-name buffer-file-name)))
-  "Standalone fallback worker shipped with this package.")
 
 (defconst gptel-agent--repo-python-walk
   "import json, os, stat, sys
@@ -170,11 +166,8 @@ emit({'status': status, 'examined': count})
 
 (defun gptel-agent--repo-stop-process (job)
   "Stop JOB's directly owned processes without invoking their sentinels."
-  (dolist (process (list (gptel-agent--repo-process job) (gptel-agent--repo-stderr-process job)))
-    (when (processp process)
-      (set-process-filter process #'ignore)
-      (set-process-sentinel process #'ignore)
-      (when (process-live-p process) (delete-process process)))))
+  (gptel-agent-subprocess-stop (gptel-agent--repo-process job))
+  (gptel-agent-subprocess-stop (gptel-agent--repo-stderr-process job)))
 
 (defun gptel-agent--repo-dispose (job)
   "Invalidate JOB, then release its processes, timers and ownership hooks."
@@ -426,16 +419,6 @@ Grep filenames end at NUL, so embedded newlines in filenames remain literal."
     (unless (processp (gptel-agent--repo-process job)) (error "Could not start search backend"))
     (process-send-eof (gptel-agent--repo-process job))))
 
-(defun gptel-agent--repo-emacs-command (job form)
-  "Return a clean batch worker invocation for JOB evaluating FORM."
-  ;; The worker starts in the C locale.  Keep its Lisp argv ASCII so Emacs
-  ;; reads Unicode patterns and filenames back as the original characters.
-  (let ((print-escape-multibyte t)
-        (print-escape-nonascii t))
-    (list (plist-get (gptel-agent--repo-backend job) :emacs) "--batch" "-Q"
-          "-l" gptel-agent--repo-worker "--eval"
-          (prin1-to-string `(let ((coding-system-for-write 'utf-8-unix)) ,form)))))
-
 (defun gptel-agent--repo-walk-directories (job directories)
   "Enumerate DIRECTORIES for JOB within the remaining entry budget.
 Guarded walkers examine one level of admitted directories in each batch."
@@ -449,8 +432,10 @@ Guarded walkers examine one level of admitted directories in each batch."
      job (if (eq (plist-get backend :walker) 'python)
              (list (plist-get backend :walk-program) "-I" "-u" "-c" gptel-agent--repo-python-walk
                    (json-encode (vector (vconcat directories) depth remaining)))
-           (gptel-agent--repo-emacs-command
-            job `(gptel-agent-search-worker-walk ',directories ,depth ,remaining))))))
+           (gptel-agent-subprocess-command
+            "gptel-agent-search-worker"
+            `(gptel-agent-search-worker-walk ',directories ,depth ,remaining)
+            (plist-get backend :emacs))))))
 
 (defun gptel-agent--repo-walk-next (job)
   "Check the next batch of JOB's child directories before listing them."
@@ -563,8 +548,11 @@ Guarded walkers examine one level of admitted directories in each batch."
       (gptel-agent--repo-launch
        job
        (if (eq (plist-get backend :name) 'emacs)
-           (gptel-agent--repo-emacs-command
-            job `(gptel-agent-search-worker-grep ,(gptel-agent--repo-regex job) ',files ,(gptel-agent--repo-context job)))
+           (gptel-agent-subprocess-command
+            "gptel-agent-search-worker"
+            `(gptel-agent-search-worker-grep ,(gptel-agent--repo-regex job)
+                                              ',files ,(gptel-agent--repo-context job))
+            (plist-get backend :emacs))
          (append (list (plist-get backend :program))
                  (if (eq (plist-get backend :name) 'rg)
                      ;; Parallel rg buffers output per file; stream one file at

@@ -10,6 +10,7 @@
 (require 'cl-lib)
 (require 'gptel)
 (require 'gptel-agent-tool-identity)
+(require 'gptel-agent-subprocess)
 (require 'eww)
 (require 'url-expand)
 
@@ -38,10 +39,6 @@ Additional calls wait in a FIFO queue.  Both Web tools share this limit."
 Oversized responses fail explicitly instead of parsing a partial document."
   :type 'natnum :group 'gptel-agent)
 
-(defconst gptel-agent--web-worker-file
-  (expand-file-name "gptel-agent-web-worker.el"
-                    (file-name-directory (or load-file-name buffer-file-name))))
-
 (cl-defstruct (gptel-agent--web-job (:constructor gptel-agent--make-web-job))
   callback source fsm cleanup kind url options directory buffer process
   stderr-process timer done max-bytes max-chars timeout check-url (redirects 0) (stderr ""))
@@ -61,12 +58,8 @@ Oversized responses fail explicitly instead of parsing a partial document."
 
 (defun gptel-agent--web-stop-process (job)
   "Stop JOB's processes without running their sentinels."
-  (dolist (process (list (gptel-agent--web-job-process job)
-                         (gptel-agent--web-job-stderr-process job)))
-    (when (processp process)
-      (set-process-filter process #'ignore)
-      (set-process-sentinel process #'ignore)
-      (when (process-live-p process) (delete-process process))))
+  (gptel-agent-subprocess-stop (gptel-agent--web-job-process job))
+  (gptel-agent-subprocess-stop (gptel-agent--web-job-stderr-process job))
   (setf (gptel-agent--web-job-process job) nil
         (gptel-agent--web-job-stderr-process job) nil))
 
@@ -196,11 +189,8 @@ Oversized responses fail explicitly instead of parsing a partial document."
     (with-temp-file job-file
       (let ((print-length nil) (print-level nil)) (prin1 data (current-buffer))))
     (gptel-agent--web-launch
-     job (list (expand-file-name invocation-name invocation-directory)
-               "-Q" "--batch" "-L" (file-name-directory gptel-agent--web-worker-file)
-               "-l" gptel-agent--web-worker-file
-               "--eval" (prin1-to-string
-                         `(gptel-agent-web-worker-run ,job-file ,result-file)))
+     job (gptel-agent-subprocess-command
+          "gptel-agent-web-worker" `(gptel-agent-web-worker-run ,job-file ,result-file))
      #'ignore
      (lambda (process _event)
        (when (memq (process-status process) '(exit signal))
