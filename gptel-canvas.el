@@ -143,9 +143,17 @@ trusted functions of (APP ARGS).  ARGS and STATE use JSON symbol alists."
                      "Canvas closed or replaced after delivery. Check state before retrying"
                    "Canvas closed or replaced"))))
 
-(defun gptel-canvas-update (app html)
-  "Replace APP's HTML, preserving data but revoking added capabilities."
+(defun gptel-canvas--check-version (app expected-version)
+  "Require the live APP to match EXPECTED-VERSION before changing source."
   (gptel-canvas--check app)
+  (unless (equal expected-version (gptel-canvas-version app))
+    (user-error "Canvas source changed. Read it again before editing")))
+
+(defun gptel-canvas-update (app html &optional expected-version)
+  "Replace APP's HTML, preserving data but revoking added capabilities.
+When EXPECTED-VERSION is supplied, reject changes to an outdated source."
+  (if expected-version (gptel-canvas--check-version app expected-version)
+    (gptel-canvas--check app))
   (gptel-canvas--validate-html html)
   (when (gptel-canvas-saved-file app)
     (gptel-canvas--persist app html (gptel-canvas-state app) 'replace))
@@ -153,6 +161,22 @@ trusted functions of (APP ARGS).  ARGS and STATE use JSON symbol alists."
   (cl-incf (gptel-canvas-version app))
   (gptel-canvas--reset app)
   (gptel-canvas-describe app))
+
+(defun gptel-canvas-replace-text (app old new expected-version)
+  "Replace one exact occurrence of OLD with NEW in APP at EXPECTED-VERSION.
+Fail without changing APP if OLD is absent or ambiguous.  Like
+`gptel-canvas-update', return the updated app description."
+  (gptel-canvas--check-version app expected-version)
+  (unless (and (stringp old) (not (string-empty-p old)) (stringp new)
+               (not (equal old new)))
+    (user-error "Supply a nonempty old string and a different new string"))
+  (let* ((html (gptel-canvas-html app))
+         (start (string-search old html)))
+    (unless (and start (not (string-search old html (1+ start))))
+      (user-error "Old text must occur exactly once in the canvas source"))
+    (gptel-canvas-update app (concat (substring html 0 start) new
+                                      (substring html (+ start (length old))))
+                         expected-version)))
 
 (defun gptel-canvas-add-actions (app actions)
   "Grant extra host ACTIONS to the current source version of APP."

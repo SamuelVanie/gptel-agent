@@ -46,6 +46,31 @@
               (should-not (string-search key (json-serialize (gptel-canvas--read id version))))))
         (delete-directory gptel-canvas-directory t)))))
 
+(ert-deftest gptel-canvas-library-source-edits-are-literal-and-atomic ()
+  (gptel-canvas-test--with-app
+    (let ((gptel-canvas-directory (make-temp-file "canvas-checked-edit" t)))
+      (unwind-protect
+          (progn
+            (gptel-canvas-update app "<p>aaa Ω.*</p>")
+            (gptel-canvas-patch app '((key . 3)))
+            (gptel-canvas-save app)
+            (gptel-canvas-add-actions app '(("runner.snapshot" . ignore)))
+            (dolist (args '(("aa" "b" 2) ("AAA" "b" 2) ("" "b" 2)
+                            ("aaa" nil 2) ("aaa" "b" nil) ("aaa" "b" 1)))
+              (should-error (apply #'gptel-canvas-replace-text app args) :type 'user-error))
+            (should-error (gptel-canvas-update app "<p>Stale</p>" 1) :type 'user-error)
+            (should (equal (gptel-canvas-versions id) '(1)))
+            (should (gptel-canvas-extra app))
+            (should (eq (gptel-canvas-version app) 2))
+            (gptel-canvas-replace-text app "Ω.*" "\\1" 2)
+            (should (equal (gptel-canvas-html app) "<p>aaa \\1</p>"))
+            (should (eq (gptel-canvas-version app) 3))
+            (should (equal (gptel-canvas-state app) '((key . 3))))
+            (should-not (gptel-canvas-extra app))
+            (should (equal (gptel-canvas-versions id) '(2 1)))
+            (should (equal (alist-get 'html (gptel-canvas--read id)) (gptel-canvas-html app))))
+        (delete-directory gptel-canvas-directory t)))))
+
 (ert-deftest gptel-canvas-library-preserves-legacy-saves-and-rejects-stale-writes ()
   (gptel-canvas-test--with-app
     (let ((gptel-canvas-directory (make-temp-file "canvas-legacy" t)))

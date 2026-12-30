@@ -86,6 +86,10 @@
           (should (eq (gptel-canvas-owner app) (current-buffer)))
           (should-error (gptel-canvas--call app "chat.send" '((message . "Busy"))) :type 'user-error)
           (gptel-agent-workers-test--tool
+           fsm "Canvas" (list :action "edit" :id id :version 1
+                              :data "{\"old\":\"Example\",\"new\":\"Revised\"}"))
+          (should (equal (gptel-canvas-html app) "<p>Revised</p>"))
+          (gptel-agent-workers-test--tool
            fsm "Canvas" (list :action "patch" :id id :revision 0 :data "{\"selection\":\"A\"}"))
           (should (equal (alist-get 'selection (gptel-canvas-state app)) "A"))
           (gptel-agent-workers-test--answer fsm "Ready")
@@ -178,7 +182,7 @@
         (gptel-agent-canvas-attach-runner)
         (should (string-match-p "published artifacts" prompt))
         (should (eq (gptel-agent-canvas--app grant "runner") dashboard))
-        (dolist (action '("save" "patch" "read" "update"))
+        (dolist (action '("save" "patch" "read" "update" "edit"))
           (should-error (gptel-agent-canvas--run grant action "runner" nil "<h1/>" "{}" 0)
                         :type 'user-error))
         (should-not (gptel-canvas-extra board))
@@ -202,6 +206,22 @@
         (should (eq dashboard (gptel-canvas-get "runner")))
         (should (eq foreign (gptel-canvas-get (gptel-canvas-id foreign))))
         (should-not (gptel-canvas-get (gptel-canvas-id board)))))))
+
+(ert-deftest gptel-agent-canvas-checked-edit-and-update ()
+  (gptel-agent-canvas-test--chat
+    (gptel-agent-canvas-enable)
+    (let* ((grant gptel-agent-canvas--grant)
+           (app (gptel-canvas-create :title "Demo" :html "<p>Ω</p>" :owner (current-buffer)))
+           (id (gptel-canvas-id app))
+           (data "{\"old\":\"Ω\",\"new\":\"Hello\"}"))
+      (should (eq 1 (alist-get 'version (gptel-agent-canvas--run grant "read" id nil nil nil nil))))
+      (should-error (gptel-agent-canvas--run grant "edit" id nil nil data nil))
+      (should (eq 2 (alist-get 'version
+                               (gptel-agent-canvas--run grant "edit" id nil nil data nil 1))))
+      (should-error (gptel-agent-canvas--run grant "update" id nil "<p>Stale</p>" nil nil 1))
+      (should (equal (gptel-canvas-html app) "<p>Hello</p>"))
+      (gptel-agent-canvas--run grant "update" id nil "<p>Good</p>" nil nil 2)
+      (should (equal (gptel-canvas-html app) "<p>Good</p>")))))
 
 (ert-deftest gptel-agent-canvas-save-restore-with-fresh-authorization ()
   (gptel-agent-canvas-test--chat

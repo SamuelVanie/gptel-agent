@@ -139,6 +139,22 @@ browser keys, permissions and the chat transcript. Review saved code before
 reopening it. If the file changed on disk, stop the app and reopen it to
 load the latest copy.
 
+** Edit source without overwriting newer work
+
+The Canvas tool's =read= returns =html= and its live source =version=.
+For a small change, use =edit= with the app ID, that =version= and =data=
+containing a JSON object encoded as a string, for example
+~{"old":"<h1>Plan</h1>","new":"<h1>Review</h1>"}~. The exact old text
+must occur once. For a full replacement, pass =html= and =version= to
+=update=. On conflict, read again and reconsider the change.
+
+In Lisp, use =(gptel-canvas-replace-text app old new expected-version)=
+or =(gptel-canvas-update app html expected-version)=. Existing two-argument
+updates still work without the version check. Both operations preserve
+shared state and revoke additional grants on success. Use the same live
+app object throughout. The live source version starts at 1 on each
+restore. The state =revision= and the saved history numbers are separate.
+
 * Connected views
 
 Closing a tab leaves the app in memory. Browser actions need a connected
