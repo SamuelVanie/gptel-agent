@@ -100,8 +100,10 @@ and run =M-x gptel-agent-add-to-draft= for the same chat.
 
 Use =Ask agent= on the board to start a request in the owning chat.
 Optionally check =Send image= for a PNG of the whole board with a vision-capable
-model. An image is sent only for that request. Emacs shows the message,
-destination, model and any attachment size for approval. A busy chat or
+model. An image is sent only for that request. When =gptel-confirm-tool-calls=
+is =auto= or =t=, Emacs shows the message, destination, model and any
+attachment size for approval. Setting it to =nil= in the receiving chat
+skips the send and draft confirmation prompts. A busy chat or
 unsent draft in Emacs blocks submission. You can start typing a follow-up
 on the board while Emacs waits for confirmation. The answer can come back
 as text on the board or as changes to the drawing. See the [[file:whiteboard.org][whiteboard
@@ -339,8 +341,8 @@ Action names belong to the app and can change after a reload.
   to attach the app in Emacs. Local controls should still work.
 - With [[file:drafts.org][draft support]] loaded or autoloaded, a chat-owned app can offer
   =await gptel.call("chat.draft", {message, revision: gptel.state.revision})=.
-  Describe the selection in =message= (up to 4,096 characters). Emacs asks
-  before adding the material to a draft. This action never submits a request.
+  Describe the selection in =message= (up to 4,096 characters). This
+  action never submits a request.
 
 ** Draw in your own app
 

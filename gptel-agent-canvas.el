@@ -363,8 +363,13 @@ start, preserving the transcript if transport already owns the request."
                (setf (gptel-agent-canvas--grant-request grant) nil))
              (when (buffer-live-p prompt) (kill-buffer prompt)))))))
 
+(defun gptel-agent-canvas--confirm-p ()
+  "Whether the destination chat requests approval for a Canvas handoff.
+Sending to a model and adding to a draft both require approval in auto mode."
+  (and gptel-confirm-tool-calls t))
+
 (defun gptel-agent-canvas--send (grant app args)
-  "Submit APP's message in ARGS to GRANT's conversation after confirmation."
+  "Submit APP's message in ARGS under GRANT's chat confirmation policy."
   (gptel-agent-canvas--check grant)
   (let ((text (alist-get 'message args)))
     (unless (and (stringp text) (not (string-blank-p text)) (<= (length text) 4096))
@@ -378,11 +383,12 @@ start, preserving the transcript if transport already owns the request."
              (version (gptel-canvas-version app))
              (image (alist-get 'image args))
              (png (and image (gptel-agent-canvas--png image))))
-        (unless (yes-or-no-p
-                 (format "Send %S%s from canvas %S to %S and start a request to %s? "
-                         text (if png (format " with a PNG image (%d bytes)" (length png)) "")
-                         (gptel-canvas-id app) (buffer-name) model))
-          (user-error "Canvas request declined"))
+        (when (gptel-agent-canvas--confirm-p)
+          (unless (yes-or-no-p
+                   (format "Send %S%s from canvas %S to %S and start a request to %s? "
+                           text (if png (format " with a PNG image (%d bytes)" (length png)) "")
+                           (gptel-canvas-id app) (buffer-name) model))
+            (user-error "Canvas request declined")))
         (gptel-agent-canvas--idle grant app)
         (unless (and (= tick (buffer-chars-modified-tick)) (= version (gptel-canvas-version app))
                      (eq model gptel-model) (eq backend gptel-backend))

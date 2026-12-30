@@ -79,11 +79,12 @@ The browser supplies those pixels.  Emacs shows the attachment size
 and asks again on =C-c C-c=.  Remove the image to steer or queue text.
 Updating a changed reference drops its old image.
 
-Apps can propose text with =chat.draft=.  Emacs previews the text and
-asks permission before adding it.  Adding a reference never starts a
-request.  You still choose when to send from the draft.  Preset tags and
-media links in quoted text are ignored for that submission.  A direct
-=chat.send= action has its own confirmation and starts a request.
+Apps can propose text with =chat.draft=.  Adding a reference never starts
+a request.  You still choose when to send from the draft.  Preset tags
+and media links in quoted text are ignored for that submission.  A direct
+=chat.send= starts a request.  Both actions follow the receiving chat's
+=gptel-confirm-tool-calls= setting.  With =auto= or =t=, Emacs asks first.
+With =nil=, it skips the confirmation and the draft preview.
 
 * Optional bindings
 

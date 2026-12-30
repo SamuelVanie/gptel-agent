@@ -298,6 +298,8 @@
           (should (equal (alist-get 'selection (gptel-canvas-state app)) "A"))
           (gptel-agent-workers-test--answer fsm "Ready")
           (should-not asked)
+          ;; Restore ordinary confirmation after exercising tool dispatch.
+          (setq-local gptel-confirm-tool-calls 'auto)
           (let ((owner (current-buffer)))
             (with-temp-buffer
               (should (alist-get 'submitted (gptel-canvas--call app "chat.send" '((message . "Review my selection"))))))
@@ -349,7 +351,7 @@
           (gptel-agent-workers-test--with-chat
             (with-current-buffer parent
               (gptel-agent-workers-test--answer fsm "Ready")
-              (setq-local gptel-track-media t)
+              (setq-local gptel-track-media t gptel-confirm-tool-calls 'auto)
               (gptel-agent-canvas-enable)
               (let ((app (gptel-canvas-create :title "Review" :owner parent :html "<p/>"
                            :actions (gptel-agent-canvas--actions gptel-agent-canvas--grant))))

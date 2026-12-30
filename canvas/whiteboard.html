@@ -807,7 +807,7 @@ $("#draft").onclick = async ()=>{
   $("#draft").disabled = true;
   try {
     if (crop) request.image = png(items,extent(items,12));
-    status("Review the draft in Emacs…");
+    status("Adding to your Emacs draft…");
     await gptel.call("chat.draft",request);
     if (crop && cropFor===key) $("#crop").checked = false;
     status("Added to your Emacs draft");
@@ -825,7 +825,7 @@ $("form").onsubmit = async event=>{
   button.disabled = true;
   try {
     await pending;
-    status("Confirm in Emacs…");
+    status("Sending to Emacs…");
     const message = "Inspect this drawing with board.inspect. Reply via the answer state key. For handwriting use board.handwrite with x, y, text and optional size and color. For custom pen strokes use board.ink with paths. Reserve board.label for typed text.\n"+draft;
     const request = {message};
     if (attach) request.image = png(marks,[0,0,W,H]);

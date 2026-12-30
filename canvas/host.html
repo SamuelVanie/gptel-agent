@@ -27,10 +27,25 @@ function install(state, revision, chatAvailable) {
   const {port1: port, port2} = new MessageChannel();
   const handlers = new Map(), pending = new Map(), watchers = new Set();
   const registrations = new Map();
+  // One chat handoff per real button click or keyboard submission. A model
+  // invoking an app action and a script dispatching events cannot arm it.
+  let canSubmit = false;
+  function armChat(event) {
+    if (!event.isTrusted || (event.type === "keydown" && event.key !== "Enter")) return;
+    canSubmit = true;
+    setTimeout(() => { canSubmit = false; }, 0);
+  }
+  addEventListener("click", armChat, true);
+  addEventListener("keydown", armChat, true);
   let next = 0, patchQueue = Promise.resolve();
   function send(data) { port.postMessage(data); }
   function report(error) { send({type:"error", message:String(error).slice(0,1000)}); }
   function rpc(type, data) {
+    if (type === "call" && /^chat\./.test(data.name)) {
+      if (!chatAvailable || !canSubmit)
+        return Promise.reject(Error("Use a chat control to send or draft a message"));
+      canSubmit = false;
+    }
     return new Promise((resolve,reject) => {
       const id = ++next;
       send({type, id, ...data});
@@ -403,6 +418,9 @@ function install(state, revision, chatAvailable) {
           return;
         case "call":
         case "patch": {
+          if (data.type === "call" && /^chat\./.test(data.name) &&
+              navigator.userActivation && !navigator.userActivation.isActive)
+            throw Error("Chat needs a user gesture in this view");
           const result = data.type === "call"
             ? await request("call", {name:data.name, args:data.args})
             : await request("patch", {revision:data.revision, patch:data.patch});

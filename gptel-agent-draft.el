@@ -325,7 +325,7 @@ a live whiteboard belonging to the chosen chat."
 
 ;;;###autoload
 (defun gptel-agent-draft-from-canvas (app args)
-  "Ask to add APP's ARGS to its owner's draft.  Never send a request."
+  "Add APP's ARGS to the draft under the chat's confirmation policy."
   (when (active-minibuffer-window) (user-error "Finish the minibuffer first"))
   (unless (eq (gptel-agent-draft--owner app) (current-buffer)) (user-error "Wrong chat"))
   (let* ((owner (current-buffer))
@@ -336,22 +336,23 @@ a live whiteboard belonging to the chosen chat."
          (image (alist-get 'image args))
          (png (when image
                 (unless (> (length ids) 0) (user-error "Select marks to attach a crop"))
-                (gptel-agent-canvas--png image)))
-         (preview (generate-new-buffer "*Canvas draft preview*")))
-    (unwind-protect
-        (save-window-excursion
-          (with-current-buffer preview
-            (insert (gptel-agent-draft--ref-text ref))
-            (goto-char (point-min))
-            (special-mode))
-          (display-buffer preview)
-          (unless (yes-or-no-p
-                   (format "Add preview from %s%s to draft for %S without sending? "
-                           (gptel-canvas-id app)
-                           (if png (format " with PNG (%d bytes)" (length png)) "")
-                           (buffer-name)))
-            (user-error "Draft declined")))
-      (kill-buffer preview))
+                (gptel-agent-canvas--png image))))
+    (when (gptel-agent-canvas--confirm-p)
+      (let ((preview (generate-new-buffer "*Canvas draft preview*")))
+        (unwind-protect
+            (save-window-excursion
+              (with-current-buffer preview
+                (insert (gptel-agent-draft--ref-text ref))
+                (goto-char (point-min))
+                (special-mode))
+              (display-buffer preview)
+              (unless (yes-or-no-p
+                       (format "Add preview from %s%s to draft for %S without sending? "
+                               (gptel-canvas-id app)
+                               (if png (format " with PNG (%d bytes)" (length png)) "")
+                               (buffer-name)))
+                (user-error "Draft declined")))
+          (kill-buffer preview))))
     (unless (and (eq grant (gptel-agent-canvas--current))
                  (equal (funcall (gptel-agent-draft--ref-latest ref))
                         (gptel-agent-draft--ref-text ref)))

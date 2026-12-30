@@ -253,7 +253,7 @@ Never send on load, during render, from an agent action or in a retry loop.
 - For a separate, explicit send control use
   `await gptel.call("chat.send", {message})`. Limit messages to 4,096
   characters. Include the action or state key where the reply belongs.
-  Emacs asks for approval. Success means submission only. A PNG data URL
+  The receiving chat controls approval. Success means submission only. A PNG data URL
   in `image` requires explicit opt-in, a compatible model, at most 1 MiB
   decoded and at most 4,096 pixels per side.
 - Preserve input on rejection and edits made while waiting. Never turn

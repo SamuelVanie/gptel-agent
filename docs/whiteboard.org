@@ -53,8 +53,8 @@ To request the selection from Emacs, use =C-u M-x gptel-agent-add-to-draft=.
 Choose the owning chat and board. When more than one view is open, use
 *Add to draft* in the view showing your selection.
 
-*Ask agent* submits the separate question field after confirmation in
-Emacs. Its *Send image* option includes the entire saved drawing. A
+*Ask agent* submits the question using the chat's confirmation setting.
+Its *Send image* option includes the entire saved drawing. A
 standalone board needs an attached chat for either handoff.
 
 * Drawing controls

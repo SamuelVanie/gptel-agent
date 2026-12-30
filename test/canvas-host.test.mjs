@@ -34,6 +34,34 @@ test("the read-only state revision follows the exact snapshot given to watchers"
   assert.deepEqual(snapshots, [[1,4],[2,5],[3,6]]);
 });
 
+test("chat calls require a fresh user gesture even with confirmations disabled", async t => {
+  const window = {}, listeners = {}, timers = [];
+  let host;
+  const parent = {postMessage(type, origin, [port]) {
+    host = port;
+    t.after(() => port.close());
+  }};
+  runInNewContext(source.split("(async function host()")[0] + "\ninstall({}, 0, true)", {
+    window, parent, MessageChannel, structuredClone, setTimeout:fn=>timers.push(fn),
+    addEventListener(type, fn) { listeners[type] = fn; }
+  });
+  const send = () => window.gptel.call("chat.send", {message:"Question"});
+  await assert.rejects(send(), /chat control/);
+  listeners.click({isTrusted:false});
+  await assert.rejects(send(), /chat control/);
+  listeners.keydown({isTrusted:true,type:"keydown",key:"Enter"});
+  const received = new Promise(resolve => { host.onmessage = ({data})=>resolve(data); });
+  const first = send();
+  await assert.rejects(send(), /chat control/);
+  const request = await received;
+  assert.equal(request.name,"chat.send");
+  host.postMessage({id:request.id,result:{submitted:true}});
+  assert.deepEqual(await first,{submitted:true});
+  listeners.click({isTrusted:true});
+  timers.forEach(fn=>fn());
+  await assert.rejects(window.gptel.call("chat.draft",{}), /chat control/);
+});
+
 test("the first registration publishes all synchronous controls, with later changes in a new batch", async () => {
   const {window:{gptel}, messages} = sandbox();
   for (const name of ["board.stroke","board.arrow","board.handwrite","board.inspect"])
@@ -55,7 +83,7 @@ test("the first registration publishes all synchronous controls, with later chan
 test("reconnect polls the same embedded view without repeating a delivered action", async () => {
   const frame = {contentWindow:{}};
   const status = {append(button) { this.button = button; }};
-  const location = {hash:"#ink.private.17"};
+  const location = {hash:"#ink.test-only-browser-key.17"};
   const history = {replaceState(state, title, url) {
     this.state = state;
     location.hash = url.slice(1);
@@ -69,7 +97,7 @@ test("reconnect polls the same embedded view without repeating a delivered actio
   const fetch = async (path, options) => {
     const request = JSON.parse(options.body);
     calls.push(request);
-    assert.equal(options.headers["X-Canvas-Key"], "private");
+    assert.equal(options.headers["X-Canvas-Key"], "test-only-browser-key");
     if (calls.length === 3)
       return {ok:false, status:400, json:async () => ({error:"offline"})};
     const result = calls.length === 1
@@ -84,7 +112,7 @@ test("reconnect polls the same embedded view without repeating a delivered actio
     setTimeout(fn) { timers.push(fn); }
   });
   assert.equal(location.hash, "#ink");
-  assert.ok(!frame.srcdoc.includes("private"));
+  assert.ok(!frame.srcdoc.includes("test-only-browser-key"));
   const port = {postMessage(message) { messages.push(message); }};
   listeners.message({source:frame.contentWindow, origin:"null", data:"connect", ports:[port]});
   const actions = [{name:"draw",description:"Draw"}, {name:"inspect",description:"Inspect"}];
