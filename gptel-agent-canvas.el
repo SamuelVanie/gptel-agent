@@ -422,6 +422,13 @@ start, preserving the transcript if transport already owns the request."
         (user-error "Invalid whiteboard data"))
       (copy-tree (delq nil (list (assq 'marks state) (assq 'answer state))) t))))
 
+(defun gptel-agent-canvas--new-whiteboard (grant &optional state)
+  "Create a bundled board for GRANT with optional initial STATE."
+  (gptel-agent-canvas--created
+   (gptel-canvas-whiteboard (gptel-agent-canvas--grant-owner grant)
+                            (gptel-agent-canvas--actions grant))
+   state))
+
 ;;;###autoload
 (defun gptel-agent-canvas-whiteboard (&optional copy)
   "Open a new shared whiteboard in this enabled chat.
@@ -431,10 +438,7 @@ whiteboard in this chat into the current bundled whiteboard."
   (let ((grant (gptel-agent-canvas--current)))
     (gptel-agent-canvas--check grant)
     (let ((state (and copy (gptel-agent-canvas--whiteboard-state grant))))
-      (gptel-canvas-open
-       (gptel-agent-canvas--created
-        (gptel-canvas-whiteboard (current-buffer) (gptel-agent-canvas--actions grant))
-        state)))))
+      (gptel-canvas-open (gptel-agent-canvas--new-whiteboard grant state)))))
 
 (defun gptel-agent-canvas--restore (grant id)
   "Restore a fresh chat-bound app from saved ID under GRANT."
@@ -607,6 +611,18 @@ the user's board on title alone.  Only advertised actions are callable."
     (list (gptel-agent-canvas--current-app apps)
           (gptel-agent-canvas--current-app (seq-filter #'gptel-agent-canvas--whiteboard-p apps)))))
 
+(defun gptel-agent-canvas--board (grant id)
+  "Resolve whiteboard ID or the current board for GRANT.
+Only start a fresh board when no ID was given and this chat has none."
+  (let ((boards (seq-filter #'gptel-agent-canvas--whiteboard-p
+                            (gptel-agent-canvas--owned grant))))
+    (cond
+     (id (or (cl-find id boards :key #'gptel-canvas-id :test #'equal)
+             (user-error "No such whiteboard in this chat")))
+     ((null boards) (gptel-agent-canvas--new-whiteboard grant))
+     (t (or (gptel-agent-canvas--current-app boards)
+            (user-error "Several whiteboards available. List them and specify an ID"))))))
+
 (defun gptel-agent-canvas--run (grant action id title html data revision &optional version lifetime)
   "Perform ACTION under GRANT using ID, TITLE, HTML, DATA, REVISION and VERSION.
 LIFETIME selects storage for a new app only."
@@ -710,6 +726,11 @@ ID, TITLE, HTML, NAME, DATA, REVISION, VERSION and LIFETIME are tool parameters.
             (user-error "Only create accepts lifetime"))
           (pcase action
             ("open" (gptel-agent-canvas--open grant fsm (gptel-agent-canvas--app grant id) #'finish))
+            ("whiteboard"
+             (let ((board (gptel-agent-canvas--board grant id)))
+               (if (gptel-canvas--online-p board)
+                   (finish (gptel-agent-canvas--summary board) nil)
+                 (gptel-agent-canvas--open grant fsm board #'finish))))
             ("invoke"
              (when (and (stringp name) (string-prefix-p "chat." name))
                (user-error "Chat handoffs require a user gesture in the app"))
@@ -736,10 +757,12 @@ Keep app text, browser credentials and drawing data out of tool instructions."
              (when board
                (format "Current whiteboard id %s. Reuse it for drawing. Inspect first, then invoke advertised board.* actions. "
                        (gptel-canvas-id board)))))
+   "For drawing, use action whiteboard to reuse or reopen this chat's board, "
+   "starting the bundled whiteboard if none is attached. Use the returned id for actions and invoke. "
    "Honor explicit IDs. For existing apps (/use-canvas), list shows live IDs and actionNames. "
    "Reuse the target. Ask if unclear. open launches that ID. actions returns operation descriptions. "
    "inspect also returns state and revision. invoke takes an advertised name and JSON-string data. "
-   "If starting, check actions again. Never create a substitute. "
+   "If starting, check actions again. Never replace a requested app with a new one. "
    "patch shallow-merges data at revision. read returns html and version. "
    "edit takes version and data with unique old and replacement new strings. "
    "update takes html and version. save persists for restore. "
@@ -770,8 +793,8 @@ Keep app text, browser credentials and drawing data out of tool instructions."
                 :confirm (lambda (action &rest _) (not (member action '("list" "actions" "read" "inspect" "restore"))))
                 :description (gptel-agent-canvas--description grant)
                 :args '((:name "action" :type "string"
-                         :enum ["list" "create" "read" "update" "edit" "open" "actions" "inspect" "patch" "invoke" "save" "restore"])
-                        (:name "id" :type "string" :optional t :description "App ID for all actions except list and create.")
+                         :enum ["list" "whiteboard" "create" "read" "update" "edit" "open" "actions" "inspect" "patch" "invoke" "save" "restore"])
+                        (:name "id" :type "string" :optional t :description "App ID. Omit for list or create. Optional for whiteboard.")
                         (:name "title" :type "string" :optional t)
                         (:name "html" :type "string" :optional t :description "Complete HTML document with inline scripts and styles.")
                         (:name "name" :type "string" :optional t :description "Action name from actions or inspect for invoke.")

@@ -1,6 +1,6 @@
 ---
 name: use-canvas
-description: Work with the user in an existing canvas. Discover its live actions, inspect shared state and operate its controls.
+description: Work in an existing canvas or open the shared whiteboard. Inspect state and use live controls.
 disable-model-invocation: true
 ---
 
@@ -11,14 +11,18 @@ no access. If Canvas is missing, ask the user to accept the `/use-canvas`
 completion in the intended chat.
 
 1. Honor the ID in the user's message, draft selection or app request.
-   Otherwise use `list` to find this chat's live canvases. `activeCanvas`
+   For a drawing request without an ID, call `{"action":"whiteboard"}`.
+   This reuses the chat's current board, reopens it if disconnected, or
+   starts the bundled whiteboard if none is attached. Use the returned
+   ID for `actions`, `inspect` and `invoke`. Never generate HTML to draw.
+2. Use `list` to find this chat's live canvases. `activeCanvas`
    identifies the current app and `activeWhiteboard` the current drawing
    board. Check again if the user switches views. Ask if still ambiguous.
-2. Keep the chosen `id` throughout the operation. For a disconnected view,
+3. Keep the chosen `id` throughout the operation. For a disconnected view,
    use `open` on that ID. A saved app opened standalone needs the user to
    run `M-x gptel-agent-canvas-attach` in this chat. For an explicit request
    to restore a closed saved ID, use `restore` with approval, then `open`.
-   Never create a substitute.
+   Never substitute a new board for a specific saved app or drawing.
 
 ## Use the app's controls
 

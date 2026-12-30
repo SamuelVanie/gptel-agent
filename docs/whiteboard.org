@@ -1,6 +1,7 @@
 #+title: Select a whiteboard sketch for a chat
 
-In a chat with [[file:canvas.org][Canvas enabled]], run =M-x gptel-agent-canvas-whiteboard=.
+In a chat with [[file:canvas.org][Canvas enabled]], ask the agent to use the whiteboard
+or run =M-x gptel-agent-canvas-whiteboard= to open a fresh one.
 Draw a line or add a label. Press =V= and click the mark, or drag a box
 across several marks. Hold Shift to toggle a single mark or add a region.
 A dashed outline shows what you selected. Hover over the short identifier

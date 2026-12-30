@@ -54,8 +54,13 @@ If you opted out of automatic saving, save any new apps you want to keep first.
 
 * Try a drawing
 
-Run =M-x gptel-agent-canvas-whiteboard= in an enabled chat. Draw, place
-labels or undo your last mark. Ask in your chat, “Add a blue arrow pointing
+In an enabled chat, try “Use the whiteboard to draw two boxes and connect
+them with a blue arrow.” The Canvas =whiteboard= action reuses this chat's
+current board or opens the bundled whiteboard if none is attached. It uses
+the same saving preference as =M-x gptel-agent-canvas-whiteboard=.
+
+To start a separate drawing, run =M-x gptel-agent-canvas-whiteboard=.
+Draw, place labels or undo your last mark. Ask in your chat, “Add a blue arrow pointing
 to my label.” The agent can inspect the coordinates, colors and text and
 add marks on that same board. This works even with text-only models.
 For handwritten notes ask the agent to use =board.handwrite=. Use
