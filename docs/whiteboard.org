@@ -6,6 +6,35 @@ across several marks. Hold Shift to toggle a single mark or add a region.
 A dashed outline shows what you selected. Hover over the short identifier
 of a single selected mark to see its complete ID.
 
+* Ask for handwriting
+
+Try “Handwrite Hello, Emacs! in chalk, underline it in lime and draw a
+cup of coffee beside it. Leave the text tool alone.” Keep the board open
+while the agent draws. The same actions work in WebKit and in a browser.
+
+[[file:whiteboard-ink.png]]
+
+To try it directly without a model, run =M-x gptel-canvas-invoke-action=,
+choose the board, choose =board.handwrite= and enter this JSON object.
+
+#+begin_src json
+{"x":80,"y":60,"text":"Bonjour !","size":64,"color":"lime"}
+#+end_src
+
+The board traces curves with the pen. It keeps the spelling, position
+and size so that reopening the drawing produces the same paths without
+storing hundreds of coordinates in the chat. Each phrase is a single
+mark for selection, erasing, undo and cropping. For custom lettering
+drawn point by point, ask the agent to use =board.ink=.
+
+Older boards keep the HTML they were saved with. If an action is missing,
+start a new whiteboard. To keep an existing drawing, open or attach the
+old board in the enabled chat and run =C-u M-x gptel-agent-canvas-whiteboard=.
+Choose the old board. This opens a fresh copy with a new ID, the latest
+tools, committed marks and the saved answer. The original stays intact.
+Resolve any pending strokes first. Extra grants and local undo history
+stay with the original board.
+
 * Review a selection in Emacs
 
 Use *Add to draft* with 1–20 selected marks. Emacs checks their IDs
@@ -74,6 +103,16 @@ the top left to =(1200,720)= at the bottom right. Colors are =chalk=,
   a selection summary. An empty ID array clears the selection.
 - =board.stroke= takes =points= as an array of coordinate pairs.
   =board.label= takes =x=, =y= and =text= of up to 80 characters.
+- =board.handwrite= uses the top-left =x= and =y=, =text= of up to
+  80 characters, and optional =size= from 16 to 160 (default 48).
+  Size sets the approximate capital height in board units. It supports
+  Latin letters, common accents, digits, punctuation and explicit line
+  breaks. The result includes =bounds= as =[left,top,right,bottom]=.
+  Unsupported characters and overflow fail before anything is drawn.
+- =board.ink= takes =paths= with up to 128 strokes and 2,000 points
+  in total. For example, ={"paths":[[[20,40],[70,40]],[[20,60],[70,60]]]}=
+  draws two separate lines as one mark. A one-point path draws a dot.
+  Use =board.inspect= with the exact ID to retrieve all paths.
 - =board.shape= takes =kind=, =x=, =y=, =x2= and =y2=. Use =rect= or
   =ellipse= for opposite corners and =line= or =arrow= for endpoints.
   =board.arrow= takes the same coordinates without =kind=. All drawing

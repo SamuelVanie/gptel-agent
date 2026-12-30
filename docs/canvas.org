@@ -48,6 +48,9 @@ Run =M-x gptel-agent-canvas-whiteboard= in an enabled chat. Draw, place
 labels or undo your last mark. Ask in your chat, “Add a blue arrow pointing
 to my label.” The agent can inspect the coordinates, colors and text and
 add marks on that same board. This works even with text-only models.
+For handwritten notes ask the agent to use =board.handwrite=. Use
+=board.ink= for custom strokes with pen lifts. See the [[file:whiteboard.org][whiteboard guide]]
+for examples and for copying a drawing from an older board.
 
 [[file:canvas-whiteboard.png]]
 
