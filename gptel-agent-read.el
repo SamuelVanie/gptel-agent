@@ -218,7 +218,7 @@ file, subject to `gptel-agent-read-file-size-threshold'."
                         (gptel-agent--result-search-backend)))
            (tool (gptel-agent--result-search-tool base fsm backend)))
       (setf (gptel-fsm-info fsm) (plist-put (gptel-fsm-info fsm) :agent-result-search-backend backend))
-      (setq-local gptel-tools (mapcar (lambda (item) (if (eq item base) tool item)) gptel-tools)))))
+      (setq-local gptel-tools (cl-substitute tool base gptel-tools :test #'eq)))))
 
 (defun gptel-agent--refresh-result-search (fsm)
   "Refresh changed backend contracts immediately before FSM's next model request.
@@ -230,7 +230,7 @@ The dispatcher used by an existing tool batch is never reinterpreted."
       (let ((backend (gptel-agent--result-search-backend)))
         (unless (equal backend old)
           (let* ((tool (gptel-agent--result-search-tool base fsm backend))
-                 (tools (mapcar (lambda (item) (if (eq item base) tool item)) (plist-get info :tools)))
+                 (tools (cl-substitute tool base (plist-get info :tools) :test #'eq))
                  (schemas (gptel--parse-tools (plist-get info :backend) tools)))
             (setf (plist-get info :tools) tools
                   (plist-get (plist-get info :data) :tools) schemas

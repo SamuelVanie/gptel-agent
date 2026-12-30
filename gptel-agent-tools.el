@@ -6174,10 +6174,7 @@ FSM's live request buffer even when confirmed from another buffer."
                         (funcall callback
                                  "Error: Bash working directory changed since its approval preview. Submit a fresh Bash call for the current directory.")
                       (gptel-agent--execute-bash callback command query background fsm)))))))
-      (setq-local gptel-tools
-                  (mapcar (lambda (candidate)
-                            (if (eq candidate base-tool) tool candidate))
-                          gptel-tools))))
+      (setq-local gptel-tools (cl-substitute tool base-tool gptel-tools :test #'eq))))
   (gptel-agent--localize-result-search fsm)
   (gptel-agent--localize-repository-search fsm)
   (gptel-agent--localize-web-tools fsm)
@@ -6192,10 +6189,7 @@ FSM's live request buffer even when confirmed from another buffer."
                   (with-current-buffer owner
                     (gptel-agent--process-tool
                      callback action process-id input offset max-chars view until timeout-ms fsm))))))
-      (setq-local gptel-tools
-                  (mapcar (lambda (candidate)
-                            (if (eq candidate base-tool) tool candidate))
-                          gptel-tools))))
+      (setq-local gptel-tools (cl-substitute tool base-tool gptel-tools :test #'eq))))
   ;; Even presets without Agent/AskUserQuestion need to retain narration
   ;; across tool continuations (for example a background Bash launch).
   (when (or (gptel-agent--run-p (plist-get (gptel-fsm-info fsm) :context))
@@ -6249,9 +6243,7 @@ FSM's live request buffer even when confirmed from another buffer."
       (setq-local
        gptel-tools
        (if snapshot
-           (mapcar (lambda (candidate)
-                     (if (eq candidate base-tool) tool candidate))
-                   gptel-tools)
+           (cl-substitute tool base-tool gptel-tools :test #'eq)
          ;; An empty enum is invalid for some providers, and there is no
          ;; useful Agent call when this parent permits no sub-agents.
          (remq base-tool gptel-tools)))))
@@ -6270,13 +6262,6 @@ FSM's live request buffer even when confirmed from another buffer."
                   (append (remq selected gptel-tools) (list control)))))
   (setf (gptel-fsm-info fsm)
         (plist-put (gptel-fsm-info fsm) :agent-tools-localized t)))
-
-(defun gptel-agent--update-agent-tool ()
-  "Retain compatibility; Agent schemas are now built per request.
-
-The registered tool is deliberately immutable.  See
-`gptel-agent--localize-agent-tool'."
-  (gptel-agent--registered-builtin-tool "Agent"))
 
 (defun gptel-agent--task-tool-dispatch
     (main-cb agent-type description prompt &optional result-file query agent-id background directory
