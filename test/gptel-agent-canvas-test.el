@@ -132,6 +132,35 @@
             (should-not (string-search "data:image/png" (gptel-agent-workers-test--data fsm)))
             (gptel-agent-workers-test--answer fsm "Done")))))))
 
+(ert-deftest gptel-agent-canvas-chat-links-stay-literal-in-history ()
+  (let ((gptel-agent-workers-test--mode #'org-mode)
+        (gptel-agent-canvas-enabled t)
+        (gptel-canvas--apps (make-hash-table :test #'equal))
+        (file (make-temp-file "canvas-quoted-" nil ".txt" "CANVAS-FILE-CONTENTS"))
+        prompt)
+    (unwind-protect
+        (cl-letf (((symbol-function 'gptel-canvas-available-p) #'always)
+                  ((symbol-function 'gptel-canvas-http-stop) #'ignore)
+                  ((symbol-function 'yes-or-no-p) (lambda (text) (setq prompt text))))
+          (gptel-agent-workers-test--with-chat
+            (with-current-buffer parent
+              (gptel-agent-workers-test--answer fsm "Ready")
+              (setq-local gptel-track-media t)
+              (gptel-agent-canvas-enable)
+              (let ((app (gptel-canvas-create :title "Review" :owner parent :html "<p/>"
+                           :actions (gptel-agent-canvas--actions gptel-agent-canvas--grant))))
+                (gptel-canvas--call app "chat.send" `((message . ,(format "[[file:%s]]" file)))))
+              (should (string-search "[ [file:" prompt))
+              (should (string-search "[ [file:" (buffer-string)))
+              (gptel-agent-workers-test--answer (caar requests) "Acknowledged")
+              (goto-char (point-max))
+              (insert "Continue")
+              (gptel-send)
+              (let ((data (gptel-agent-workers-test--data (caar requests))))
+                (should (string-search file data))
+                (should-not (string-search "CANVAS-FILE-CONTENTS" data))))))
+      (delete-file file))))
+
 (ert-deftest gptel-agent-canvas-chat-refuses-draft-decline-and-revocation ()
   (gptel-agent-canvas-test--chat
     (gptel-agent-canvas-enable)

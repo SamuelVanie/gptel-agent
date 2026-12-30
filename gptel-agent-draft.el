@@ -149,19 +149,6 @@
              (ref (cdr (assoc name items))))
         (gptel-agent-draft--set-refs (remq ref gptel-agent-draft--refs))))))
 
-(defun gptel-agent-draft--literal (text)
-  "Keep media links in reference TEXT inert in the saved transcript.
-Ordinary gptel sends can parse every historical user message again.
-Space the link delimiters in the preview itself so the user sees the
-same text on review, on delivery and after restoring the chat."
-  (replace-regexp-in-string
-   (rx (or (>= 2 "[") "](" (seq "<" (+ (any alnum "+.-")) ":")))
-   (lambda (match)
-     (if (= (aref match 0) ?\[)
-         (mapconcat #'char-to-string match " ")
-       (concat (substring match 0 1) " " (substring match 1))))
-   text t t))
-
 (defun gptel-agent-draft--quote (start end)
   "Capture the range between markers START and END as a quotation."
   (unless (and (marker-buffer start) (eq (marker-buffer start) (marker-buffer end)))
@@ -172,7 +159,7 @@ same text on review, on delivery and after restoring the chat."
       (unless (<= 1 (- end start) 8192) (user-error "Select 1–8192 characters"))
       (let ((origin (or buffer-file-name (buffer-name)))
             (text (buffer-substring-no-properties start end)))
-        (gptel-agent-draft--literal
+        (gptel-agent-canvas--literal
          (format "Quote from %S, lines %d–%d, buffer revision %d\n> %s"
                  origin (line-number-at-pos start) (line-number-at-pos (1- end))
                  (buffer-chars-modified-tick)
@@ -227,7 +214,7 @@ same text on review, on delivery and after restoring the chat."
   (unless (eq owner (gptel-agent-draft--owner app)) (user-error "Canvas changed owner"))
   (let* ((marks (alist-get 'marks (gptel-canvas-state app)))
          (data (when ids
-                 (gptel-agent-draft--literal
+                 (gptel-agent-canvas--literal
                   (json-serialize
                    (vconcat (mapcar (lambda (id) (gptel-agent-draft--mark marks id)) ids)))))))
     (when (and data (> (string-bytes data) 12288))
@@ -237,7 +224,7 @@ same text on review, on delivery and after restoring the chat."
             (when data (concat "\n> " data))
             (unless (string-blank-p message)
               (concat "\n> " (replace-regexp-in-string
-                              "\n" "\n> " (gptel-agent-draft--literal message) t t))))))
+                              "\n" "\n> " (gptel-agent-canvas--literal message) t t))))))
 
 (defun gptel-agent-draft--canvas-ref (app ids revision message)
   "Bind IDS and MESSAGE to APP's current REVISION."
