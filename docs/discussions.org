@@ -202,6 +202,12 @@ Run =M-x gptel-agent-discussions= anywhere in a family to open the full tree.
 =TAB= folds or unfolds nested discussions. =RET= opens the selected chat,
 =^= opens its manager, =s= sends a message, =c= closes monitoring for that
 chat, and =g= refreshes. The model still manages only its direct children.
+The Attention column keeps outstanding reviews and held messages visible
+beside the execution state, even in an idle chat. Atelier can visit a
+pending revision in Ediff or a held inbox in its chat. Visiting leaves
+the decision and any draft untouched. Feedback already sent to an agent
+does not need another decision until a new revision arrives.
+
 In a child buffer, use =gptel-send= normally for a new turn. During an
 active turn, use =M-x gptel-agent-discussion-send= to queue steering; it is
 delivered after pending tools finish, or as a follow-up if the response finishes

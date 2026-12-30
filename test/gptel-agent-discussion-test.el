@@ -1737,6 +1737,74 @@ CLOSE-FIRST closes monitoring while the editable transcript is still live."
        (when (buffer-live-p (gptel-agent-review--queue-buffer queue))
          (kill-buffer (gptel-agent-review--queue-buffer queue)))))))
 
+(ert-deftest gptel-agent-discussion-attention-visits-without-answering ()
+  (save-window-excursion
+    (gptel-agent-discussion-test--with-chat
+      (setq chat (gptel-agent-discussion-test--spawn fsm parent))
+      (let* ((child (gptel-agent-discussion--chat-buffer chat))
+             (file (list :path "/tmp/example.el" :id 1 :revision 1 :status 'pending))
+             (queue (gptel-agent-review--make-queue :owner child :files (list file)))
+             (count (length requests))
+             tree draft review opened)
+        (unwind-protect
+            (progn
+              (gptel-agent-workers-test--answer (gptel-agent-discussion--chat-fsm chat) "Done")
+              (with-current-buffer child
+                (goto-char (point-max))
+                (insert "My draft")
+                (setq-local gptel-agent-review--queue queue)
+                (gptel-agent-discussions)
+                (setq tree (current-buffer)))
+              (gptel-agent-review--refresh queue)
+              (gptel-agent-discussion--send chat "Held message")
+              (gptel-agent-discussion--flush child)
+              (with-current-buffer tree
+                (let ((row (cadar tabulated-list-entries)))
+                  (should (equal "idle" (aref row 1)))
+                  (should (string-match-p "1 review.*1 held (draft)" (aref row 2)))))
+              (let ((items (gptel-agent-discussion-attention-items)))
+                (should (= (length items) 2))
+                (should (equal (mapcar (lambda (item) (plist-get item :id)) items)
+                               (mapcar (lambda (item) (plist-get item :id))
+                                       (gptel-agent-discussion-attention-items))))
+                (dolist (item items)
+                  (should (eq (plist-get item :buffer) child))
+                  (should (floatp (plist-get item :time)))
+                  (pcase (plist-get item :kind)
+                    ('draft (setq draft (plist-get item :visit)))
+                    ('review (setq review (plist-get item :visit))))))
+              (funcall draft)
+              (should (eq (current-buffer) child))
+              (should (looking-at-p "My draft"))
+              (should (equal (plist-get (car gptel-agent-discussion--inbox) :text) "Held message"))
+              (cl-letf (((symbol-function 'smv/gptel-ediff-open)
+                         (lambda (q f) (setq opened (and (eq q queue) (eq f file))))))
+                (funcall review)
+                (should opened)
+                (should (eq (plist-get file :status) 'pending))
+                (setf (plist-get file :revision) 2)
+                (should-error (funcall review) :type 'user-error))
+              (setq gptel-agent-discussion--inbox nil)
+              (should-error (funcall draft) :type 'user-error)
+              (setf (plist-get file :status) 'accepted)
+              (gptel-agent-review--refresh queue)
+              (should-not (gptel-agent-discussion-attention-items))
+              (with-current-buffer tree
+                (should (equal "" (aref (cadar tabulated-list-entries) 2))))
+              (should (= count (length requests))))
+          (gptel-agent-review--close queue)
+          (when (buffer-live-p tree) (kill-buffer tree)))))))
+
+(ert-deftest gptel-agent-discussion-attention-skips-active-turns-and-feedback ()
+  (gptel-agent-discussion-test--with-chat
+    (setq chat (gptel-agent-discussion-test--spawn fsm parent))
+    (with-current-buffer (gptel-agent-discussion--chat-buffer chat)
+      (gptel-agent-discussion--send chat "Steering in flight")
+      (setq-local gptel-agent-review--queue
+                  (gptel-agent-review--make-queue
+                   :owner (current-buffer) :files '((:status feedback) (:status cancelled))))
+      (should-not (gptel-agent-discussion-attention-items)))))
+
 (ert-deftest gptel-agent-discussion-monitoring-is-not-a-repetition-loop ()
   (with-temp-buffer
     (let ((gptel-agent-max-tool-repetitions 2))

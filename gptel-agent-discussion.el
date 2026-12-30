@@ -39,6 +39,8 @@
 Keep this value when reloading the module, just like the counter.")
 (defvar gptel-agent-discussion--approval-guards (make-hash-table :test #'eq :weakness 'key)
   "Approval callback to tool guard, including tools replaced in the inspector.")
+(defvar gptel-agent-discussion--review-stamps (make-hash-table :test #'eq :weakness 'key)
+  "Map each pending file to the revision, time and ID of its review.")
 (defvar gptel-agent-discussion--requests (make-hash-table :test #'eq :weakness 'key)
   "Request FSMs mapped to (OWNER . DIRECTORY) captured at launch.
 Track requests without Discussion tools too, including asynchronous prompt
@@ -396,9 +398,21 @@ Inspect the full buffer, including text hidden by narrowing."
                     (current-buffer))))
       (save-restriction
         (widen)
-        (not (string-empty-p
-              (string-trim (buffer-substring-no-properties
-                            gptel-agent-discussion--draft-start (point-max))))))))
+        (save-excursion
+          (goto-char gptel-agent-discussion--draft-start)
+          (skip-chars-forward " \t\r\n")
+          (< (point) (point-max))))))
+
+(defun gptel-agent-discussion--blocked ()
+  "Describe what holds this chat's queued messages outside active turns."
+  (when (and gptel-agent-discussion--inbox
+             (not (gptel-agent-discussion--active-p gptel-agent-discussion--fsm)))
+    (cond ((buffer-narrowed-p) "narrowed")
+          (buffer-read-only "read-only")
+          ((and gptel-agent-discussion--paused
+                (not (markerp gptel-agent-discussion--draft-start))) "paused")
+          ((gptel-agent-discussion--draft-p) "draft")
+          (gptel-agent-discussion--paused "paused"))))
 
 (defun gptel-agent-discussion--flush (buffer)
   "Deliver BUFFER's inbox to waiters, a safe boundary, or a new ordinary turn."
@@ -421,11 +435,13 @@ Inspect the full buffer, including text hidden by narrowing."
           (when (eq (gptel-fsm-state gptel-agent-discussion--fsm) 'AGWT)
             (gptel--fsm-transition gptel-agent-discussion--fsm 'WAIT)))
          ((buffer-narrowed-p)
+          (gptel-agent-discussion--refresh-list)
           ;; Even without a draft, gptel-send would use only the accessible
           ;; history.  Leave the restriction and inbox for the user to resume.
           (message "Discussion updates queued in %s; widen the buffer, then use M-x gptel-agent-discussion-resume"
                    (buffer-name)))
          ((or gptel-agent-discussion--paused (gptel-agent-discussion--draft-p))
+          (gptel-agent-discussion--refresh-list)
           (message "Discussion updates queued in %s; send your draft or use M-x gptel-agent-discussion-resume"
                    (buffer-name)))
          (t
@@ -878,17 +894,30 @@ SOURCE-FSM is a descendant worker's request when its UI is presented in CHAT."
     (prog1 (apply original calls info args)
       (when interaction (gptel-agent-discussion--track-approval-ui interaction buffer)))))
 
+(defun gptel-agent-discussion--review-stamp (file)
+  "Return a stable stamp for the current review revision of FILE."
+  (let ((stamp (gethash file gptel-agent-discussion--review-stamps))
+        (revision (plist-get file :revision)))
+    (if (and stamp (equal revision (car stamp))) stamp
+      (puthash file (list revision (float-time) (gptel-agent-discussion--id "review"))
+               gptel-agent-discussion--review-stamps))))
+
 (defun gptel-agent-discussion--review (queue &optional closed)
   "Track outstanding file review revisions in QUEUE locally, unless CLOSED."
   (let ((owner (gptel-agent-review--queue-owner queue)))
     (when (buffer-live-p owner)
       (with-current-buffer owner
+        (unless closed
+          (dolist (file (gptel-agent-review--queue-files queue))
+            (when (eq (plist-get file :status) 'pending)
+              (gptel-agent-discussion--review-stamp file))))
         (when-let* ((chat gptel-agent-discussion--self))
           (let ((pending
                  (cl-loop for file in (unless closed (gptel-agent-review--queue-files queue))
                           when (memq (plist-get file :status) '(pending feedback))
                           collect (list (plist-get file :path) (plist-get file :revision)))))
-            (unless (equal pending (gptel-agent-discussion--chat-review chat))
+            (if (equal pending (gptel-agent-discussion--chat-review chat))
+                (gptel-agent-discussion--refresh-list)
               (setf (gptel-agent-discussion--chat-review chat) pending)
               (when (buffer-live-p (gptel-agent-discussion--chat-owner chat))
                 (with-current-buffer (gptel-agent-discussion--chat-owner chat)
@@ -899,7 +928,8 @@ SOURCE-FSM is a descendant worker's request when its UI is presented in CHAT."
                                 (equal (plist-get event :discussion-id)
                                        (gptel-agent-discussion--chat-id chat))))
                          gptel-agent-discussion--inbox))))
-              (when pending
+              (if (not pending)
+                  (gptel-agent-discussion--refresh-list)
                 (gptel-agent-discussion--emit
                  chat 'review
                  (format "File review requires the user. Open %s, or run M-x gptel-agent-review in %s. Changes are %s.\n%s"
@@ -1256,9 +1286,11 @@ SOURCE is `user' for direct user steering; otherwise it is the manager."
   (with-current-buffer (gptel-agent-discussion--chat-buffer chat)
     (setq gptel-agent-discussion--inbox
           (nconc gptel-agent-discussion--inbox
-                 (list (list :kind 'message :text message :source source)))
+                 (list (list :kind 'message :text message :source source
+                             :id (gptel-agent-discussion--id "message") :time (float-time))))
           gptel-agent-discussion--paused nil)
     (gptel-agent-discussion--schedule (current-buffer))
+    (gptel-agent-discussion--refresh-list)
     (concat (gptel-agent-discussion--status chat)
             "\nMessage queued for the next safe request boundary or follow-up. Unsent user drafts are never submitted automatically.")))
 
@@ -1442,6 +1474,62 @@ DELETE-BRANCH optionally deletes the generated branch during cleanup."
 
 ;;; User-facing buffer navigation
 
+(defun gptel-agent-discussion--review-item (queue file)
+  "Return a navigation target for the current revision of FILE in QUEUE."
+  (pcase-let ((`(,revision ,time ,id) (gptel-agent-discussion--review-stamp file))
+              (owner (gptel-agent-review--queue-owner queue)))
+    (list :id id :kind 'review :time time :buffer owner
+          :label (format "%s · revision %d" (plist-get file :path) revision)
+          :visit
+          (lambda ()
+            (unless (and (buffer-live-p owner)
+                         (eq queue (buffer-local-value 'gptel-agent-review--queue owner))
+                         (memq file (gptel-agent-review--queue-files queue))
+                         (eq 'pending (plist-get file :status))
+                         (equal revision (plist-get file :revision)))
+              (user-error "This file review has changed or ended"))
+            (smv/gptel-ediff-open queue file)))))
+
+(defun gptel-agent-discussion--draft-item (reason)
+  "Return a navigation target for this inbox held by REASON."
+  (let ((chat (current-buffer)) (event (car gptel-agent-discussion--inbox)))
+    (list :id (or (plist-get event :id)
+                  ;; Pre-ID messages can still be waiting after a restore.
+                  (format "draft:%s" (if gptel-agent-discussion--self
+                                         (gptel-agent-discussion--chat-id gptel-agent-discussion--self)
+                                       (buffer-name))))
+          :kind 'draft :time (plist-get event :time) :buffer chat
+          :label (format "%d queued · %s" (length gptel-agent-discussion--inbox) reason)
+          :visit
+          (lambda ()
+            (unless (and (buffer-live-p chat)
+                         (with-current-buffer chat
+                           (and (eq event (car gptel-agent-discussion--inbox))
+                                (gptel-agent-discussion--blocked))))
+              (user-error "These messages are no longer held"))
+            (pop-to-buffer chat)
+            (when (and (markerp gptel-agent-discussion--draft-start)
+                       (eq (marker-buffer gptel-agent-discussion--draft-start) chat)
+                       (<= (point-min) gptel-agent-discussion--draft-start (point-max)))
+              (goto-char gptel-agent-discussion--draft-start))))))
+
+(defun gptel-agent-discussion-attention-items ()
+  "Return pending file reviews and blocked inboxes across live chats.
+Each item has an ID, kind, label, buffer, optional time and a no-argument
+visit function.  Visiting never accepts a review or sends a draft."
+  (let (items)
+    (dolist (buffer (buffer-list))
+      (with-current-buffer buffer
+        (unless (buffer-base-buffer)
+          (when-let* ((queue gptel-agent-review--queue)
+                      ((eq buffer (gptel-agent-review--queue-owner queue))))
+            (dolist (file (gptel-agent-review--queue-files queue))
+              (when (eq (plist-get file :status) 'pending)
+                (push (gptel-agent-discussion--review-item queue file) items))))
+          (when-let* ((reason (gptel-agent-discussion--blocked)))
+            (push (gptel-agent-discussion--draft-item reason) items)))))
+    (nreverse items)))
+
 (defun gptel-agent-discussion--ancestors ()
   "Return the current buffer's live discussion chain, root first."
   (let ((buffer (current-buffer)) owners)
@@ -1471,6 +1559,25 @@ continues to resolve direct children with `gptel-agent-discussion--owned'."
                 (push (cons chat (1+ depth)) pending)))))))
     (nreverse rows)))
 
+(defun gptel-agent-discussion--attention (chat)
+  "Summarize pending file reviews and held messages in CHAT."
+  (let ((buffer (gptel-agent-discussion--chat-buffer chat))
+        (reviews (length (gptel-agent-discussion--chat-review chat))))
+    (if (not (buffer-live-p buffer)) ""
+      (with-current-buffer buffer
+        ;; The management tool also tracks revisions awaiting a response
+        ;; to feedback. Only files awaiting a decision belong in this row.
+        (when (and gptel-agent-review--queue
+                   (eq buffer (gptel-agent-review--queue-owner gptel-agent-review--queue)))
+          (setq reviews (cl-count 'pending (gptel-agent-review--queue-files gptel-agent-review--queue)
+                                  :key (lambda (file) (plist-get file :status)))))
+        (string-join
+         (delq nil
+               (list (when (> reviews 0) (format "%d review%s" reviews (if (= reviews 1) "" "s")))
+                     (when-let* ((reason (gptel-agent-discussion--blocked)))
+                       (format "%d held (%s)" (length gptel-agent-discussion--inbox) reason))))
+         " · ")))))
+
 (defun gptel-agent-discussion--row (entry)
   "Format a visible discussion tree ENTRY."
   (let* ((chat (car entry))
@@ -1488,6 +1595,7 @@ continues to resolve direct children with `gptel-agent-discussion--owned'."
                       (gptel-agent-discussion--chat-title chat))
               (if interrupted (propertize "interrupted" 'face 'warning)
                 (symbol-name (gptel-agent-discussion--chat-state chat)))
+              (gptel-agent-discussion--attention chat)
               (number-to-string (gptel-agent-discussion--chat-turn chat))
               (or (buffer-name buffer) "(killed)") id))))
 
@@ -1505,6 +1613,7 @@ continues to resolve direct children with `gptel-agent-discussion--owned'."
 (define-derived-mode gptel-agent-discussions-mode tabulated-list-mode "Discussions"
   "Browse a discussion tree.  TAB folds, RET opens and ^ visits the manager."
   (setq tabulated-list-format [("Discussion" 32 nil) ("Status" 22 nil)
+                              ("Attention" 32 nil)
                               ("Turn" 6 nil) ("Buffer" 38 nil) ("ID" 0 nil)])
   (setq tabulated-list-padding 2)
   (add-hook 'tabulated-list-revert-hook
