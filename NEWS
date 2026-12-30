@@ -7,6 +7,8 @@
 - In Ediff, =q= now hides the comparison without accepting it. Press =a=
   to accept the displayed file. In the queue, =a= still accepts all. Both
   headers tell you whether edits are staged or applied to disk.
+- =gptel-agent-next-question= visits waiting questions in any conversation,
+  even when the discussion or worker is hidden.
 
 ** Delegation configuration
 

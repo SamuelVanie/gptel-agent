@@ -500,8 +500,16 @@ submitting or cancelling restores the conversation. Its default value is
 =below=.
 
 If the conversation is hidden, questions stay queued without changing the
-layout. Use =M-x gptel-agent-questions= from the conversation to show them,
-including questions from its workers. Each request has its own queue.
+layout. =M-x gptel-agent-questions= shows this conversation's questions,
+including worker questions. When there are none here it offers requests
+waiting for answers in other chats. Each request has its own queue.
+
+Use =M-x gptel-agent-next-question= from anywhere to visit waiting batches
+in arrival order, including hidden discussions. In the questions buffer
+and Atelier chats, =C-c ?= goes forward and =C-u C-c ?= goes back. These
+commands only navigate. The Atelier header counts waiting batches separately
+from tool approvals. Questions still being collected stay local until the
+agent waits for answers.
 
 | Key | Action |
 |-----+--------|

@@ -4727,6 +4727,32 @@ use `gptel-agent-questions' to show them explicitly."
 (defvar-local gptel-agent--question-queue nil
   "Queue displayed in this questions buffer.")
 
+(defvar gptel-agent--waiting-question-buffers (make-hash-table :test #'eq :weakness 'key)
+  "Native question buffers mapped to arrival order, without retaining requests.")
+
+(defvar gptel-agent--question-arrival 0)
+
+(defun gptel-agent-waiting-question-buffers ()
+  "Return live question batches ready for answers, oldest first.
+Each buffer represents one request, including requests from hidden workers.
+Reading this list never opens a window or invokes a callback."
+  (let (waiting)
+    (maphash
+     (lambda (buffer _)
+       (when-let* (((buffer-live-p buffer))
+                   (queue (buffer-local-value 'gptel-agent--question-queue buffer))
+                   ((eq buffer (overlay-buffer (gptel-agent--question-queue-overlay queue))))
+                   ((buffer-live-p (gptel-agent--question-queue-source queue)))
+                   ((gptel-agent--question-queue-callback queue))
+                   (fsm (gptel-agent--question-queue-fsm queue))
+                   ((eq queue (plist-get (gptel-fsm-info fsm) :agent-questions)))
+                   ((not (memq (gptel-fsm-state fsm) '(DONE ABRT ERRS)))))
+         (push buffer waiting)))
+     gptel-agent--waiting-question-buffers)
+    (sort waiting (lambda (a b)
+                    (< (gethash a gptel-agent--waiting-question-buffers)
+                       (gethash b gptel-agent--waiting-question-buffers))))))
+
 (defun gptel-agent-supervision-question-live-p (scope batch)
   "Whether the opaque question BATCH from SCOPE still awaits an answer."
   (and (gptel-agent--question-queue-p batch)
@@ -4883,6 +4909,9 @@ Deliver the result as harness context, without fabricating a model tool call."
 
 (defun gptel-agent--ask-buffer-killed ()
   "Cancel a queue whose UI buffer the user killed."
+  (when (gethash (current-buffer) gptel-agent--waiting-question-buffers)
+    (remhash (current-buffer) gptel-agent--waiting-question-buffers)
+    (force-mode-line-update t))
   (when-let* ((queue gptel-agent--question-queue))
     (setq gptel-agent--question-queue nil)
     (setf (gptel-agent--question-queue-buffer queue) nil)
@@ -4892,22 +4921,38 @@ Deliver the result as harness context, without fabricating a model tool call."
                "User cancelled interaction."))))
 
 ;;;###autoload
+(defun gptel-agent-next-question (&optional previous)
+  "Visit the next waiting question batch across conversations.
+With prefix argument PREVIOUS, visit the preceding batch.  Wrap around
+in arrival order.  Visiting leaves the current answers unchanged."
+  (interactive "P")
+  (let* ((buffers (gptel-agent-waiting-question-buffers))
+         (ordered (if previous (reverse buffers) buffers))
+         (target (or (cadr (memq (current-buffer) ordered)) (car ordered))))
+    (unless target (user-error "No requests waiting for answers"))
+    (gptel-agent--ask-display
+     (buffer-local-value 'gptel-agent--question-queue target) t)))
+
+;;;###autoload
 (defun gptel-agent-questions ()
-  "Show this conversation's pending questions, including worker questions."
+  "Show this conversation's pending questions, including worker questions.
+If there are none here, offer waiting questions from other conversations."
   (interactive)
   (let* ((queues (if gptel-agent--question-queue
                      (list gptel-agent--question-queue)
                    gptel-agent--question-queues))
          (buffers (delq nil (mapcar #'gptel-agent--question-queue-buffer queues)))
-         (names (mapcar #'buffer-name (seq-filter #'buffer-live-p buffers))))
+         (names (mapcar #'buffer-name (or (seq-filter #'buffer-live-p buffers)
+                                          (gptel-agent-waiting-question-buffers)))))
     (unless names (user-error "No pending questions"))
-    (gptel-agent--ask-display
-     (buffer-local-value
-      'gptel-agent--question-queue
-      (get-buffer (if (cdr names)
-                      (completing-read "Questions: " names nil t)
-                    (car names))))
-     t)))
+    (let* ((name (if (cdr names) (completing-read "Questions: " names nil t)
+                   (car names)))
+           (buffer (get-buffer name)))
+      (unless (and buffer (or (memq buffer buffers)
+                              (memq buffer (gptel-agent-waiting-question-buffers))))
+        (user-error "These questions are no longer pending"))
+      (gptel-agent--ask-display
+       (buffer-local-value 'gptel-agent--question-queue buffer) t))))
 
 (defun gptel-agent--ask-valid-item-p (item)
   "Return non-nil for a question ITEM with valid text and choices."
@@ -5047,6 +5092,9 @@ CALLBACK receives an acknowledgement for edits, or the user's result for wait."
        (t
         (setf (gptel-agent--question-queue-callback queue) callback)
         (setq deferred t)
+        (puthash (gptel-agent--question-queue-buffer queue)
+                 (cl-incf gptel-agent--question-arrival) gptel-agent--waiting-question-buffers)
+        (force-mode-line-update t)
         (let ((ov (gptel-agent--question-queue-overlay queue)))
           (with-current-buffer (overlay-buffer ov)
             (gptel-agent--ask-update-overlay ov))
@@ -5103,6 +5151,7 @@ CALLBACK receives an acknowledgement for edits, or the user's result for wait."
     (define-key map (kbd "<left>") 'gptel-agent--ask-previous-question)
     (define-key map (kbd "C-c C-c") 'gptel-agent--ask-submit)
     (define-key map (kbd "C-c C-k") 'gptel-agent--ask-cancel)
+    (define-key map (kbd "C-c ?") 'gptel-agent-next-question)
     map))
 
 (defun gptel-agent--ask-draw-ui
