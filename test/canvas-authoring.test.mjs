@@ -16,9 +16,10 @@ test("the use-canvas example operates the new canvas through its registered cont
   runInNewContext(script,{gptel:window.gptel,document});
   const tool = JSON.parse(snippet("json","use-canvas"));
   assert.equal(tool.action,"invoke");
+  await Promise.resolve();
   const registration = messages.shift();
   assert.equal(registration.type,"register");
-  assert.equal(registration.name,tool.name);
+  assert.deepEqual(registration.actions.map(action=>action.name),[tool.name]);
   assert.equal(output.textContent,"50%");
   assert.deepEqual(messages,[]);
 

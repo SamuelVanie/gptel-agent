@@ -26,6 +26,7 @@
 function install(state, revision, chatAvailable) {
   const {port1: port, port2} = new MessageChannel();
   const handlers = new Map(), pending = new Map(), watchers = new Set();
+  const registrations = new Map();
   let next = 0, patchQueue = Promise.resolve();
   function send(data) { port.postMessage(data); }
   function report(error) { send({type:"error", message:String(error).slice(0,1000)}); }
@@ -325,7 +326,13 @@ function install(state, revision, chatAvailable) {
           (!handlers.has(name) && handlers.size>=128))
         throw Error("Invalid action definition or reserved name");
       handlers.set(name, {description, run});
-      send({type:"register", name, description});
+      // The host can poll between MessagePort deliveries. Publish a script's
+      // synchronous registrations together so it never sees half a toolbar.
+      if (!registrations.size) Promise.resolve().then(() => {
+        send({type:"register", actions:Array.from(registrations.values())});
+        registrations.clear();
+      });
+      registrations.set(name, {name, description});
     },
     call(name, args={}) {
       return handlers.has(name) ? local(name, args) : rpc("call", {name, args});
@@ -376,9 +383,13 @@ function install(state, revision, chatAvailable) {
     try {
       switch (data.type) {
         case "register":
-          if (typeof data.name === "string" && typeof data.description === "string" &&
-              !/^(chat|runner)\./.test(data.name) && actions.size<128)
-            actions.set(data.name, data.description);
+          if (!Array.isArray(data.actions) || data.actions.length > 128) return;
+          for (const action of data.actions) {
+            if (typeof action?.name === "string" && action.name && action.name.length <= 100 &&
+                typeof action.description === "string" && action.description.length <= 1024 &&
+                !/^(chat|runner)\./.test(action.name) && (actions.has(action.name) || actions.size < 128))
+              actions.set(action.name, action.description);
+          }
           return;
         case "error":
           if (Date.now() - lastError > 500) {

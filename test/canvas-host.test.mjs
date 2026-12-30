@@ -4,6 +4,7 @@ import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {runInNewContext} from "node:vm";
 import {MessageChannel} from "node:worker_threads";
+import {sandbox} from "./canvas-sandbox.mjs";
 
 const html = readFileSync(new URL("../canvas/host.html", import.meta.url), "utf8");
 const source = html.slice(html.indexOf("<script>")+8, html.lastIndexOf("</script>"));
@@ -31,6 +32,24 @@ test("the read-only state revision follows the exact snapshot given to watchers"
   host.postMessage({type:"state", revision:6, state:{n:3}});
   await updated;
   assert.deepEqual(snapshots, [[1,4],[2,5],[3,6]]);
+});
+
+test("the first registration publishes all synchronous controls, with later changes in a new batch", async () => {
+  const {window:{gptel}, messages} = sandbox();
+  for (const name of ["board.stroke","board.arrow","board.handwrite","board.inspect"])
+    gptel.action(name, "Initial", () => name);
+  gptel.action("board.inspect","Read marks", () => "ready");
+  await Promise.resolve();
+  assert.equal(messages.length, 1);
+  const first = messages.shift();
+  assert.equal(first.type, "register");
+  assert.deepEqual(first.actions.map(action => action.name),
+    ["board.stroke","board.arrow","board.handwrite","board.inspect"]);
+  assert.equal(first.actions.at(-1).description, "Read marks");
+  assert.equal(await gptel.call("board.inspect"), "ready");
+  gptel.action("board.undo","Undo", () => {});
+  await Promise.resolve();
+  assert.deepEqual(messages, [{type:"register",actions:[{name:"board.undo",description:"Undo"}]}]);
 });
 
 test("reconnect polls the same embedded view without repeating a delivered action", async () => {
@@ -68,9 +87,14 @@ test("reconnect polls the same embedded view without repeating a delivered actio
   assert.ok(!frame.srcdoc.includes("private"));
   const port = {postMessage(message) { messages.push(message); }};
   listeners.message({source:frame.contentWindow, origin:"null", data:"connect", ports:[port]});
+  const actions = [{name:"draw",description:"Draw"}, {name:"inspect",description:"Inspect"}];
+  await port.onmessage({data:{type:"register",actions}});
   await timers.shift()();
+  assert.deepEqual(calls[1].actions, actions);
+  await port.onmessage({data:{type:"register",actions:[{name:"draw",description:"Draw lines"}]}});
   assert.equal(messages.length, 1);
   await timers.shift()();
+  assert.deepEqual(calls[2].actions, [{name:"draw",description:"Draw lines"}, actions[1]]);
   assert.equal(status.button.textContent, "Retry connection");
   assert.equal(timers.length, 0);
   status.button.onclick();
