@@ -20,7 +20,7 @@
       (gptel-review-test--open 1)
       (let ((view (gptel-agent-review--queue-view gptel-agent-review--queue)))
         (should (equal (smv/gptel-ediff--view-before view) "exit 9\n")))
-      (gptel-edit-test--key "q")
+      (gptel-edit-test--key "a")
       (gptel-review-test--in-queue (gptel-agent-review-done))
       (should-not outcomes)
       (should-not gptel-agent-review--queue)
@@ -109,7 +109,7 @@
         (should-not (plist-get (gptel-review-test--submit
                                "Edit" '(:mode "replace" :file_path "one" :old_str "x = 2" :new_str "x = 3")) :error))
         (should (= 3 (plist-get file :revision)))
-        (gptel-edit-test--key "q")
+        (gptel-edit-test--key "a")
         (gptel-review-test--in-queue (gptel-agent-review-done))
         (should (equal (gptel-edit-test--read "one") "const x = 3;\n"))
         (should-not outcomes)))))
@@ -141,7 +141,7 @@
          (pcase decision
            ('accept (gptel-review-test--in-queue (gptel-agent-review-accept-all)))
            ('done (gptel-review-test--in-queue (gptel-agent-review-done)))
-           ('ediff (gptel-edit-test--key "q"))
+           ('ediff (gptel-edit-test--key "a"))
            ('refuse (gptel-agent-review--cancel gptel-agent-review--queue (gptel-review-test--file 1) "No"))
            ('cancel (gptel-review-test--in-queue (gptel-agent-review-cancel-all))))
          :type 'user-error)

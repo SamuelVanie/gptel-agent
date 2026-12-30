@@ -361,9 +361,13 @@ can inspect the new revision before accepting or restoring it."
   (setq tabulated-list-format [("ID" 5 t) ("Revision" 9 t) ("Decision" 11 t) ("File" 0 t)]
         tabulated-list-padding 1)
   (setq-local tabulated-list-use-header-line nil)
-  (tabulated-list-init-header)
-  (setq-local header-line-format
-              " RET: Ediff   A: ask aside   H: comment   r: refuse file   a: accept all   D: done   C: cancel all   q: hide"))
+  (tabulated-list-init-header))
+
+(defun gptel-agent-review--disk-label (queue)
+  "Describe where the proposals in QUEUE currently live."
+  (if (gptel-agent-review--queue-applied queue)
+      (propertize "Applied to disk" 'face 'warning)
+    (propertize "Staged" 'face 'bold)))
 
 (defun gptel-agent-review--refresh (queue)
   "Update QUEUE's file list and any open Ediff without stealing focus."
@@ -374,6 +378,10 @@ can inspect the new revision before accepting or restoring it."
       (gptel-agent-review-mode)
       (setq gptel-agent-review--queue queue)))
   (with-current-buffer (gptel-agent-review--queue-buffer queue)
+    (setq-local header-line-format
+                (concat " " (gptel-agent-review--disk-label queue)
+                        "   RET: Ediff   q: hide   a: accept all   D: done"
+                        "   A: ask aside   H: comment   r: refuse file   C: cancel all"))
     (setq tabulated-list-entries
           (mapcar (lambda (f)
                     (list (plist-get f :id)

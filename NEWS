@@ -2,6 +2,12 @@
 
 * 0.0.5-pre
 
+** Discussion navigation and file review
+
+- In Ediff, =q= now hides the comparison without accepting it. Press =a=
+  to accept the displayed file. In the queue, =a= still accepts all. Both
+  headers tell you whether edits are staged or applied to disk.
+
 ** Delegation configuration
 
 - Workers and discussions now pass the shared =gptel-agent-preset= on to

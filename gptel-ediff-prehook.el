@@ -136,7 +136,7 @@ If none exists, split one off the frame root."
                  (equal (with-current-buffer (car pair)
                           (save-restriction (widen) (buffer-substring-no-properties (point-min) (point-max))))
                         (or (gptel-agent-edit--display-content (cdr pair)) "")))
-      (user-error "Preview buffers were edited; close with Q and reopen the file"))))
+      (user-error "Preview buffers were edited. Close with q and reopen the file"))))
 
 (defun smv/gptel-ediff-validate (queue)
   "Ensure QUEUE's open view shows the current revision without manual edits."
@@ -156,6 +156,7 @@ If none exists, split one off the frame root."
                   (propertize (format "File %d of %d" (1+ (cl-position file files)) (length files))
                               'face 'bold)
                   (when notice (propertize (concat " — " notice) 'face 'warning))
+                  " — " (gptel-agent-review--disk-label (smv/gptel-ediff--view-queue view))
                   (format " — %s — revision %d — %s%s%s"
                           (plist-get file :path) (plist-get file :revision) (plist-get file :status)
                           (gptel-agent-edit--change-label (plist-get file :before) (plist-get file :after))
@@ -300,19 +301,20 @@ Updates reuse the same buffers and control window; no recursive edit is used."
             (setq-local ediff-keep-variants t)
             (setq-local ediff-ignore-similar-regions nil)
             (setq-local ediff-brief-help-message-function
-                        (lambda () " n/p: change   N/P: file   f: choose file\n q: accept file   Q: hide   R: refuse file   C: cancel all\n A: ask aside   H: submit comment (also in A/B)   ?: help"))
+                        (lambda () " n/p: change   N/P: file   f: choose file\n a: accept file   q/Q: hide   R: refuse file   C: cancel all\n A: ask aside   H: submit comment (also in A/B)   ?: help"))
             (add-hook 'ediff-after-quit-hook-internal (lambda () (smv/gptel-ediff--destroy view)) nil t)
             (smv/gptel-ediff--buffer-local-set-key
-             "q" (lambda ()
+             "a" (lambda ()
                    (interactive)
                    (smv/gptel-ediff-validate queue)
                    (when (eq (plist-get file :status) 'feedback)
-                     (user-error "Feedback submitted; wait for a revision, or use Q to leave review"))
+                     (user-error "Feedback submitted. Wait for a revision or use q to leave review"))
                    (when (eq (plist-get file :status) 'pending)
                      (setf (plist-get file :status) 'accepted))
                    (smv/gptel-ediff-close queue)
                    (gptel-agent-review--refresh queue)))
-            (smv/gptel-ediff--buffer-local-set-key "Q" (lambda () (interactive) (smv/gptel-ediff-close queue)))
+            (dolist (key '("q" "Q"))
+              (smv/gptel-ediff--buffer-local-set-key key (lambda () (interactive) (smv/gptel-ediff-close queue))))
             (smv/gptel-ediff--buffer-local-set-key
              smv/gptel-ediff-reject-key
              (lambda () (interactive)

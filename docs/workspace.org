@@ -310,6 +310,10 @@ the entire batch before any file is written.
 
 ** Review controls
 
+The queue and Ediff headers show =Applied to disk= when proposals are already
+in your working files, or =Staged= when proposals are held in memory.
+In either view, =q= hides the view and leaves all decisions unchanged.
+
 In the review queue:
 
 | Key | Action |
@@ -331,8 +335,8 @@ In the Ediff control buffer:
 | =n= / =p= | Next / previous change in this file |
 | =N= / =P= | Next / previous file, keeping the current change position |
 | =f= | Choose a file by path |
-| =q= | Accept this file's displayed revision and return to the list |
-| =Q= | Hide Ediff without making a decision |
+| =a= | Accept this file's displayed revision and return to the list |
+| =q= / =Q= | Hide Ediff without making a decision |
 | =R= | Restore this file's original contents and send feedback immediately |
 | =C= | Cancel the entire queue and finish review |
 | =H= | Send a comment; in A/B include the selected region or current line |
@@ -410,8 +414,9 @@ automatically. Active sub-agent authors also receive feedback
 in their next tool result. Comments retain the displayed revision, filename,
 line range and selected text, even if changes arrive while you type.
 
-A comment leaves the proposed content available for the agent to revise. =q=
-waits for a revision on a file with feedback; =Q= lets you leave its Ediff.
+A comment leaves the proposed content available for the agent to revise.
+While feedback is pending, =a= in Ediff asks you to wait for a revision.
+Press =q= to leave the comparison.
 Refusing a file restores its pre-review contents, including removing newly
 created files or recreating deleted ones. This also undoes formatter or other
 external changes included in that file's diff. Other files keep their changes.

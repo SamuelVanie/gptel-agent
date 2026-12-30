@@ -180,7 +180,7 @@
         (should (eq 'pending (plist-get (gptel-review-test--file 1) :status)))
         (should (equal (gptel-edit-test--read "one") (if applied "new\n" "old\n")))
         ;; Asking must not require a revision before acceptance.
-        (gptel-edit-test--key "q")
+        (gptel-edit-test--key "a")
         (should (eq 'accepted (plist-get (gptel-review-test--file 1) :status)))))))
 
 (ert-deftest gptel-aside-excludes-parent-draft-after-answer-or-recovery ()
@@ -426,7 +426,7 @@
     (cl-letf (((symbol-function 'quit-window) #'ignore))
       (with-current-buffer aside (call-interactively (key-binding (kbd "C-c C-r")))))
     (should (eq 'pending (plist-get (gptel-review-test--file 1) :status)))
-    (gptel-edit-test--key "q")
+    (gptel-edit-test--key "a")
     (gptel-review-test--in-queue (gptel-agent-review-done))
     (should (buffer-live-p aside))
     (with-current-buffer aside
