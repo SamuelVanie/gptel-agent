@@ -42,15 +42,19 @@
       (cl-decf pos))
     pos))
 
+(defun gptel-agent--validate-read-range (start end column)
+  "Validate one-based START, END and byte COLUMN for staged and disk reads."
+  (unless (and (or (null start) (and (integerp start) (> start 0)))
+               (or (null end) (and (integerp end) (>= end (or start 1))))
+               (or (null column) (and (integerp column) (> column 0))))
+    (error "Read requires positive lines/column and end_line >= start_line")))
+
 (defun gptel-agent--read-range (file start end column limit)
   "Read FILE's START..END lines, from byte COLUMN, retaining at most LIMIT bytes.
 Return :text, :line, :column (the next position), and :limited.
 START and COLUMN are one-based.  END can be nil.  All disk reads are bounded;
 skipped lines, including enormous ones, are never retained."
-  (unless (and (or (null start) (and (integerp start) (> start 0)))
-               (or (null end) (and (integerp end) (>= end (or start 1))))
-               (or (null column) (and (integerp column) (> column 0))))
-    (error "Read requires positive lines/column and end_line >= start_line"))
+  (gptel-agent--validate-read-range start end column)
   (setq start (or start 1) column (or column 1) limit (max 4 limit))
   (let ((size (file-attribute-size (file-attributes file)))
         (offset 0) (line 1) (col 1) (used 0) pieces limited finished)
@@ -117,27 +121,31 @@ skipped lines, including enormous ones, are never retained."
 (defun gptel-agent--read-string-range (text start end column limit)
   "Read an already retained staged TEXT without copying its unbounded lines.
 START, END, COLUMN and LIMIT have the same meaning as for disk ranges."
-  (unless (and (or (null start) (and (integerp start) (> start 0)))
-               (or (null end) (and (integerp end) (>= end (or start 1))))
-               (or (null column) (and (integerp column) (> column 0))))
-    (error "Read requires positive lines/column and end_line >= start_line"))
+  (gptel-agent--validate-read-range start end column)
+  (setq start (or start 1) column (or column 1) limit (max 4 limit))
   (let ((pos 0) (line 1) (col 1) (size (length text)) newline)
-    (while (and (< line (or start 1)) (< pos size))
-      (setq newline (string-match "\n" text pos) pos (if newline (1+ newline) size))
-      (when newline (cl-incf line)))
-    (while (and (< pos size) (< col (or column 1)) (/= (aref text pos) ?\n))
-      (cl-incf col (string-bytes (char-to-string (aref text pos)))) (cl-incf pos))
-    (when (> col (or column 1)) (error "start_column splits a UTF-8 character"))
-    (when (and (= line (or start 1)) (< col (or column 1)))
-      (error "start_column is beyond the end of start_line"))
+    (while (and (< line start) (setq newline (string-match "\n" text pos)))
+      (setq pos (1+ newline))
+      (cl-incf line))
+    (if (< line start)
+        ;; Past EOF, report the byte column after the last unterminated line.
+        (while (< pos size)
+          (let ((next (min size (+ pos gptel-agent--read-chunk-size))))
+            (cl-incf col (string-bytes (substring-no-properties text pos next)))
+            (setq pos next)))
+      (while (and (< pos size) (< col column) (/= (aref text pos) ?\n))
+        (cl-incf col (string-bytes (char-to-string (aref text pos))))
+        (cl-incf pos))
+      (when (> col column) (error "start_column splits a UTF-8 character"))
+      (when (< col column) (error "start_column is beyond the end of start_line")))
     (let* ((beg pos)
-           (stop (min size (+ beg (max 4 limit))))
+           (stop (min size (+ beg limit)))
            (last (and end (1+ (- end line)))))
       (while (and last (> last 0) (setq newline (string-match "\n" text pos)) (< newline stop))
         (setq pos (1+ newline)) (cl-decf last)
         (when (= last 0) (setq stop pos)))
       (let* ((bytes (encode-coding-string (substring text beg stop) 'utf-8-unix))
-             (take (gptel-agent--utf8-end bytes (min (length bytes) (max 4 limit))))
+             (take (gptel-agent--utf8-end bytes (min (length bytes) limit)))
              (output (decode-coding-string (substring bytes 0 take) 'utf-8-unix))
              (limited (or (< take (length bytes))
                           (and (< stop size) (not (eql last 0)))))
@@ -145,7 +153,7 @@ START, END, COLUMN and LIMIT have the same meaning as for disk ranges."
         (while (setq newline (string-match "\n" output i))
           (cl-incf line) (setq col 1 i (1+ newline)))
         (cl-incf col (string-bytes (substring output i)))
-        (list :text output :limited limited :line line :column col)))))
+        (list :text output :line line :column col :limited limited)))))
 
 (defun gptel-agent--read-file-lines (filename start-line end-line &optional start-column)
   "Read a bounded UTF-8 range of FILENAME, starting at START-COLUMN.
