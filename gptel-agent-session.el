@@ -17,6 +17,8 @@
 
 (declare-function org-fold-hide-block-toggle "org-fold")
 (declare-function gptel-agent--setup-header "gptel-agent")
+(autoload 'gptel-agent-session-search "gptel-agent-session-visit" nil t)
+(autoload 'gptel-agent-session-open-app "gptel-agent-session-visit" nil t)
 
 (defcustom gptel-agent-session-directory
   (locate-user-emacs-file "gptel-agent/sessions/")
@@ -1116,7 +1118,8 @@ With a prefix, pin or unpin its whole PROJECT. Neither changes activity."
   (tabulated-list-print t))
 
 (define-derived-mode gptel-agent-sessions-mode tabulated-list-mode "Agent Sessions"
-  "Browse saved families. RET opens, P pins, / filters, d deletes, g refreshes."
+  "Browse saved families. RET opens, P pins, / filters, s searches.
+Use a to open an app, d to delete a family, and g to refresh."
   (setq tabulated-list-format [("Session" 30 t) ("Chats" 5 t) ("Open" 4 t)
                                ("Apps" 4 t) ("Pin" 3 t) ("Project" 19 t)
                                ("Last activity" 17 t) ("ID" 12 t)]
@@ -1144,6 +1147,8 @@ With a prefix, pin or unpin its whole PROJECT. Neither changes activity."
 (define-key gptel-agent-sessions-mode-map (kbd "d") #'gptel-agent-session-delete)
 (define-key gptel-agent-sessions-mode-map (kbd "P") #'gptel-agent-session-toggle-pin)
 (define-key gptel-agent-sessions-mode-map (kbd "/") #'gptel-agent-session-filter-project)
+(define-key gptel-agent-sessions-mode-map (kbd "s") #'gptel-agent-session-search)
+(define-key gptel-agent-sessions-mode-map (kbd "a") #'gptel-agent-session-open-app)
 
 (defun gptel-agent-session--choose (&optional prompt project)
   "Choose a saved family with PROMPT, optionally limited to PROJECT."

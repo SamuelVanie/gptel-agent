@@ -368,6 +368,9 @@ closed and autosave unchanged.
 | =C-u P= | Toggle a pin for all families in this project (=+=) |
 | =/=     | Filter by project, choosing the full directory     |
 | =C-u /= | Clear the project filter                           |
+| =s=     | Search messages in the listed families             |
+| =a=     | Choose a saved app from the selected family        |
+| =C-u a= | Open the chosen app in an external browser         |
 | =g=     | Refresh the list                                   |
 | =d=     | Delete the selected family after confirmation      |
 
@@ -379,6 +382,19 @@ with the current project as the default when present. Without a local
 Emacs project, Agent uses the chat's working directory. You can also pin
 or delete a family directly with =M-x gptel-agent-session-toggle-pin= or
 =M-x gptel-agent-session-delete=.
+
+Run =M-x gptel-agent-session-search= for a case-insensitive literal search
+across saved families, or use a prefix to choose one project. This reads
+transcripts on demand, using tracked live chats where available. Completion
+shows the first match per sent user or assistant message. Drafts, tool
+results and reasoning are skipped. Selecting a result restores only that
+family and jumps to the match, widening the target chat if necessary.
+
+From a chat, =M-x gptel-agent-session-open-app= offers that chat's recorded
+Canvas apps. In the session list, =a= restores the selected family and
+includes its eligible children in the picker. Restoring a chat alone never opens
+HTML or renews any grant. Choosing a closed saved app opens it standalone.
+Use =M-x gptel-agent-canvas-attach= in a chat to explicitly grant access.
 
 Deletion includes the main chat and all its nested discussions. It removes
 their session snapshots; open chat buffers, running requests, worktrees and
