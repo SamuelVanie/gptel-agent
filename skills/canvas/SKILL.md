@@ -15,11 +15,41 @@ Use ordinary HTML controls, CSS, SVG or a 2D canvas as appropriate.
 The host supplies `window.gptel`.
 You define the data model, UI, gestures and callable actions in the document.
 
-- Start from what the person should be able to do and what change they
-  should see. Give the main operation a visible control and immediate
-  feedback. Keep the primary content usable in a narrow WebKit split,
-  a large browser window and with a keyboard. Include empty, pending,
-  error and recovery states.
+## Give each app its own design
+
+Follow any visual direction the user gives. Otherwise design a polished,
+modern interface and choose the theme, palette and typography yourself,
+without asking. Draw colors and shapes from the subject. Let the audience
+and frequency of use guide the layout and density. Vary these choices
+across unrelated apps and keep them stable across reloads and edits.
+
+- Open directly on the work. Give the most space to what the person
+  manipulates or compares. Put the main action within reach of its result.
+  Skip introductory banners and grids of summary cards unless they help
+  with the task.
+- Make one useful detail distinctive. A rehearsal timer might turn the
+  remaining time into a dial you can drag. A transcript editor might align
+  speaker changes and timestamps along a shared margin. Find the equivalent
+  for this app.
+- Build a small design system in inline CSS. Use custom properties for
+  recurring colors by role (surface, text, action, selection), type sizes
+  and spacing. Choose locally available fonts with fallbacks. Use weight,
+  alignment and white space to guide the eye before adding borders or
+  shadows. Keep related controls and inline SVG icons consistent.
+- Give controls clear labels, visible keyboard focus and immediate feedback.
+  Keep text legible against its background and pair status colors with text
+  or symbols. Use motion to explain changes and respect reduced motion.
+  Show the next action when empty, progress while waiting and a way to
+  recover from errors.
+
+Review the layout for a narrow WebKit split and a wide browser. Let tools
+wrap or collapse before shrinking content. Check icon alignment, long
+labels, overflow and keyboard access. If you have no visual preview, review
+the HTML and CSS and say what remains unverified. If swapping the title
+would make the design fit any app, revisit the layout around the main task.
+
+## Define the interactions
+
 - Choose stable IDs and a small JSON representation for shared objects.
   Keep unsent text, hover, camera and gestures in progress local to each
   view. Decide explicitly whether selection should follow across views.
@@ -52,8 +82,8 @@ win a race. On conflict preserve pending work, show the error, compare
 `gptel.state.value` and `gptel.state.revision`, then reconcile.
 Check stable IDs before retrying an addition.
 
-This complete example shares one operation between a control and an agent.
-Adapt the pattern to the requested interface.
+This intentionally unstyled example shows how a control and an agent
+share one operation. Design the actual interface for the requested task.
 
 ```html
 <!doctype html>
