@@ -23,7 +23,7 @@
 "use strict";
 // This function is copied into the opaque frame. Its only channel to
 // the host is a message port. It never receives the session credential.
-function install(state, revision) {
+function install(state, revision, chatAvailable) {
   const {port1: port, port2} = new MessageChannel();
   const handlers = new Map(), pending = new Map(), watchers = new Set();
   let next = 0, patchQueue = Promise.resolve();
@@ -66,6 +66,7 @@ function install(state, revision) {
     else p.resolve(data.result);
   };
   window.gptel = Object.freeze({
+    chatAvailable,
     state: Object.freeze({
       get value() { return structuredClone(state); },
       watch(fn) {
@@ -221,7 +222,7 @@ function install(state, revision) {
                      "img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'";
     frame.srcdoc = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
       restrict + '"><script>(' + install.toString() + ')(JSON.parse(' + serialized + '),' +
-      revision + ');<\/script>' + doc.html.replace(/^\s*<!doctype\s+html\s*>/i, "");
+      revision + ',' + (doc.chatAvailable === true) + ');<\/script>' + doc.html.replace(/^\s*<!doctype\s+html\s*>/i, "");
   } catch (error) {
     status.textContent = error.message + ". Reopen the canvas from its owning Emacs session.";
   }

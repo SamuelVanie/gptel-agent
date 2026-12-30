@@ -13,6 +13,7 @@
   "Run BODY in a main chat with an isolated host, never opening a browser."
   (declare (indent 0))
   `(let ((gptel-agent-canvas-enabled t)
+         (gptel-agent-canvas-auto-save nil)
          (gptel-agent-skill-dirs nil)
          (gptel-canvas--apps (make-hash-table :test #'equal)))
      (cl-letf (((symbol-function 'gptel-canvas-available-p) #'always)
@@ -275,6 +276,7 @@
 
 (ert-deftest gptel-agent-canvas-managed-discussion-requires-its-own-grant ()
   (let ((gptel-agent-canvas-enabled t)
+        (gptel-agent-canvas-auto-save nil)
         (gptel-canvas--apps (make-hash-table :test #'equal)))
     (cl-letf (((symbol-function 'gptel-canvas-available-p) #'always)
               ((symbol-function 'gptel-canvas-http-stop) #'ignore))

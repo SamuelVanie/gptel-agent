@@ -79,6 +79,7 @@ output{color:#bed3cb;font-size:13px;overflow-wrap:anywhere}
 <p id="answer" aria-live="polite"></p>
 <footer>
   <output></output>
+  <small id="standalone" hidden>To ask an agent, use M-x gptel-agent-canvas-attach in a chat.</small>
   <form><input type="text" required maxlength="3500" placeholder="Ask your agent about this drawing…" aria-label="Question for the agent">
     <label title="Attach a PNG of this drawing for a vision-capable model"><input type="checkbox" id="image">Send image</label>
     <button>Ask agent <svg viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></button>
@@ -270,6 +271,10 @@ $("form").onsubmit = async event=>{
   } catch (error) { status(error.message); }
   finally { button.disabled = false; }
 };
+if (gptel.chatAvailable === false) {
+  $("form").hidden = true;
+  $("#standalone").hidden = false;
+}
 gptel.state.watch(render);
 </script>
 </body>

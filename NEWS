@@ -2,6 +2,17 @@
 
 * 0.0.5-pre
 
+** Saved Canvas apps
+
+- Generated apps and whiteboards save HTML and shared data locally in
+  plaintext by default. Set =gptel-agent-canvas-auto-save= to =nil= to
+  keep new apps temporary until you explicitly save them.
+- Use =gptel-canvas-open-saved= to run a saved app on its own or
+  =gptel-agent-canvas-attach= to continue working on it in another chat.
+  Sessions remember app IDs. Restoring a chat grants no access.
+- =gptel-canvas-history= inspects a version in Emacs. Use =gptel-canvas-save=
+  to record the current state and =gptel-canvas-revert= to restore a version.
+
 ** Discussion navigation and file review
 
 - In Ediff, =q= now hides the comparison without accepting it. Press =a=

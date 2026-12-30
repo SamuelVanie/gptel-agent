@@ -26,7 +26,7 @@
   :group 'applications)
 
 (defcustom gptel-canvas-directory (locate-user-emacs-file "gptel-canvas/")
-  "Local directory for explicitly saved canvas documents and state."
+  "Local directory for saved canvas documents, data and version history."
   :type 'directory)
 
 (defcustom gptel-canvas-display 'browser
@@ -38,7 +38,7 @@
                     (file-name-directory (or load-file-name buffer-file-name))))
 
 (cl-defstruct (gptel-canvas (:constructor gptel-canvas--make))
-  id title html owner actions extra secret state
+  id title html owner actions extra secret state saved-file saved-stamp
   (revision 0) (version 1) browser-actions last-seen client errors requests)
 
 (cl-defstruct (gptel-canvas--request (:constructor gptel-canvas--request-create))
@@ -47,6 +47,8 @@
 (defvar gptel-canvas--apps (make-hash-table :test #'equal))
 (defvar gptel-canvas--sequence 0)
 (defvar gptel-canvas--calling nil)
+(defvar gptel-canvas-save-hook nil
+  "Functions called with the app after an explicit save or restore.")
 (defconst gptel-canvas--max-bytes (* 1024 1024))
 
 (defun gptel-canvas-available-p ()
@@ -135,6 +137,8 @@ trusted functions of (APP ARGS).  ARGS and STATE use JSON symbol alists."
   "Replace APP's HTML, preserving data but revoking added capabilities."
   (gptel-canvas--check app)
   (gptel-canvas--validate-html html)
+  (when (gptel-canvas-saved-file app)
+    (gptel-canvas--persist app html (gptel-canvas-state app) 'replace))
   (setf (gptel-canvas-html app) html)
   (cl-incf (gptel-canvas-version app))
   (gptel-canvas--reset app)
@@ -153,13 +157,14 @@ trusted functions of (APP ARGS).  ARGS and STATE use JSON symbol alists."
     (when (zerop (hash-table-count gptel-canvas--apps))
       (gptel-canvas-http-stop))))
 
-(defun gptel-canvas--choose ()
-  "Read a live app using completion."
+(defun gptel-canvas--choose (&optional predicate)
+  "Read a live app matching PREDICATE using completion."
   (let ((items (mapcar (lambda (app)
                          (cons (format "%s  [%s]" (gptel-canvas-title app)
                                        (gptel-canvas-id app)) app))
-                       (gptel-canvas-list))))
-    (unless items (user-error "No open canvases"))
+                       (if predicate (seq-filter predicate (gptel-canvas-list))
+                         (gptel-canvas-list)))))
+    (unless items (user-error "No matching open canvases"))
     (cdr (assoc (completing-read "Canvas: " items nil t) items))))
 
 (defun gptel-canvas-url (app)
@@ -193,7 +198,7 @@ trusted functions of (APP ARGS).  ARGS and STATE use JSON symbol alists."
 
 ;;;###autoload
 (defun gptel-canvas-stop ()
-  "Close one app and revoke its browser connection."
+  "Close one app and revoke its URL.  Saved apps remain in the library."
   (interactive)
   (gptel-canvas-close (gptel-canvas--choose)))
 
@@ -217,6 +222,10 @@ When EXPECTED-REVISION is supplied, reject changes to an outdated snapshot."
     (when (> (string-bytes (json-serialize state)) gptel-canvas--max-bytes)
       (user-error "Canvas state exceeds 1 MiB"))
     (unless (equal state (gptel-canvas-state app))
+      ;; Commit first.  A failed disk write must not acknowledge or publish
+      ;; a state change that a subsequent session cannot recover.
+      (when (gptel-canvas-saved-file app)
+        (gptel-canvas--persist app (gptel-canvas-html app) state))
       (setf (gptel-canvas-state app) state)
       (cl-incf (gptel-canvas-revision app)))
     (gptel-canvas--snapshot app)))
@@ -332,6 +341,8 @@ Each browser request is dispatched at most once, even with multiple tabs."
       (append (gptel-canvas--snapshot app)
               (list (cons 'title (gptel-canvas-title app))
                     (cons 'html (gptel-canvas-html app))
+                    (cons 'chatAvailable (if (assoc "chat.send" (gptel-canvas-actions app))
+                                             t :false))
                     (cons 'version (gptel-canvas-version app)))))
      ((not (equal (alist-get 'version data) (gptel-canvas-version app)))
       (if (equal method "poll") '((reload . t))
@@ -358,45 +369,115 @@ Each browser request is dispatched at most once, even with multiple tabs."
         t))
      (t (user-error "Unknown browser operation")))))
 
+(defun gptel-canvas--save-id-p (id)
+  "Whether ID names a persistable document, excluding host dashboards."
+  (let ((case-fold-search nil))
+    (and (stringp id) (string-match-p "\\`[a-f0-9]\\{24\\}\\'" id))))
+
 (defun gptel-canvas--file (id)
   "Return a local save file for an opaque generated ID."
-  (unless (and (stringp id) (string-match-p "\\`[a-f0-9]\\{24\\}\\'" id)
-               (not (file-remote-p gptel-canvas-directory)))
+  (unless (and (gptel-canvas--save-id-p id) (not (file-remote-p gptel-canvas-directory)))
     (user-error "Invalid canvas save ID or directory"))
   (expand-file-name (concat id ".json") gptel-canvas-directory))
 
-(defun gptel-canvas-save (app)
-  "Save APP's source and state only.  Return its stable save ID."
-  (interactive (list (gptel-canvas--choose)))
-  (gptel-canvas--check app)
-  (let* ((id (gptel-canvas-id app))
-         (file (gptel-canvas--file id))
-         (coding-system-for-write 'utf-8-unix)
-         (json (json-serialize
-                (list (cons 'title (gptel-canvas-title app))
-                      (cons 'html (gptel-canvas-html app))
-                      (cons 'state (gptel-canvas-state app))))))
-    (make-directory gptel-canvas-directory t)
-    (let ((temp (make-temp-file (expand-file-name ".canvas-" gptel-canvas-directory))))
+(defun gptel-canvas--write (file data &optional replace)
+  "Write document DATA atomically to FILE, overwriting only with REPLACE."
+  (let ((directory (file-name-directory file))
+        (coding-system-for-write 'utf-8-unix))
+    (make-directory directory t)
+    (let ((temp (make-temp-file (expand-file-name ".canvas-" directory))))
       (unwind-protect
           (progn
-            (write-region json nil temp nil 'silent)
-            (rename-file temp file t))
-        (when (file-exists-p temp) (delete-file temp))))
-    id))
+            (write-region (json-serialize data) nil temp nil 'silent)
+            (rename-file temp file replace))
+        (when (file-exists-p temp) (delete-file temp))))))
 
-(defun gptel-canvas--read (id)
-  "Read explicitly saved data for ID."
-  (let ((file (gptel-canvas--file id)))
+(defun gptel-canvas--history-directory (id)
+  "Return the local version directory for ID."
+  (let ((directory (concat (file-name-sans-extension (gptel-canvas--file id)) ".versions")))
+    (when (file-symlink-p directory) (user-error "Invalid canvas history directory"))
+    directory))
+
+(defun gptel-canvas-versions (id)
+  "List saved version numbers for ID, most recent first."
+  (let ((directory (gptel-canvas--history-directory id)))
+    (when (file-directory-p directory)
+      (sort (mapcar #'string-to-number
+                    (directory-files directory nil "\\`[1-9][0-9]*\\.json\\'"))
+            #'>))))
+
+(defun gptel-canvas--version-file (id number)
+  "Return the saved file for ID at version NUMBER."
+  (unless (and (integerp number) (> number 0)) (user-error "Invalid canvas version"))
+  (expand-file-name (format "%d.json" number) (gptel-canvas--history-directory id)))
+
+(defun gptel-canvas--checkpoint (id data)
+  "Preserve DATA as a new immutable version of ID if it changed."
+  (let ((latest (car (gptel-canvas-versions id))))
+    (unless (and latest (equal data (gptel-canvas--read id latest)))
+      (gptel-canvas--write (gptel-canvas--version-file id (1+ (or latest 0))) data))))
+
+(defun gptel-canvas--stamp (file)
+  "Identify the last atomic publication of FILE."
+  (when (file-symlink-p file) (user-error "Invalid canvas file"))
+  (when-let* ((attrs (file-attributes file)))
+    (list (file-attribute-inode-number attrs) (file-attribute-modification-time attrs)
+          (file-attribute-size attrs))))
+
+(defun gptel-canvas--persist (app html state &optional checkpoint)
+  "Commit HTML and STATE for APP.  CHECKPOINT records a recoverable version.
+For a source replacement or rollback, also preserve the last working state."
+  (let* ((id (gptel-canvas-id app))
+         (file (or (gptel-canvas-saved-file app) (gptel-canvas--file id)))
+         (gptel-canvas-directory (file-name-directory file))
+         (data (list (cons 'title (gptel-canvas-title app))
+                     (cons 'html html) (cons 'state state))))
+    (unless (equal (gptel-canvas-saved-stamp app) (gptel-canvas--stamp file))
+      (user-error "Canvas changed on disk.  Reopen the saved app before editing"))
+    (when (eq checkpoint 'replace)
+      (gptel-canvas--checkpoint id (gptel-canvas--read id)))
+    (when checkpoint (gptel-canvas--checkpoint id data))
+    (gptel-canvas--write file data t)
+    (setf (gptel-canvas-saved-file app) file
+          (gptel-canvas-saved-stamp app) (gptel-canvas--stamp file))))
+
+;;;###autoload
+(defun gptel-canvas-save (app)
+  "Save APP, checkpoint its source and state, and return its stable ID.
+Further state changes update the working copy.  Extra grants, temporary
+browser credentials and chat content are never part of a checkpoint."
+  (interactive (list (gptel-canvas--choose
+                      (lambda (app) (gptel-canvas--save-id-p (gptel-canvas-id app))))))
+  (gptel-canvas--check app)
+  (gptel-canvas--persist app (gptel-canvas-html app) (gptel-canvas-state app) t)
+  (run-hook-with-args 'gptel-canvas-save-hook app)
+  (when (called-interactively-p 'interactive)
+    (message "Saved %s. Changes now save automatically" (gptel-canvas-title app)))
+  (gptel-canvas-id app))
+
+(defun gptel-canvas--read (id &optional number)
+  "Read saved data for ID or its historical version NUMBER."
+  (let ((file (if number (gptel-canvas--version-file id number)
+                (gptel-canvas--file id))))
     (unless (and (file-regular-p file) (not (file-symlink-p file)))
       (user-error "No such saved canvas"))
     (with-temp-buffer
       (let ((coding-system-for-read 'utf-8-unix)) (insert-file-contents file))
-      (json-parse-buffer :object-type 'alist))))
+      (let ((data (json-parse-buffer :object-type 'alist)))
+        (unless (and (stringp (alist-get 'title data))
+                     (<= 1 (length (alist-get 'title data)) 160)
+                     (not (string-blank-p (alist-get 'title data)))
+                     (assq 'state data) (gptel-canvas--object-p (alist-get 'state data))
+                     (<= (string-bytes (json-serialize (alist-get 'state data)))
+                         gptel-canvas--max-bytes))
+          (user-error "Invalid canvas document"))
+        (gptel-canvas--validate-html (alist-get 'html data))
+        data))))
 
 (defun gptel-canvas-saved ()
   "Return an alist of saved canvas IDs and their titles."
-  (when (file-directory-p gptel-canvas-directory)
+  (when (and (not (file-remote-p gptel-canvas-directory))
+             (file-directory-p gptel-canvas-directory))
     (delq nil
           (mapcar (lambda (file)
                     (let ((id (file-name-base file)))
@@ -406,11 +487,98 @@ Each browser request is dispatched at most once, even with multiple tabs."
 
 (defun gptel-canvas-restore (id owner actions)
   "Restore ID for OWNER with freshly authorized ACTIONS."
-  (let ((data (gptel-canvas--read id)))
-    (gptel-canvas-create :id id :owner owner :actions actions
-                         :title (alist-get 'title data)
-                         :html (alist-get 'html data)
-                         :state (alist-get 'state data))))
+  (let* ((file (gptel-canvas--file id))
+         (stamp (gptel-canvas--stamp file))
+         (data (gptel-canvas--read id))
+         (app (gptel-canvas-create :id id :owner owner :actions actions
+                                   :title (alist-get 'title data)
+                                   :html (alist-get 'html data))))
+    ;; Replaying the whole snapshot as a patch reverses key order, creating
+    ;; spurious checkpoints even if the user saves without editing.
+    (setf (gptel-canvas-state app) (alist-get 'state data)
+          (gptel-canvas-revision app) (if (gptel-canvas-state app) 1 0)
+          (gptel-canvas-saved-file app) file
+          (gptel-canvas-saved-stamp app) stamp)
+    (run-hook-with-args 'gptel-canvas-save-hook app)
+    app))
+
+(defun gptel-canvas--choose-saved (&optional attached)
+  "Read a saved ID, marking ATTACHED session references."
+  (let ((choices
+         (mapcar (lambda (entry)
+                   (let ((id (car entry)))
+                     (cons (format "%s%s  [%s]%s"
+                                   (if (member id attached) "This chat · " "")
+                                   (cdr entry) id (if (gptel-canvas-get id) " · live" ""))
+                           id)))
+                 (gptel-canvas-saved))))
+    (unless choices (user-error "No saved canvases"))
+    (cdr (assoc (completing-read "Saved canvas: " choices nil t) choices))))
+
+;;;###autoload
+(defun gptel-canvas-open-saved (id)
+  "Run a saved canvas by ID without starting a chat.
+If already active, open another view of the existing live app."
+  (interactive (list (gptel-canvas--choose-saved)))
+  (let ((app (gptel-canvas-get id)))
+    (when (and app (not (equal (gptel-canvas--file id) (gptel-canvas-saved-file app))))
+      (user-error "A different live canvas uses that ID"))
+    (gptel-canvas-open (or app (gptel-canvas-restore id nil nil)))))
+
+(defun gptel-canvas--choose-version (id prompt)
+  "Read a saved version of ID by date and size using PROMPT."
+  (let ((choices
+          (mapcar (lambda (number)
+                    (let ((attrs (file-attributes (gptel-canvas--version-file id number))))
+                      (cons (format "v%d · %s · %s" number
+                                    (format-time-string "%F %T" (file-attribute-modification-time attrs))
+                                    (file-size-human-readable (file-attribute-size attrs)))
+                            number)))
+                  (gptel-canvas-versions id))))
+    (unless choices (user-error "No versions yet.  Use gptel-canvas-save first"))
+    (cdr (assoc (completing-read prompt choices nil t) choices))))
+
+;;;###autoload
+(defun gptel-canvas-history (id number)
+  "Inspect saved canvas ID at version NUMBER without executing its code."
+  (interactive
+   (let ((id (gptel-canvas--choose-saved)))
+     (list id (gptel-canvas--choose-version id "Inspect version: "))))
+  (let* ((data (gptel-canvas--read id number))
+         (buffer (get-buffer-create (format "*Canvas %s v%d*" id number))))
+    (with-current-buffer buffer
+      (special-mode)
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (propertize (format "%s · v%d" (alist-get 'title data) number) 'face 'bold)
+                "\nUse M-x gptel-canvas-revert on the open app to restore this version.\n\n"
+                (propertize "Shared data\n" 'face 'bold)
+                (json-serialize (alist-get 'state data))
+                (propertize "\n\nSource\n" 'face 'bold)
+                (alist-get 'html data))
+        (goto-char (point-min))
+        (set-buffer-modified-p nil)))
+    (pop-to-buffer buffer)))
+
+;;;###autoload
+(defun gptel-canvas-revert (app number)
+  "Restore APP's source and state from version NUMBER, preserving current work."
+  (interactive
+   (let* ((app (gptel-canvas--choose #'gptel-canvas-saved-file))
+          (gptel-canvas-directory (file-name-directory (gptel-canvas-saved-file app))))
+     (list app (gptel-canvas--choose-version (gptel-canvas-id app) "Restore version: "))))
+  (gptel-canvas--check app)
+  (unless (gptel-canvas-saved-file app) (user-error "Save this canvas first"))
+  (let* ((gptel-canvas-directory (file-name-directory (gptel-canvas-saved-file app)))
+         (data (gptel-canvas--read (gptel-canvas-id app) number))
+         (html (alist-get 'html data))
+         (state (alist-get 'state data)))
+    (gptel-canvas--persist app html state 'replace)
+    (setf (gptel-canvas-html app) html (gptel-canvas-state app) state)
+    (cl-incf (gptel-canvas-revision app))
+    (cl-incf (gptel-canvas-version app))
+    (gptel-canvas--reset app)
+    (message "Restored %s v%d. Previous work retained" (gptel-canvas-title app) number)))
 
 (provide 'gptel-canvas)
 ;;; gptel-canvas.el ends here

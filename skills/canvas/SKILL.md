@@ -73,8 +73,14 @@ libraries, browser storage, credentials, command execution or second server.
   before repeating an operation.
 - Use `patch` with a fresh `revision` from inspect and a JSON object encoded as
   a string in `data`. Reinspect and reconcile if the user changed state.
-  Use `save` on request to persist source and data locally. Report the save ID.
-  `restore` needs that ID and user approval, then use `open`. Grants do not persist.
+  New apps save locally by default (`gptel-agent-canvas-auto-save`). Saved
+  apps keep data changes and recoverable source versions. Use `save` for an
+  explicit save and report the ID. `restore` needs that ID and user approval,
+  then use `open`. Users can attach a saved app to another enabled chat with
+  `M-x gptel-agent-canvas-attach`. Grants do not persist.
+- Apps also run standalone. When `gptel.chatAvailable === false`, keep
+  local interactions available and replace chat controls with a hint to
+  run `M-x gptel-agent-canvas-attach` in a chat.
 - For AI assistance, provide an explicit user control calling
   `await gptel.call("chat.send", {message})` with up to 4096 characters.
   Include the desired result key or action. Emacs shows the message for

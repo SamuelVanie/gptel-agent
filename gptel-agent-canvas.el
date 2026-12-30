@@ -17,6 +17,12 @@
 (declare-function gptel-runner-canvas-actions "gptel-runner-canvas" ())
 (declare-function gptel-canvas-whiteboard "gptel-canvas" (owner actions))
 
+(defcustom gptel-agent-canvas-auto-save t
+  "Save newly generated apps and whiteboards in the local Canvas library.
+Source and shared data are plaintext.  Set this to nil for transient apps.
+Explicitly saved or restored apps always persist subsequent changes."
+  :type 'boolean :group 'gptel-canvas)
+
 (cl-defstruct (gptel-agent-canvas--grant (:constructor gptel-agent-canvas--make))
   owner discussion directory request runner inherited-transforms)
 
@@ -85,7 +91,7 @@
 ;;;###autoload
 (defun gptel-agent-canvas-disable ()
   "Revoke this chat's grant and close its generated browser apps.
-Save wanted apps before disabling.  The shared Runner dashboard stays open."
+Saved apps remain on disk.  The shared Runner dashboard stays open."
   (interactive)
   (let ((grant gptel-agent-canvas--grant))
     (setq gptel-agent-canvas--grant nil)
@@ -256,6 +262,26 @@ this command.  Access lasts until disabled or the chat is closed."
   "Return the default generated-app actions for GRANT."
   (list (cons "chat.send" (apply-partially #'gptel-agent-canvas--send grant))))
 
+(defun gptel-agent-canvas--remember (app)
+  "Record APP's stable ID in its owning chat, without persisting grants."
+  (when-let* ((owner (gptel-canvas-owner app))
+              ((buffer-live-p owner)))
+    (with-current-buffer owner
+      (when (and (gptel-agent-canvas--current)
+                 (not (member (gptel-canvas-id app) gptel-agent-session--canvases)))
+        (push (gptel-canvas-id app) gptel-agent-session--canvases)
+        (gptel-agent-session--mark-dirty)))))
+
+(add-hook 'gptel-canvas-save-hook #'gptel-agent-canvas--remember)
+
+(defun gptel-agent-canvas--created (app)
+  "Apply the user's persistence choice to a new APP."
+  (when gptel-agent-canvas-auto-save
+    (condition-case err
+        (gptel-canvas-save app)
+      ((error quit) (gptel-canvas-close app) (signal (car err) (cdr err)))))
+  app)
+
 ;;;###autoload
 (defun gptel-agent-canvas-whiteboard ()
   "Open a new shared whiteboard in this enabled chat."
@@ -263,7 +289,8 @@ this command.  Access lasts until disabled or the chat is closed."
   (let ((grant (gptel-agent-canvas--current)))
     (gptel-agent-canvas--check grant)
     (gptel-canvas-open
-     (gptel-canvas-whiteboard (current-buffer) (gptel-agent-canvas--actions grant)))))
+     (gptel-agent-canvas--created
+      (gptel-canvas-whiteboard (current-buffer) (gptel-agent-canvas--actions grant))))))
 
 (defun gptel-agent-canvas--restore (grant id)
   "Restore a fresh chat-bound app from saved ID under GRANT."
@@ -272,17 +299,62 @@ this command.  Access lasts until disabled or the chat is closed."
                         (gptel-agent-canvas--actions grant)))
 
 ;;;###autoload
+(defun gptel-agent-canvas-attach (id)
+  "Open saved app ID in this chat, offering to move it from a previous owner.
+Interactive use enables Canvas in the selected chat.  Moving an app revokes
+its old URL and Runner access.  Other chats retain only saved references."
+  (interactive (list (gptel-canvas--choose-saved gptel-agent-session--canvases)))
+  (let ((app (gptel-canvas-get id)))
+    (gptel-canvas--read id)
+    (unless (or (null app) (eq (gptel-canvas-owner app) (current-buffer)))
+      (unless (and (equal (gptel-canvas-saved-file app) (gptel-canvas--file id))
+                   (yes-or-no-p
+                    (format "Move %S from %S to %S, disconnecting old views and grants? "
+                            (gptel-canvas-title app)
+                            (if (buffer-live-p (gptel-canvas-owner app))
+                                (buffer-name (gptel-canvas-owner app)) "standalone")
+                            (buffer-name))))
+        (user-error "Canvas transfer cancelled")))
+    (when (and (called-interactively-p 'any) (not (gptel-agent-canvas--current)))
+      (gptel-agent-canvas-enable)
+      ;; Re-enabling a stale grant closes its apps, including this one.
+      (when (and app (eq (gptel-canvas-owner app) (current-buffer))
+                 (not (gptel-canvas-get id)))
+        (setq app nil)))
+    (let ((grant (gptel-agent-canvas--current)))
+      (gptel-agent-canvas--check grant)
+      (unless (eq app (gptel-canvas-get id))
+        (user-error "Canvas changed, choose it again"))
+      (when (and app (not (eq (gptel-canvas-owner app) (current-buffer))))
+        (gptel-canvas-close app)
+        (setq app nil))
+      (gptel-canvas-open (or app (gptel-agent-canvas--restore grant id))))))
+
+;;;###autoload
 (defun gptel-agent-canvas-restore ()
-  "Choose a saved app and reopen it in this enabled chat, without Runner access."
+  "Choose a saved app and reopen it in this enabled chat."
   (interactive)
-  (let* ((grant (gptel-agent-canvas--current))
-         (_ (gptel-agent-canvas--check grant))
-         (choices (mapcar (lambda (entry)
-                            (cons (format "%s · %s" (cdr entry) (car entry)) (car entry)))
-                          (gptel-canvas-saved))))
-    (unless choices (user-error "No saved canvases"))
-    (let ((id (cdr (assoc (completing-read "Restore canvas: " choices nil t) choices))))
-      (gptel-canvas-open (gptel-agent-canvas--restore grant id)))))
+  (gptel-agent-canvas--check (gptel-agent-canvas--current))
+  (gptel-agent-canvas-attach (gptel-canvas--choose-saved gptel-agent-session--canvases)))
+
+;;;###autoload
+(defun gptel-agent-canvas-detach (id)
+  "Forget saved app ID in this chat and close its view if owned here.
+The app and its versions remain in the library."
+  (interactive
+   (let ((saved (gptel-canvas-saved)))
+     (unless gptel-agent-session--canvases (user-error "No attached canvases"))
+     (let ((choices (mapcar (lambda (key)
+                              (cons (format "%s [%s]" (or (cdr (assoc key saved)) "Missing") key)
+                                    key))
+                            gptel-agent-session--canvases)))
+       (list (cdr (assoc (completing-read "Detach canvas: " choices nil t) choices))))))
+  (unless (member id gptel-agent-session--canvases) (user-error "Canvas not attached"))
+  (when-let* ((app (gptel-canvas-get id))
+              ((eq (gptel-canvas-owner app) (current-buffer))))
+    (gptel-canvas-close app))
+  (setq gptel-agent-session--canvases (remove id gptel-agent-session--canvases))
+  (gptel-agent-session--mark-dirty))
 
 (defun gptel-agent-canvas--allow-runner (grant destination)
   "Confirm Runner access for DESTINATION under GRANT."
@@ -356,9 +428,10 @@ this command.  Access lasts until disabled or the chat is closed."
     ("list" (vconcat (mapcar #'gptel-agent-canvas--summary (gptel-agent-canvas--apps grant))))
     ("create"
      (gptel-agent-canvas--summary
-      (gptel-canvas-create :title title :html html
-                           :owner (gptel-agent-canvas--grant-owner grant)
-                           :actions (gptel-agent-canvas--actions grant))))
+      (gptel-agent-canvas--created
+       (gptel-canvas-create :title title :html html
+                            :owner (gptel-agent-canvas--grant-owner grant)
+                            :actions (gptel-agent-canvas--actions grant)))))
     ("restore"
      (unless (and (stringp id)
                   (yes-or-no-p (format "Restore saved canvas %S into chat %S? "

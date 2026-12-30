@@ -2,10 +2,10 @@
 
 [[file:../README.org][gptel-agent]]
 
-A canvas is an independent HTML, CSS and JavaScript app. It opens in your
-browser and stays connected to the Emacs session that created it. You and
-your agent can inspect the same data and use the same named actions. Open
-as many independent apps as you need and switch between their tabs.
+A canvas is an HTML, CSS and JavaScript app hosted by Emacs. Use it in
+your browser or beside your chat in an Emacs WebKit window. You and your
+agent can inspect the same data and use the same named actions. Saved
+apps can also run without a chat.
 
 * Enable Canvas
 
@@ -16,6 +16,8 @@ GnuTLS and a modern browser. Native Emacs canvas image support is optional.
 #+begin_src emacs-lisp
 (require 'gptel-agent)
 (setq gptel-agent-canvas-enabled t)
+;; Uncomment to keep new apps and whiteboards in memory until you save them.
+;; (setq gptel-agent-canvas-auto-save nil)
 (gptel-agent-update)
 ;; Optional on a graphical Emacs build with WebKit
 ;; (setq gptel-canvas-display 'xwidget)
@@ -37,7 +39,8 @@ the tool without inserting a skill request. A grant belongs to that
 chat. It does not pass to other chats, workers or restored sessions.
 Workers and supervised runs cannot activate Canvas.
 Use =M-x gptel-agent-canvas-disable= to withdraw the grant and close
-that chat's generated apps. Save any apps you want to keep first.
+that chat's generated apps. Saved apps remain in the local library.
+If you opted out of automatic saving, save any new apps you want to keep first.
 
 * Try a drawing
 
@@ -84,14 +87,59 @@ does not acquire credentials for ticket trackers or code hosts. To show
 real tickets or reply to a review, use an authorized integration in Emacs
 and explicitly select the data and actions to expose.
 
-* Manage apps
+* Reopen a saved app
+
+Run =M-x gptel-canvas-open-saved= to use a saved app on its own. Drawing
+and other local controls work without a chat. To use =Ask agent=, run
+=M-x gptel-agent-canvas-attach= in the destination chat. This enables
+Canvas there if needed, subject to the setup above.
+
+Each app has one live instance per Emacs session. Opening a live app
+adds another view with the existing owner and grants. Attaching it to a
+different chat asks you to confirm the move, disconnects old views,
+revokes the previous URL and removes any extra Runner access. The old
+chat keeps a reference to the saved app.
+
+With [[file:discussions.org][gptel-agent-session-mode]] enabled, each chat remembers its saved app
+IDs. Restoring a chat leaves apps closed and grants inactive. Use
+=M-x gptel-agent-canvas-attach= to reconnect. The picker marks references
+with =This chat= and active apps with =live=. The agent can list only
+the apps active in its chat, including any attached Runner dashboard.
 
 | Command | Effect |
 |---------+--------|
 | =gptel-canvas-open= | Choose an active app and open another view. |
-| =gptel-canvas-save= | Save a generated app's current source and data locally. |
-| =gptel-agent-canvas-restore= | Reopen a saved app in an enabled chat with fresh credentials. |
-| =gptel-canvas-stop= | Revoke one app's URL and discard its in-memory state. |
+| =gptel-agent-canvas-restore= | Attach a saved app in a chat that already has Canvas enabled. |
+| =gptel-agent-canvas-detach= | Remove this chat's reference and close the app if this chat owns it. |
+| =gptel-canvas-save= | Save a generated app or whiteboard and record a version. |
+| =gptel-canvas-history= | Inspect a saved version's data and source in Emacs without running it. |
+| =gptel-canvas-revert= | Restore an open app's source and shared data from a saved version. |
+| =gptel-canvas-stop= | Disconnect all views of one app and discard any unsaved data. |
+
+* Saving and version history
+
+New apps and whiteboards save by default. Set =gptel-agent-canvas-auto-save=
+to =nil= for temporary apps.
+Once you save or restore an app, every change to shared data updates its
+working copy, even with this option disabled. The Runner dashboard stays
+outside the library.
+
+Use =M-x gptel-canvas-save= before a change you may want to undo. A new
+version is recorded when the source or data differs from the last version.
+Ordinary data updates leave the history alone. Replacing the source or
+reverting preserves the current work first, records the replacement and
+revokes any extra Runner access. Choose a version by date and size with
+=M-x gptel-canvas-revert=.
+
+The local =gptel-canvas-directory= holds the working copy in =ID.json= and
+numbered versions in =ID.versions/=. Each can contain up to 2 MiB of HTML
+and 1 MiB of shared data. Canvas keeps versions until you remove them.
+Files are plaintext and can include sensitive app data. Canvas excludes
+browser keys, permissions and the chat transcript. Review saved code before
+reopening it. If the file changed on disk, stop the app and reopen it to
+load the latest copy.
+
+* Connected views
 
 Closing a tab leaves the app in memory. Browser actions need a connected
 view. The focused tab takes precedence if several show the same app.
@@ -104,11 +152,6 @@ the page. You can keep the dashboard beside the chat in a split window.
 Runner jobs and authorized Emacs operations such as checking status
 and reading results remain available while the view is offline.
 Stopping the Runner dashboard leaves its jobs running.
-
-Saved files in =gptel-canvas-directory= contain plaintext HTML and JSON.
-They may include sensitive data. They exclude runtime grants, browser
-keys and chat history. Saving is explicit. Check the source and contents
-before reopening a saved app.
 
 * Build a custom interface
 
@@ -134,7 +177,9 @@ Treat generated code as code and review it before granting access.
 - Use =await gptel.call(name, args)= for registered actions or authorized
   Emacs operations. Reserve =chat.= and =runner.= for the host. A
   =chat.send= response confirms submission. Ask the agent to patch a
-  result field or invoke an action when the work is done.
+  result field or invoke an action when the work is done. If
+  =gptel.chatAvailable= is false, hide the chat controls and explain how
+  to attach the app in Emacs. Local controls should still work.
 
 The local HTTP listener starts on first open, binds to 127.0.0.1 and
 stops when the last app is revoked. Keep launch URLs private. The host
