@@ -65,8 +65,231 @@ function install(state, revision, chatAvailable) {
     if (data.error) p.reject(Error(data.error));
     else p.resolve(data.result);
   };
+  // Local drawing geometry for the sandbox. Accessing it never registers
+  // actions, writes shared data, or contacts the parent window.
+  function makeInk() {
+    // Original pen paths in a ten-unit writing grid. The number is the advance.
+    // Lowercase entry and exit strokes meet at y=8. M lifts the pen, including
+    // for dots and crossbars. No browser font or text rasterization is involved.
+    const alphabet = {
+      a:[7,"M0 8Q1 7 2 5.5C4 3 6 4 5 5.5C4 3 1 5 1 8Q1 13 5 6Q4 13 7 8"],
+      b:[6,"M0 8C4 3 3 -2 1.5 0Q0 3 .6 9C3 1 7 5 4 9Q2 11 1 9C3 10 5 9 6 8"],
+      c:[6,"M0 8C2 4 5 3 4 6C4 3 1 5 1 8Q1 12 6 8"],
+      d:[7,"M0 8C2 4 4 3 5 6C4 3 1 5 1 8Q1 13 5 6Q7 -4 5 1Q4 15 7 8"],
+      e:[5.5,"M0 8C7 6 3.5 2 1.5 5.5C-1 10 2.5 12 5.5 8"],
+      f:[5,"M0 8C6 3 3 0 2.5 0C0 0 1 16 2.5 13C4 10 0 8 2 8.5Q3 9 5 8M0 5L4 4.5"],
+      g:[7,"M0 8C2 4 4 3 5 5.5C4 3 1 5 1 8Q1 13 5 6C5 18 -1 14 2 12Q4 10 7 8"],
+      h:[7,"M0 8C5 1 1 -3 1 2L1 10C3 3 5 3 5 6Q4 13 7 8"],
+      i:[3.5,"M0 8Q1 7 1.5 5Q.5 13 3.5 8M1.6 2.4L1.7 2.1"],
+      j:[4,"M0 8Q1 7 2 5C3 19 -4 14 0 11.5Q2 10 4 8M2 2.4L2.1 2.1"],
+      k:[6.5,"M0 8C5 1 1 -3 1 2L1 10M1 8Q3 4 5 4M2 7Q4 12 6.5 8"],
+      l:[4,"M0 8C5 1 1 -3 .8 2Q0 14 4 8"],
+      m:[10,"M0 8Q1 7 1 5L1 10Q5 0 4.5 7L4.5 10C6 3 8 3 8 6Q7 13 10 8"],
+      n:[7,"M0 8Q1 7 1 5L1 10C3 3 5 3 5 6Q4 13 7 8"],
+      o:[6,"M0 8Q1 7 1.5 5.5C3 2 6 5 4.5 8C3 12 0 10 1.5 5.5M3 5Q4 9 6 8"],
+      p:[7,"M0 8L1.5 5L1 14M1 9C5 0 7 7 4 9Q2 11 1.5 9Q4 11 7 8"],
+      q:[7,"M0 8C2 4 4 3 5 6C4 3 1 5 1 8Q1 13 5 6L5 14M5 10L7 8"],
+      r:[5.5,"M0 8C2 5 1 3 .7 5Q.5 6 3.5 5Q2 12 5.5 8"],
+      s:[5.5,"M0 8L3.3 4C2 6 6 8 3 9.5Q1 11 .5 9Q3 11 5.5 8"],
+      t:[4.5,"M0 8L1.5 5L1.7 1.5Q0 14 4.5 8M0 4.5L4 4"],
+      u:[7,"M0 8L1.5 5C0 12 3 11 5 5Q4 13 7 8"],
+      v:[6,"M0 8Q1 6 1 5Q1 15 4.5 5Q4 8 6 8"],
+      w:[9,"M0 8L1.5 5C0 12 3 11 4.5 5C4 12 6 11 7.5 5Q7 8 9 8"],
+      x:[6,"M0 8L2 5Q4 12 6 8M.7 10L5 4"],
+      y:[7,"M0 8L1.5 5C0 12 3 11 5 5C5 18 -1 14 2 12Q4 10 7 8"],
+      z:[6.5,"M0 8Q2 3 4.5 5L1 10C6 6 5 14 2 14Q-.5 14 6.5 8"],
+      A:[9,"M0 10Q3 2 5 0Q5.5 7 7.5 10M1 6.5L7 6"],
+      B:[9,"M1 1L1 10M0 1C9 -3 9 4 2 5C10 3 9 11 1 10"],
+      C:[9,"M7 2C7 -2 1 0 1 6Q1 13 8 8"],
+      D:[9,"M1 1Q.6 7 1 10M0 1C10 -3 11 10 1 10"],
+      E:[8,"M7 1C2 -2 -1 4 4 4.5C-2 5 0 13 7 8"],
+      F:[8,"M1 10L2 .5M0 1L7 0M0 5.5L6 5"],
+      G:[9,"M7 2C6 -3 0 2 1 7C2 13 7 9 7 6L4.5 6M7 6L7 10"],
+      H:[9,"M1 .5Q.4 6 1 10M7 0Q6 10 7.5 10M0 6L8 4.5"],
+      I:[5,"M0 .6L4 0M2 .5L1.5 10M0 10L4 9.5"],
+      J:[7,"M1 .5L6 0M5 .5C6 14 -1 11 0 7"],
+      K:[9,"M1 .4L.8 10M7 0L1 6Q4 7 8 10"],
+      L:[8,"M0 10C7 -1 1 -4 1 3Q1 8 .5 10Q4 9 7 10"],
+      M:[11,"M0 10L1 0Q3 4 4 8L8.5 0Q8 7 9.5 10"],
+      N:[9,"M.5 10L1 0Q4 7 7 10L7.5 0"],
+      O:[9,"M5 0C0 -.2 -1 10 4 10C9 10 9 0 5 0L3 1"],
+      P:[8,"M1 1L1 10M0 1C8 -3 10 5 1 6"],
+      Q:[9,"M5 0C0 -.2 -1 10 4 10C9 10 9 0 5 0L3 1M4 7L8 11"],
+      R:[9,"M1 1L1 10M0 1C9 -3 9 5 1 5.5Q4 7 8 10"],
+      S:[8,"M6.5 2C7 -2 -2 1 2.5 4Q10 8 4 10Q1 11 0 8"],
+      T:[9,"M0 1Q4 0 8 .3M4 .5L3.2 10"],
+      U:[9,"M1 0C-1 15 7 12 7 3L7.5 0"],
+      V:[9,"M.5 0L3 10L8 0"],
+      W:[12,"M0 .5L2 10L5 2L7 10Q10 3 10.5 0"],
+      X:[9,"M1 0Q3 6 8 10M7 0L0 10"],
+      Y:[9,"M0 .5Q2 4 4 5.5L8 0M4 5.5L3.5 10"],
+      Z:[8,"M0 1L7 0L0 10L7 9.5M1.5 5L5.5 4.7"],
+      0:[7,"M4 0C0 0 0 10 3 10C7 10 7 0 4 0"],
+      1:[5,"M0 3L2.5 .4L2 10M0 10L4 9.7"],
+      2:[7,"M0 2C1 -2 11 -1 0 10Q4 9 6 10"],
+      3:[7,"M0 1Q8 -2 5 2L2 5C7 3 7 11 1 10L0 9"],
+      4:[7,"M4 0L0 7L6 6M4.6 4L4.5 10"],
+      5:[7,"M6 .2L1 .5L.5 5C7 1 8 11 2 10L0 9"],
+      6:[7,"M5 0Q-1 4 1 9C4 13 8 6 4 5Q2 4 1 7"],
+      7:[7,"M0 .7L6 0Q3 5 2 10M1.5 5L5.5 4.5"],
+      8:[7,"M2 5C-2 1 5 -2 5 2C5 5 0 6 1 9C2 12 9 9 2 5"],
+      9:[7,"M5 4C2 8 -1 3 2 1Q8 -3 4 10"],
+      "!":[4,"M1 0L1 6.5M1 9.7L1 10"],
+      "?":[7,"M0 2C2 -3 9 1 4 4Q2 5 2 6.5M2 9.7L2 10"],
+      ".":[3,"M1 9.7L1 10"], ",":[3,"M1 9.5L0 11.5"],
+      ":":[3,"M1 5L1 5.3M1 9.7L1 10"], ";":[3,"M1 5L1 5.3M1 9.5L0 11.5"],
+      "'":[3,"M1 0L.6 2"], '"':[4,"M.5 0L0 2M2.5 0L2 2"],
+      "-":[6,"M.5 6L4.5 5.8"], "_":[7,"M0 11L6 11"],
+      "+":[7,"M0 6L6 6M3 3L3 9"], "=":[7,"M0 4L6 4M0 7L6 7"],
+      "/":[6,"M0 11L5 0"], "\\":[6,"M0 0L5 11"],
+      "(":[5,"M3 0Q-2 6 3 12"], ")":[5,"M0 0Q5 6 0 12"],
+      "[":[5,"M3 0L1 0L1 12L3 12"], "]":[5,"M0 0L2 0L2 12L0 12"],
+      "{":[5,"M3 0C0 0 3 6 0 6C3 6 0 12 3 12"], "}":[5,"M0 0C3 0 0 6 3 6C0 6 3 12 0 12"],
+      "<":[7,"M5 2L0 6L5 10"], ">":[7,"M0 2L5 6L0 10"],
+      "*":[6,"M2 1L2 6M0 2L4 5M0 5L4 2"], "|":[3,"M1 0L1 12"],
+      "#":[8,"M2 1L1 10M6 1L5 10M0 4L7 3.8M0 7L7 6.8"],
+      "$":[8,"M6 3C6 0 -2 3 3 5Q9 8 4 9Q1 10 0 8M3 0L3 11"],
+      "%":[9,"M1 10L7 0M2 1C-.5 1 0 4 2 4C4 4 4 1 2 1M6 6C4 6 4 9 6 9C8 9 8 6 6 6"],
+      "&":[9,"M7 5C4 13 -2 10 2 6C9 0 2 -1 2 2Q2 6 8 10"],
+      "@":[11,"M6 7Q7 2 4 4C1 7 5 9 6 5C5 11 12 4 7 1C0 -3 -3 12 8 10"],
+      "^":[6,"M0 4L2 1L4 4"], "~":[7,"M0 6C2 2 4 9 6 5"], "\x60":[3,"M0 0L1 2"]
+    };
+    // Sample each curve once. Hit testing and PNG export follow exactly the
+    // same center lines as the drawing, including gaps between paths.
+    function trace(spec) {
+      const tokens = spec.match(/[MLQC]|-?[\d.]+/g);
+      let i=0, path;
+      const take = ()=>[Number(tokens[i++]),Number(tokens[i++])];
+      const paths = [];
+      while (i<tokens.length) {
+        const op = tokens[i++], a=take();
+        if (op==="M") paths.push(path=[a]);
+        else if (op==="L") path.push(a);
+        else {
+          const start = path.at(-1), b=take(), c=op==="C" ? take() : null;
+          const steps = c ? 16 : 8;
+          for (let j=1;j<=steps;j++) {
+            const t=j/steps, u=1-t;
+            path.push(start.map((p,k)=>c
+              ? u*u*u*p+3*u*u*t*a[k]+3*u*t*t*b[k]+t*t*t*c[k]
+              : u*u*p+2*u*t*a[k]+t*t*b[k]));
+          }
+        }
+      }
+      return paths;
+    }
+    const accents = {
+      "\u0300":"M-1 -3L.5 -1.5", "\u0301":"M1 -3L-.5 -1.5",
+      "\u0302":"M-1.6 -1.4L0 -3L1.6 -1.5", "\u0303":"M-2 -2C-1 -4 1 0 2 -2.5",
+      "\u0308":"M-1.2 -2L-1.2 -1.8M1.2 -2L1.2 -1.8",
+      "\u030a":"M0 -3C-1.5 -3 -1.5 -1 0 -1C1.5 -1 1.5 -3 0 -3",
+      "\u0327":"M0 0Q2 2 -1 2.5", "\u030c":"M-1.6 -3L0 -1.5L1.6 -3"
+    };
+    const glyphs = new Map();
+    function glyph(char) {
+      if (glyphs.has(char)) return glyphs.get(char);
+      const [base,accent,extra] = char.normalize("NFD");
+      if (!alphabet[base] || extra || (accent && !accents[accent]))
+        throw Error("No handwriting for "+JSON.stringify(char)+". Supply custom pen paths for this character.");
+      const [advance,spec] = alphabet[base];
+      const paths = trace(spec);
+      if (accent) {
+        if (base==="i" || base==="j") paths.pop(); // replace the dot
+        const top = accent==="\u0327" ? 10 : base>="a" && base<="z" ? 4 : 0;
+        for (const path of trace(accents[accent]))
+          paths.push(path.map(([x,y])=>[x+advance/2,y+top]));
+      }
+      const value = {advance,paths};
+      glyphs.set(char,value);
+      return value;
+    }
+
+
+    function geometry(bounds,width,paths) {
+      if (!bounds.every(Number.isFinite) || !(width>0))
+        throw Error("Ink is outside the numeric range");
+      return {bounds,width,paths,draw(ctx) {
+        ctx.save();
+        try {
+          ctx.lineWidth=width;
+          ctx.lineCap=ctx.lineJoin="round";
+          ctx.fillStyle=ctx.strokeStyle;
+          for (const stroke of paths()) {
+            ctx.beginPath();
+            if (stroke.length===1) {
+              ctx.arc(...stroke[0],width/2,0,Math.PI*2);
+              ctx.fill();
+            } else {
+              ctx.moveTo(...stroke[0]);
+              for (let i=1;i<stroke.length;i++) ctx.lineTo(...stroke[i]);
+              ctx.stroke();
+            }
+          }
+        } finally { ctx.restore(); }
+      }};
+    }
+
+    // The host has no fixed viewport or palette. Use logical coordinates
+    // and let the author decide how to scale, position and clip the result.
+    function handwrite({text,x=0,y=0,size=48}) {
+      if (typeof text!=="string" || text.length>80 || !text.trim())
+        throw Error("Provide 1–80 characters of handwriting");
+      if (![x,y,size].every(Number.isFinite) || size<=0)
+        throw Error("Provide finite x, y and a positive size");
+      const letters = [];
+      let pen=0, line=0, index=0, left=Infinity, top=Infinity, right=-Infinity, bottom=-Infinity;
+      for (const char of text.normalize("NFC").replace(/[‘’]/g,"'").replace(/[“”]/g,'"')
+             .replace(/[–—]/g,"-").replace(/œ/g,"oe").replace(/Œ/g,"OE").replace(/…/g,"...")) {
+        if (char==="\n") { pen=0; line+=19; continue; }
+        if (char===" " || char==="\u00a0") { pen+=4.5; continue; }
+        const {advance,paths} = glyph(char);
+        const height=1+.04*Math.sin(++index*2.7), slant=.17+.035*Math.cos(index*1.7);
+        const penX=pen, offset=line+.18*Math.sin(index*1.3);
+        const place = ([u,v])=>[penX+u+(8-v)*slant,offset+8+(v-8)*height];
+        letters.push({paths,place});
+        for (const path of paths) for (const p of path) {
+          const [u,v] = place(p);
+          left=Math.min(left,u); top=Math.min(top,v); right=Math.max(right,u); bottom=Math.max(bottom,v);
+        }
+        pen+=advance;
+      }
+      const scale=size/10, width=scale*.76;
+      const x2=x+(right-left)*scale+width, y2=y+(bottom-top)*scale+width;
+      return geometry([x,y,x2,y2],width,function* () {
+        for (const {paths,place} of letters) for (const path of paths)
+          yield path.map(p=>{
+            const [u,v]=place(p);
+            return [x+width/2+(u-left)*scale,y+width/2+(v-top)*scale];
+          });
+      });
+    }
+
+    function strokes({paths,width=3}) {
+      if (!Number.isFinite(width) || width<=0) throw Error("Provide a positive pen width");
+      if (!Array.isArray(paths) || !paths.length || paths.length>128)
+        throw Error("Provide 1–128 pen paths");
+      let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity,count=0;
+      for (const path of paths) {
+        if (!Array.isArray(path) || !path.length || (count+=path.length)>2000)
+          throw Error("Provide nonempty paths with up to 2000 points total");
+        for (const p of path) {
+          if (!Array.isArray(p) || p.length!==2 || !Number.isFinite(p[0]) || !Number.isFinite(p[1]))
+            throw Error("Provide finite [x,y] pairs");
+          left=Math.min(left,p[0]); top=Math.min(top,p[1]);
+          right=Math.max(right,p[0]); bottom=Math.max(bottom,p[1]);
+        }
+      }
+      const lines=structuredClone(paths), r=width/2;
+      return geometry([left-r,top-r,right+r,bottom+r],width,function* () {
+        for (const path of lines) yield structuredClone(path);
+      });
+    }
+    return Object.freeze({handwrite,strokes});
+  }
+  let ink;
   window.gptel = Object.freeze({
     chatAvailable,
+    get ink() { return ink ??= makeInk(); },
     state: Object.freeze({
       get revision() { return revision; },
       get value() { return structuredClone(state); },

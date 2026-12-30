@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {runInNewContext} from "node:vm";
+import {sandbox} from "./canvas-sandbox.mjs";
 
 const html = readFileSync(new URL("../canvas/whiteboard.html",import.meta.url),"utf8");
 const source = html.split("<script>")[1].split("</script>")[0];
+const {ink} = sandbox();
 const settle = () => new Promise(resolve=>setImmediate(resolve));
 
 function openBoard(initial={}, chatAvailable=true) {
@@ -13,7 +15,7 @@ function openBoard(initial={}, chatAvailable=true) {
   let data = structuredClone(initial), revision = 0, id = 0, render, writes = 0;
   function createElement() {
     const context = {
-      strokes:[],clearRect(){this.strokes=[];this.labels=[];},
+      save(){},restore(){},strokes:[],clearRect(){this.strokes=[];this.labels=[];},
       beginPath(){this.path=[];},lineTo(...p){this.path.push(p);},moveTo(...p){this.path.push(p);},
       stroke(){this.strokes.push(this.path);},arc(){},fill(){},
       labels:[],fillRect(){},fillText(text){this.labels.push(text);},
@@ -58,7 +60,7 @@ function openBoard(initial={}, chatAvailable=true) {
     }
   };
   const gptel = {
-    state,chatAvailable,
+    ink,state,chatAvailable,
     action(name,_doc,fn){actions.set(name,fn);},
     async call(name,args={}) {
       if (name.startsWith("chat.")) {
@@ -81,27 +83,21 @@ function openBoard(initial={}, chatAvailable=true) {
   return {$,call:gptel.call,calls,gesture,publish,state,listeners,images,gptel,get writes(){return writes;}};
 }
 
-test("the bundled Canvas skill invokes the shipped drawing actions",async ()=>{
-  const skill = readFileSync(new URL("../skills/canvas/SKILL.md",import.meta.url),"utf8");
+test("the whiteboard registers and undoes its own drawing actions",async ()=>{
   const board = openBoard();
-  const examples = Array.from(skill.matchAll(/```json\s+([\s\S]*?)```/g),
-                             match=>JSON.parse(match[1]));
-  for (const [name,kind] of [["board.handwrite","handwriting"],["board.ink","ink"]]) {
-    const example = examples.find(item=>item.name===name);
-    assert.equal(example?.action,"invoke");
-    const {id} = await board.call(name,JSON.parse(example.data));
-    assert.equal((await board.call("board.inspect",{id})).kind,kind);
+  for (const [name,args,kind] of [
+    ["board.handwrite",{x:80,y:60,text:"Bonjour !",size:64},"handwriting"],
+    ["board.ink",{paths:[[[6,6],[5,12]],[[10,6],[9,12]],[[5,9],[10,9]]]},"ink"],
+    ["board.arrow",{x:80,y:100,x2:180,y2:130,color:"blue"},"arrow"]
+  ]) {
+    const {id} = await board.call(name,args);
+    const {revision} = board.state;
+    const mark = await board.call("board.inspect",{id,revision});
+    assert.equal(mark.kind,kind);
+    assert.equal(mark.color,args.color ?? "lime");
     await board.call("board.undo",{id});
+    assert.equal(await board.call("board.inspect",{id}),null);
   }
-  const arrow = examples.find(item=>item.name==="board.arrow");
-  assert.equal(arrow?.action,"invoke");
-  const {id} = await board.call(arrow.name,JSON.parse(arrow.data));
-  const {revision} = board.state;
-  const mark = await board.call("board.inspect",{id,revision});
-  assert.equal(mark.kind,"arrow");
-  assert.equal(mark.color,"blue");
-  await board.call("board.undo",{id});
-  assert.equal(await board.call("board.inspect",{id}),null);
 });
 
 test("handwriting uses pen paths without text, even in a crop and after restore",async ()=>{
