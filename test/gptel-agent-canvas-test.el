@@ -37,7 +37,14 @@
     (let ((skills (gptel-agent--ensure-skills)))
       (should (assoc "canvas" skills))
       (should-not (assoc "canvas" (gptel-agent--model-skills skills)))
-      (should (string-match-p "gptel.state.watch" (gptel-agent--get-skill "canvas"))))
+      (let ((guide (gptel-agent--get-skill "canvas")))
+        (dolist (api '("gptel.action" "gptel.state.watch" "gptel.state.patch"
+                       "gptel.ink.handwrite" "gptel.ink.strokes"))
+          (should (string-search api guide)))
+        ;; The authoring skill must work without any bundled application.
+        (dolist (app '("board.handwrite" "board.ink" "runner.snapshot" "view.selectNode"
+                       "gptel-agent-canvas-whiteboard" "gptel-canvas-org-graph"))
+          (should-not (string-search app guide)))))
     (should-error (gptel-agent--registered-builtin-tool "Canvas"))
     (insert "/canvas")
     (let ((capf (gptel-agent-skill-capf)))
@@ -75,9 +82,14 @@
         (gptel-agent-canvas-enable)
         (insert "Create a browser app")
         (gptel-send)
-        (let ((tool (gptel-agent--find-builtin-tool "Canvas" (plist-get (gptel-fsm-info fsm) :tools))))
-          (dolist (action '("board.handwrite" "board.ink" "board.label"))
-            (should (string-search action (gptel-tool-description tool)))))
+        (let* ((tools (plist-get (gptel-fsm-info fsm) :tools))
+               (tool (gptel-agent--find-builtin-tool "Canvas" tools))
+               (skill (gptel-agent--find-builtin-tool "Skill" tools))
+               (guide (funcall (gptel-tool-function skill) "canvas")))
+          (dolist (helper '("gptel.action" "gptel.ink.handwrite" "gptel.ink.strokes"))
+            (should (string-search helper guide))
+            (should (string-search helper (gptel-tool-description tool))))
+          (should-not (string-search "board." (gptel-tool-description tool))))
         (should-not (gptel-agent--find-builtin-tool "Canvas" gptel-tools))
         (should-not (gptel-agent--find-builtin-tool
                      "Canvas" (plist-get (gptel-fsm-info fsm) :skill-base-tools)))

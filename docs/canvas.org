@@ -276,10 +276,38 @@ Treat generated code as code and review it before granting access.
   =gptel.chatAvailable= is false, hide the chat controls and explain how
   to attach the app in Emacs. Local controls should still work.
 - With [[file:drafts.org][draft support]] loaded or autoloaded, a chat-owned app can offer
-  =await gptel.call("chat.draft", {message, ids, revision})=. Supply a
-  message and optionally selected mark IDs, their state revision and an
-  =image= PNG data URL. Emacs asks before adding the material to a draft.
-  This action never submits a request.
+  =await gptel.call("chat.draft", {message, revision: gptel.state.revision})=.
+  Describe the selection in =message= (up to 4,096 characters). Emacs asks
+  before adding the material to a draft. This action never submits a request.
+
+** Draw in your own app
+
+Every document can use =gptel.ink= without loading a template. For example,
+a study card can register a hint action and call the same handler from
+a button. Store the phrase and its position in shared state. Render the
+hint from that state whenever the card changes.
+
+#+begin_src js
+const hint = gptel.ink.handwrite({text: "Café", x: 20, y: 30, size: 36})
+const line = gptel.ink.strokes({paths: [[[20, 84], [99, 82]]], width: 3})
+ctx.strokeStyle = "#186e64"
+hint.draw(ctx)
+line.draw(ctx)
+#+end_src
+
+Use a 2D drawing context for =ctx=. Handwriting starts at the top left of
+the ink. Size approximates capital height. Use up to 80 characters from
+the supported Latin letters, accents, digits and punctuation. For other
+letterforms or freehand drawing, supply up to 128 paths with at most
+2,000 points total. Each path is one pen stroke. A single point makes a dot.
+
+Both helpers return =bounds= (left, top, right, bottom, including the pen
+radius), =width= and an iterator method =paths()= for custom rendering, hit
+testing or SVG. They only compute geometry. Choose your own coordinate
+system, validate placement, register actions and save the inputs you need
+for editing and undo.
+
+** Local access
 
 The local HTTP listener starts on first open, binds to 127.0.0.1 and
 stops when the last app is revoked. Keep launch URLs private. The host
