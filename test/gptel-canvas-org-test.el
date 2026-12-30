@@ -85,6 +85,21 @@
     (should (equal (buffer-string) "* A\n* B\nUnselected\n"))
     (should-not (gptel-canvas-list))))
 
+(ert-deftest gptel-canvas-org-launch-failure-never-creates-ids-or-undoes-user-input ()
+  (dolist (fail '(t nil))
+    (gptel-canvas-org-test--with-buffer "* A\n* B\n"
+      (cl-letf (((symbol-function 'yes-or-no-p) #'always)
+                ((symbol-function 'gptel-canvas-open)
+                 (lambda (app)
+                   (should-not (gptel-canvas-state app))
+                   (should-not (gptel-canvas--actions app))
+                   (if fail (user-error "No WebKit")
+                     (goto-char (point-max))
+                     (insert "User edit")))))
+        (should-error (gptel-canvas-org-graph 1 (point-max)) :type 'user-error))
+      (should (equal (buffer-string) (if fail "* A\n* B\n" "* A\n* B\nUser edit")))
+      (should-not (gptel-canvas-list)))))
+
 (ert-deftest gptel-canvas-org-excludes-folded-headings-and-refuses-broken-drawers ()
   (gptel-canvas-org-test--with-buffer "* First\n** Secret\n* Last\n"
     (org-fold-hide-subtree)

@@ -127,16 +127,19 @@
                         ,@(when xy `((x . ,(car xy)) (y . ,(cadr xy)))))))
                   entries))))))
 
-(defun gptel-canvas-org--write (entry property value)
-  "Set PROPERTY on ENTRY to VALUE, or remove it for nil.
-Respect read-only protection even when Org would inhibit it."
+(defun gptel-canvas-org--check-writable (entry)
+  "Check read-only protection on ENTRY even when Org would inhibit it."
   (goto-char (gptel-canvas-org--entry-marker entry))
   (let* ((range (org-get-property-block))
          (end (if range (cdr range) (line-end-position 2))))
     (when (or buffer-read-only (text-property-not-all (point) end 'read-only nil)
               (seq-some (lambda (overlay) (overlay-get overlay 'read-only))
                         (overlays-in (point) end)))
-      (user-error "Org entry is read-only")))
+      (user-error "Org entry is read-only"))))
+
+(defun gptel-canvas-org--write (entry property value)
+  "Set PROPERTY on ENTRY to VALUE, or remove it for nil."
+  (gptel-canvas-org--check-writable entry)
   (if value (org-entry-put nil property value)
     (org-entry-delete nil property)))
 
@@ -224,6 +227,7 @@ PROPERTY names the changed field.  TARGET is the optional prerequisite."
         (setq property "GPTEL_CANVAS_XY" new (format "%d %d" x y))
         (setf (gptel-canvas-org--entry-xy replacement) (list x y))))
     (setq old (gptel-canvas-org--line entry property))
+    (save-excursion (gptel-canvas-org--check-writable entry))
     (if (or (equal entry replacement)
             (not (gptel-canvas-org--review entry property old new target)))
         '((applied . :false))
@@ -269,13 +273,16 @@ selection disconnects any previous graph for this buffer."
                  (user-error "Select at least two Org headings first")))
   (let* ((tick (buffer-chars-modified-tick))
          (entries (gptel-canvas-org--selection beg end))
-         (missing (seq-count (lambda (e) (not (gptel-canvas-org--entry-id e))) entries))
+         (missing (seq-remove #'gptel-canvas-org--entry-id entries))
          (html (with-temp-buffer (insert-file-contents gptel-canvas-org--file) (buffer-string)))
          (graph (make-gptel-canvas-org--graph :source (current-buffer) :entries entries))
          app opened)
-    (when (and (> missing 0)
+    (org-with-wide-buffer
+     (gptel-canvas-org--verify entries)
+     (mapc #'gptel-canvas-org--check-writable missing))
+    (when (and missing
                (not (yes-or-no-p (format "Add IDs to %d selected headings in %s without saving? "
-                                         missing (buffer-name)))))
+                                         (length missing) (buffer-name)))))
       (user-error "No IDs added"))
     ;; Before IDs exist, two identically titled headings are indistinguishable
     ;; if a deletion collapses a selected marker onto the next line.
@@ -283,23 +290,27 @@ selection disconnects any previous graph for this buffer."
       (user-error "Org changed.  Select headings again"))
     (unwind-protect
         (progn
+          ;; Launch empty.  A failed launch must leave the Org buffer alone,
+          ;; and user edits during launch must not enter our undo group.
+          (setq app (gptel-canvas-create
+                     :id (concat "org-" (substring (gptel-canvas-http-key) 0 24))
+                     :title "Org dependencies" :html html))
+          (setf (gptel-canvas-org--graph-app graph) app)
+          (save-current-buffer (gptel-canvas-open app))
+          (unless (and (= tick (buffer-chars-modified-tick)) (= 1 (gptel-canvas-version app)))
+            (user-error "Graph changed during launch.  Select headings again"))
           (org-with-wide-buffer
            (gptel-canvas-org--verify entries)
            (atomic-change-group
-             (when (> missing 0) (gptel-canvas-org--identify entries))
+             (when missing (gptel-canvas-org--identify entries))
+             (gptel-canvas-patch app (gptel-canvas-org--state entries 1) 0)
              ;; No chat owner, no save ID.  Source replacement automatically
              ;; revokes these two operations even if invoked from Lisp.
-             (setq app (gptel-canvas-create
-                        :id (concat "org-" (substring (gptel-canvas-http-key) 0 24))
-                        :title "Org dependencies" :html html
-                        :state (gptel-canvas-org--state entries 1)))
-             (setf (gptel-canvas-org--graph-app graph) app)
              (gptel-canvas-add-actions
               app (list (cons "org.dependency" (apply-partially #'gptel-canvas-org--action
                                                                graph 'dependency))
                         (cons "org.position" (apply-partially #'gptel-canvas-org--action
                                                              graph 'position))))))
-          (save-current-buffer (gptel-canvas-open app))
           (gptel-canvas-org--close)
           (setq gptel-canvas-org--active graph)
           (add-hook 'kill-buffer-hook #'gptel-canvas-org--close nil t)

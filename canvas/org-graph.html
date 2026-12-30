@@ -266,7 +266,8 @@ function render(state) {
   to.value = items.has(previous[1]) ? previous[1] : state.nodes[1]?.id || "";
   controls();
 }
-gptel.state.watch(render);
+// Emacs publishes the selection only after the view opens successfully.
+gptel.state.watch(state => { if (Array.isArray(state?.nodes)) render(state); });
 addEventListener("resize", () => { if (snapshot) render(snapshot); });
 </script>
 </body>

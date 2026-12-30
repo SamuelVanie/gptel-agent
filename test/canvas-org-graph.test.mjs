@@ -10,7 +10,7 @@ const first = {id:"__proto__", title:"<img src=x onerror=alert()>", todo:"TODO",
 const second = {id:"B", title:"Review", todo:"NEXT", depends:[], x:250, y:0};
 const initial = {generation:4, nodes:[first, second]};
 
-function graph(reply = () => ({applied:false})) {
+function graph(reply = () => ({applied:false}), start = initial) {
   const calls = [], elements = new Map(), listeners = {};
   function element() {
     return {
@@ -33,7 +33,7 @@ function graph(reply = () => ({applied:false})) {
   };
   let publish;
   const gptel = {
-    state:{watch(fn) { publish = fn; fn(structuredClone(initial)); }},
+    state:{watch(fn) { publish = fn; fn(structuredClone(start)); }},
     call(name, args) {
       calls.push([name, structuredClone(args)]);
       return reply();
@@ -45,6 +45,14 @@ function graph(reply = () => ({applied:false})) {
 }
 
 const pointer = (clientX, clientY) => ({pointerId:1, button:0, clientX, clientY});
+
+test("an empty launch waits for Emacs to publish the confirmed selection", () => {
+  const {$, publish, calls} = graph(undefined, {});
+  assert.equal($("#cards").children.length, 0);
+  publish(initial);
+  assert.equal($("#cards").children.length, 2);
+  assert.deepEqual(calls, []);
+});
 
 test("selected Org titles stay plain text and approved positions survive renders", () => {
   const {$, calls, publish} = graph();
