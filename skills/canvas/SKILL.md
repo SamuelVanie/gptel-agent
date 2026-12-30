@@ -11,6 +11,26 @@ and accept the bundled `/canvas` completion in their interactive chat, or run
 manual grant. Its manager can still read its transcript and send follow-ups.
 Workers and host-supervised runs cannot enable Canvas.
 
+## Choose where to work
+
+- For text, suggest selecting a region or placing point on an Org heading
+  and running `M-x gptel-agent-add-to-draft`. In the draft, the user can
+  send now (`C-c C-c`), steer at the next tool call (`C-c C-s`) or queue a
+  follow-up (`C-c C-q`). A PNG requires immediate send and separate approval.
+- To review dependencies, select 2–80 complete, visible Org headings and
+  run `M-x gptel-canvas-org-graph`. This standalone view proposes Org edits
+  for approval in Emacs. It has no chat grant. Don't copy the file into a
+  generated app or try to invoke the graph through the chat tool.
+- For an existing app, the user can reuse a WebKit split with
+  `M-x gptel-canvas-open-beside` and return with `C-c r`. Use
+  `M-x gptel-canvas-open-externally` for the browser or
+  `M-x gptel-canvas-new-view` for another view. If a browser action
+  targets the wrong view, ask the user to act in the intended one.
+- `M-x gptel-canvas-inspect` shows connection, owner, actions and errors.
+  `M-x gptel-canvas-invoke-action` runs a named action with JSON arguments.
+  `M-x gptel-canvas-edit-source` offers diff, isolated preview and apply.
+  An isolated preview starts with empty state and no chat access.
+
 ## Build the app
 
 Keep prose, source changes, decisions and approval in Emacs. Use a canvas
@@ -31,7 +51,7 @@ libraries, browser storage, credentials, command execution or second server.
    actions. Verify the app and its expected actions before claiming success.
 3. For each meaningful UI operation, register a named `gptel.action` and
    wire the exact same handler to its controls. Describe argument fields.
-   Return a JSON result. Keep selections, data and outcomes in shared state.
+   Return a JSON result. Keep collaborative data and outcomes in shared state.
    Render with `gptel.state.watch`, called immediately and on changes. Use
    `gptel.state.value` for current data and `await gptel.state.patch({...})`
    for shallow updates. Pass a synchronous function for edits that depend on
@@ -162,7 +182,21 @@ The user can attach the open Runner dashboard with
 `M-x gptel-agent-canvas-attach-runner`. Its ID is `runner`. Only inspect,
 invoke and open are allowed. For a generated app the user can instead grant
 Runner access with `M-x gptel-agent-canvas-connect-runner`. Inspect the app
-to verify authorization. Never self-grant.
+to verify authorization. Both grants expose visible runs, prompts, results
+and artifacts. Never self-grant.
+
+For one step, the user can run `M-x gptel-runner-show-step-in-graph` on
+the call. For one publication, use `M-x gptel-runner-preview-artifact`.
+These scoped views work without sharing the full dashboard with a chat.
+Use `M-x gptel-runner-compare-artifacts` for Ediff or, with gptel-ui,
+`M-x gptel-ui-next-decision` to visit a pending review in Emacs.
+
+On the attached dashboard, inspect the displayed selection with
+`view.inspect`. To navigate on request, use `view.selectNode` with
+{id, node} or `view.selectPanel` with {id, panel: "artifacts", artifact}.
+Use the execution ID for a specific iteration and the publication ID for
+a specific version. Check the result. Generated apps do not inherit
+dashboard navigation, worker messaging, session or Git review actions.
 
 The app can use `await gptel.call(name, args)` and the agent can invoke the
 same Emacs actions. Use `runner.snapshot` with {}, `runner.detail` with {id},
