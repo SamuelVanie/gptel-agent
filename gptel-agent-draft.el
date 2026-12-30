@@ -4,8 +4,8 @@
 
 ;;; Commentary:
 
-;; One editable buffer per conversation.  Only an explicit send or queue
-;; can move its contents into the chat.  The source and request identities
+;; One editable buffer per conversation.  The user chooses when to send
+;; its contents to the chat.  The source and request identities
 ;; stay local, including when a draft survives the death of its chat.
 
 ;;; Code:
@@ -109,11 +109,16 @@
         (inhibit-read-only t))
     (unless (string-prefix-p old (buffer-string))
       (user-error "Draft references were edited, undo that change first"))
-    (save-excursion
+    ;; Undo the visible text and its live source together.  Otherwise an
+    ;; undone removal could leave an unchecked quote in the editable body.
+    (let ((buffer-undo-list t))
       (goto-char (point-min))
       (delete-region (point) (+ (point) (length old)))
       (insert (propertize new 'read-only t 'front-sticky '(read-only)
                           'rear-nonsticky t 'face 'font-lock-doc-face)))
+    (unless (eq buffer-undo-list t)
+      (push (list 'apply #'gptel-agent-draft--set-refs gptel-agent-draft--refs)
+            buffer-undo-list))
     (setq gptel-agent-draft--refs refs)
     (goto-char (point-max))))
 
@@ -183,10 +188,11 @@
 
 (defun gptel-agent-draft--mark (marks id)
   "Select bounded public fields of one mark with ID from MARKS."
-  (let* ((mark (seq-find (lambda (m) (equal (alist-get 'id m) id)) marks))
+  (let* ((matches (seq-filter (lambda (m) (equal (alist-get 'id m) id)) marks))
+         (mark (and (length= matches 1) (elt matches 0)))
          (points (alist-get 'points mark))
          (count (and (vectorp points) (length points))))
-    (unless mark (user-error "A selected mark no longer exists"))
+    (unless mark (user-error "A selected mark is missing or ambiguous"))
     (append
      (cl-loop for key in '(id kind color x y x2 y2 text)
               for value = (alist-get key mark)
@@ -280,7 +286,9 @@ a live whiteboard belonging to the chosen chat."
 (defun gptel-agent-draft-from-canvas (app args)
   "Ask to add APP's ARGS to its owner's draft.  Never send a request."
   (when (active-minibuffer-window) (user-error "Finish the minibuffer first"))
+  (unless (eq (gptel-agent-draft--owner app) (current-buffer)) (user-error "Wrong chat"))
   (let* ((owner (current-buffer))
+         (grant (gptel-agent-canvas--current))
          (ids (alist-get 'ids args))
          (ref (gptel-agent-draft--canvas-ref
                app ids (alist-get 'revision args) (alist-get 'message args)))
@@ -288,9 +296,7 @@ a live whiteboard belonging to the chosen chat."
          (png (when image
                 (unless (> (length ids) 0) (user-error "Select marks to attach a crop"))
                 (gptel-agent-canvas--png image)))
-         (preview (progn
-                    (unless (eq (gptel-agent-draft--owner app) owner) (user-error "Wrong chat"))
-                    (generate-new-buffer "*Canvas draft preview*"))))
+         (preview (generate-new-buffer "*Canvas draft preview*")))
     (unwind-protect
         (save-window-excursion
           (with-current-buffer preview
@@ -305,8 +311,9 @@ a live whiteboard belonging to the chosen chat."
                            (buffer-name)))
             (user-error "Draft declined")))
       (kill-buffer preview))
-    (unless (equal (funcall (gptel-agent-draft--ref-latest ref))
-                   (gptel-agent-draft--ref-text ref))
+    (unless (and (eq grant (gptel-agent-canvas--current))
+                 (equal (funcall (gptel-agent-draft--ref-latest ref))
+                        (gptel-agent-draft--ref-text ref)))
       (user-error "Canvas changed during preview"))
     (setf (gptel-agent-draft--ref-png ref) png)
     (display-buffer (gptel-agent-draft--add owner ref))
@@ -353,6 +360,8 @@ a live whiteboard belonging to the chosen chat."
   "Refuse to submit over another request, draft or pending discussion."
   (when (or (active-minibuffer-window) (buffer-narrowed-p) buffer-read-only
             (gptel--fsm-live-p) (gptel-agent-discussion--active-p gptel-agent-discussion--fsm)
+            (and-let* ((grant (gptel-agent-canvas--current)))
+              (gptel--fsm-live-p (gptel-agent-canvas--grant-request grant)))
             gptel-agent-discussion--inbox
             (and gptel-agent-discussion--self
                  (or gptel-agent-discussion--paused (gptel-agent-discussion--draft-p)
@@ -369,10 +378,10 @@ a live whiteboard belonging to the chosen chat."
                     (list "" (string-trim (gptel-prompt-prefix-string))))
       (user-error "Send or clear the unsent text in %s first" (buffer-name)))))
 
-(defun gptel-agent-draft--release (&optional consumed)
-  "Make the draft editable, clearing only a CONSUMED prompt."
+(defun gptel-agent-draft--release (&optional sent-tick)
+  "Unlock the draft.  Clear text only if unchanged since SENT-TICK."
   (setq gptel-agent-draft--pending nil buffer-read-only nil)
-  (when consumed
+  (when (and sent-tick (= sent-tick (buffer-chars-modified-tick)))
     (let ((inhibit-read-only t))
       (erase-buffer)
       (setq gptel-agent-draft--refs nil buffer-undo-list nil)
@@ -381,13 +390,16 @@ a live whiteboard belonging to the chosen chat."
 
 (defun gptel-agent-draft--submit (stamp)
   "Start a single request for the exact reviewed STAMP."
-  (let ((text (buffer-substring-no-properties (point-min) (point-max)))
+  (let ((draft (current-buffer))
+        (text (buffer-substring-no-properties (point-min) (point-max)))
         (png (cl-some #'gptel-agent-draft--ref-png gptel-agent-draft--refs)))
     (when png
       (unless (yes-or-no-p (format "Send the attached PNG (%d bytes) with this message to %s? "
                                     (length png) (buffer-local-value 'gptel-model gptel-agent-draft--chat)))
         (user-error "Draft retained.  C-u C-c C-d removes the PNG")))
-    (unless (equal stamp (gptel-agent-draft--stamp)) (user-error "Draft or destination changed"))
+    (unless (and (equal stamp (gptel-agent-draft--stamp))
+                 (eq png (cl-some #'gptel-agent-draft--ref-png gptel-agent-draft--refs)))
+      (user-error "Draft or destination changed"))
     (with-current-buffer gptel-agent-draft--chat
       (gptel-agent-draft--idle)
       (let ((grant (gptel-agent-canvas--current)) (model gptel-model) (backend gptel-backend))
@@ -415,7 +427,8 @@ a live whiteboard belonging to the chosen chat."
                             (setq-local gptel-agent-canvas--attachment
                                         (list grant model backend (prog1 png (setq png nil))))))))))
             (gptel-send)))))
-    (gptel-agent-draft--release t)))
+    (when (buffer-live-p draft)
+      (with-current-buffer draft (gptel-agent-draft--release (car stamp))))))
 
 ;;;###autoload
 (defun gptel-agent-draft-send ()
@@ -435,9 +448,10 @@ a live whiteboard belonging to the chosen chat."
              (if (or (plist-get (gptel-fsm-info fsm) :steering-message)
                      (not (memq 'TSTR (plist-get (gptel-fsm-info fsm) :history))))
                  (user-error "Steering was not consumed")
-               (gptel-agent-draft--release t)))
+               (gptel-agent-draft--release (cadr pending))))
             ('queue
              (unless (and (eq (gptel-fsm-state fsm) 'DONE)
+                          (plist-get (gptel-fsm-info fsm) :end-time)
                           (buffer-live-p gptel-agent-draft--chat)
                           (eq fsm (buffer-local-value 'gptel--fsm-last gptel-agent-draft--chat)))
                (user-error "Turn stopped or replaced"))
@@ -447,16 +461,35 @@ a live whiteboard belonging to the chosen chat."
          (gptel-agent-draft--release)
          (message "%s.  Draft retained in %s" (error-message-string err) (buffer-name)))))))
 
+(defun gptel-agent-draft--post-tool (draft pending fsm request)
+  "Stage PENDING for native steering if DRAFT still belongs to FSM's REQUEST."
+  ;; This callback can outlive a cancellation, a replacement turn or
+  ;; another pending draft.  Never displace native gptel steering.
+  (when (and (buffer-live-p draft)
+             (eq pending (buffer-local-value 'gptel-agent-draft--pending draft)))
+    (with-current-buffer draft
+      (when (and (not (plist-get request :error))
+                 (not (plist-get request :steering-message))
+                 (buffer-live-p gptel-agent-draft--chat)
+                 (eq fsm (buffer-local-value 'gptel--fsm-last gptel-agent-draft--chat))
+                 (ignore-errors (equal (cdr pending) (gptel-agent-draft--stamp))))
+        (setcar pending 'steering)
+        (plist-put request :steering-message
+                   (buffer-substring-no-properties (point-min) (point-max))))
+      (run-at-time 0 nil #'gptel-agent-draft--finish draft pending fsm))))
+
 (defun gptel-agent-draft--arm (kind)
   "Arm this draft for KIND, tied to one live interactive turn."
+  (gptel-agent-draft--editable)
+  (when (cl-some #'gptel-agent-draft--ref-png gptel-agent-draft--refs)
+    (user-error "Send images directly or remove the PNG with C-u C-c C-d"))
   (let* ((draft (current-buffer))
-         (pending (cons kind (gptel-agent-draft--prepare)))
          (chat gptel-agent-draft--chat)
          (fsm (buffer-local-value 'gptel--fsm-last chat))
+         (pending (cons kind (gptel-agent-draft--prepare)))
          (info (and (gptel-agent-discussion--active-p fsm) (gptel-fsm-info fsm))))
-    (when (cl-some #'gptel-agent-draft--ref-png gptel-agent-draft--refs)
-      (user-error "Send images directly or remove the PNG with C-u C-c C-d"))
     (unless (and info (eq (plist-get info :buffer) chat)
+                 (eq fsm (buffer-local-value 'gptel--fsm-last chat))
                  (not (plist-get info :in-place))
                  (memq #'gptel--handle-post-insert
                        (alist-get 'DONE (if-let* ((gate (gptel-agent--workers-for fsm)))
@@ -467,25 +500,9 @@ a live whiteboard belonging to the chosen chat."
       (unless (and (fboundp 'gptel-send--steer)
                    (not (plist-get info :steering-message)))
         (user-error "Native steering unavailable or already pending"))
-      ;; Use gptel's own TSTR transition.  Wait until the tool actually
-      ;; returns so edit, cancellation and abort never lose unsent text.
       (setf (plist-get info :post-tool)
             (append (plist-get info :post-tool)
-                    (list
-                     (lambda (request)
-                       (when (and (buffer-live-p draft)
-                                  (eq pending (buffer-local-value 'gptel-agent-draft--pending draft)))
-                         (with-current-buffer draft
-                           (if (and (not (plist-get request :error))
-                                    (not (plist-get request :steering-message))
-                                    (eq fsm (buffer-local-value 'gptel--fsm-last chat))
-                                    (ignore-errors (equal (cdr pending) (gptel-agent-draft--stamp))))
-                               (progn
-                                 (setcar pending 'steering)
-                                 (plist-put request :steering-message
-                                            (buffer-substring-no-properties (point-min) (point-max))))
-                             (message "Steering held.  Review %s" (buffer-name)))
-                           (run-at-time 0 nil #'gptel-agent-draft--finish draft pending fsm))))))))
+                    (list (apply-partially #'gptel-agent-draft--post-tool draft pending fsm)))))
     (push (lambda (_info)
             (run-at-time 0 nil #'gptel-agent-draft--finish draft pending fsm))
           (plist-get info :post))
@@ -505,7 +522,21 @@ a live whiteboard belonging to the chosen chat."
   (interactive)
   (cond ((derived-mode-p 'gptel-agent-draft-mode) (gptel-agent-draft--arm 'steer))
         ((and (gptel-agent-draft--chat-p (current-buffer)) (fboundp 'gptel-send--steer))
-         (gptel-send 0))
+         (let ((before (overlays-in (point-min) (point-max)))
+               (fsm gptel--fsm-last))
+           (gptel-send 0)
+           ;; Native cleanup removes the region before moving it to the
+           ;; next prompt.  An early abort can have no output marker at all.
+           (when-let* ((steer (cl-find-if
+                               (lambda (ov) (and (eq (overlay-get ov 'gptel) 'steer)
+                                                 (not (memq ov before))))
+                               (overlays-in (point-min) (point-max)))))
+             (push (lambda (info)
+                     (when (and (overlay-buffer steer)
+                                (or (memq (gptel-fsm-state fsm) '(ABRT ERRS))
+                                    (not (plist-get info :tracking-marker))))
+                       (delete-overlay steer)))
+                   (plist-get (gptel-fsm-info fsm) :post)))))
         (t (user-error "Use a draft or chat with native steering"))))
 
 ;;;###autoload
@@ -514,6 +545,8 @@ a live whiteboard belonging to the chosen chat."
   (interactive)
   (let ((draft (if gptel-agent-draft--chat (current-buffer) gptel-agent-draft--buffer)))
     (unless (and (buffer-live-p draft)
+                 (or (eq draft (current-buffer))
+                     (eq (current-buffer) (buffer-local-value 'gptel-agent-draft--chat draft)))
                  (buffer-local-value 'gptel-agent-draft--pending draft))
       (user-error "No pending draft"))
     (with-current-buffer draft

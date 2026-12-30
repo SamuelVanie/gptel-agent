@@ -1,0 +1,83 @@
+#+title: Review a draft and choose when to send it
+
+* Add a reference
+
+1. Select a region in any buffer, or put point on an Org heading.
+2. Run =M-x gptel-agent-add-to-draft= and choose the destination chat.
+3. Check the quote and write a question below it.  Repeat to add another
+   reference.  Use =C-c C-d= to remove one.
+
+A region takes precedence over an Org heading.  With no active region,
+the Org command quotes just the heading line.  To include its children,
+select the desired text first.  Each quote is limited to 8,192 characters
+and includes its file or buffer name, line range and buffer revision.
+Check the path as well as the contents before sending.
+
+Each interactive chat has its own draft buffer.  Use =M-x gptel-agent-draft=
+from the chat to revisit it or start with an empty message.  You can write
+there while a response is streaming.  The draft stays in this Emacs session.
+Closing the chat leaves the draft available for copying.  Killing the draft
+discards it and prevents pending delivery.
+
+* Choose a delivery time
+
+| Draft key    | Command                      | Effect                                                 |
+|--------------+------------------------------+--------------------------------------------------------|
+| =C-c C-c=    | =gptel-agent-draft-send=     | Send now in an idle chat.                              |
+| =C-c C-s=    | =gptel-agent-draft-steer=    | Add instructions when the next tool call returns.     |
+| =C-c C-q=    | =gptel-agent-draft-queue=    | Start a new turn after this one succeeds.              |
+| =C-c C-e=    | =gptel-agent-draft-edit=     | Stop pending delivery, edit, then queue again.          |
+| =C-c C-k=    | =gptel-agent-draft-cancel=   | Cancel pending delivery and keep the text.             |
+| =C-c C-d=    | =gptel-agent-draft-remove=   | Choose a reference to remove.                          |
+| =C-u C-c C-d= | =gptel-agent-draft-remove=   | Remove only the PNG from a reference.                  |
+
+One draft can be pending per chat.  The header shows when it will be
+delivered.  While pending, the buffer is read-only.  An aborted or failed
+turn releases the unsent draft for editing.  Steering also returns to the
+draft if the model finishes without another tool call.  In a chat buffer,
+=M-x gptel-agent-draft-steer= uses gptel's usual =gptel-send= with a zero
+prefix argument on the region or text following a response.
+
+A follow-up waits for the exact turn it was queued against.  If another
+turn takes over, a source changes, or the chat already has unsent text,
+the follow-up stays in the draft.  Review and submit it yourself when
+ready.  Widen a narrowed chat and resolve any pending discussion inbox
+first.  Runner-managed chats use Runner's own controls.
+
+When a source changes, choose =c= to keep the captured version or =l=
+to replace it with the latest selection for another review.  Use =q=
+to keep editing.  A closed buffer, deleted mark or detached board can
+leave only the captured version available.  When the file changed on
+disk, review the visiting buffer against disk before refreshing the quote.
+
+* Refer to selected marks
+
+Select up to 20 marks in an attached [[file:canvas.org][whiteboard]].  Use the board's
+Add to draft action or =C-u M-x gptel-agent-add-to-draft= in Emacs.
+The latter asks for a chat and one of its open boards.  The board view
+that handles the inspection supplies the selection.  With multiple
+views, use Add to draft in the view showing the intended marks.
+
+Emacs checks the IDs against the current board.  The reference shows
+the app ID, source version, state revision and up to 12 KiB of selected
+mark data.  A stroke contributes a count and up to eight sampled points.
+Inspect the snapshot before sending.  The board may also offer a cropped
+PNG.  The draft accepts one PNG, up to 1 MiB, for a compatible model.
+The browser supplies those pixels.  Emacs shows the attachment size
+and asks again on =C-c C-c=.  Remove the image to steer or queue text.
+Updating a changed reference drops its old image.
+
+Apps can propose text with =chat.draft=.  Emacs previews the text and
+asks permission before adding it.  Adding a reference never starts a
+request.  You still choose when to send from the draft.  Preset tags and
+media links in quoted text are ignored for that submission.  A direct
+=chat.send= action has its own confirmation and starts a request.
+
+* Optional bindings
+
+These bindings leave existing chat keys alone.
+
+#+begin_src emacs-lisp
+(keymap-global-set "C-c i" #'gptel-agent-add-to-draft)
+(keymap-global-set "C-c d" #'gptel-agent-draft)
+#+end_src

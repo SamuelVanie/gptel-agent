@@ -230,5 +230,134 @@
         (should-not gptel-context)
         (should-not (string-search "base64" (buffer-string)))))))
 
+(ert-deftest gptel-agent-draft-test-canvas-wrong-chat-or-revoked-owner ()
+  (gptel-agent-draft-test--with-board
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (_) (ert-fail "Prompted for an unauthorized draft"))))
+        (should-error (gptel-agent-draft-from-canvas app args) :type 'user-error)))
+    (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) (gptel-agent-canvas-disable) t)))
+      (should-error (gptel-agent-draft-from-canvas app args) :type 'user-error))
+    (should (zerop (buffer-size draft)))))
+
+(ert-deftest gptel-agent-draft-test-board-inspection-requires-explicit-selection ()
+  (gptel-agent-draft-test--with-board
+    (let (callback)
+      (cl-letf (((symbol-function 'gptel-canvas--choose) (lambda (&rest _) app))
+                ((symbol-function 'gptel-canvas-invoke)
+                 (lambda (item name request deliver)
+                   (should (eq app item))
+                   (should (equal "board.inspect" name))
+                   (should (eq t (alist-get 'selected request)))
+                   (setq callback deliver))))
+        (gptel-agent-draft--board chat)
+        ;; Earlier board builds ignored {selected:true} and returned every mark.
+        (funcall callback '((marks . [((id . "b"))]) (total . 1) (revision . 1)) nil)
+        (should (zerop (buffer-size draft)))
+        (gptel-agent-draft--board chat)
+        (funcall callback '((selected . t) (marks . [((id . "a") (text . "forged"))])
+                            (total . 1) (revision . 1)) nil)
+        (with-current-buffer draft
+          (should (string-search "Release" (buffer-string)))
+          (should-not (string-search "forged" (buffer-string)))
+          (should-not (string-search "unselected" (buffer-string)))
+          (insert "My question"))
+        (gptel-canvas-patch app '((marks . [((id . "a") (kind . "label") (text . "Plan"))])))
+        (with-current-buffer draft
+          (cl-letf (((symbol-function 'read-char-choice) (lambda (&rest _) ?l)))
+            (should-error (gptel-agent-draft-send) :type 'user-error))
+          (should (string-search "revision 2" (buffer-string)))
+          (should (string-search "Plan" (buffer-string)))
+          (should (string-suffix-p "My question" (buffer-string))))))))
+
+(ert-deftest gptel-agent-draft-test-active-region-and-eligibility ()
+  (gptel-agent-draft-test--live
+    (with-temp-buffer
+      (insert "Private\n")
+      (push-mark (point) t t)
+      (insert "Public")
+      (let ((transient-mark-mode t) (mark-active t))
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (buffer-name parent)))
+                  ((symbol-function 'pop-to-buffer) #'identity))
+          (gptel-agent-add-to-draft))))
+    (with-current-buffer draft
+      (should (string-search "> Public" (buffer-string)))
+      (should-not (string-search "Private" (buffer-string))))
+    (let ((view (make-indirect-buffer parent " *draft-indirect*" t)))
+      (unwind-protect
+          (progn
+            (should-error (gptel-agent-draft--get view) :type 'user-error)
+            (with-current-buffer draft
+              (cl-letf (((symbol-function 'read-char-choice) (lambda (&rest _) ?c)))
+                (gptel-agent-draft-queue)))
+            (with-current-buffer view
+              (should-error (gptel-agent-draft-cancel) :type 'user-error))
+            (should (buffer-local-value 'gptel-agent-draft--pending draft)))
+        (kill-buffer view)))
+    (setq-local gptel-agent-session-managed-externally t)
+    (should-error (gptel-agent-draft--get parent) :type 'user-error)))
+
+(ert-deftest gptel-agent-draft-test-native-steer-abort-before-first-token ()
+  (gptel-agent-draft-test--live
+    (goto-char (point-max))
+    (push-mark (point) t t)
+    (insert "New native steering")
+    (let ((transient-mark-mode t) (mark-active t))
+      (gptel-agent-draft-steer))
+    (should (eq (get-char-property (1- (point-max)) 'gptel) 'steer))
+    (gptel--fsm-transition fsm 'ABRT)
+    (should (string-suffix-p "New native steering" (buffer-string)))
+    (should-not (eq (get-char-property (1- (point-max)) 'gptel) 'steer))))
+
+(ert-deftest gptel-agent-draft-test-managed-discussion-uses-own-inbox-and-chat ()
+  (save-window-excursion
+    (let ((gptel-agent-canvas-enabled t)
+          (gptel-canvas--apps (make-hash-table :test #'equal)))
+      (cl-letf (((symbol-function 'gptel-canvas-available-p) #'always)
+                ((symbol-function 'gptel-canvas-http-stop) #'ignore)
+                ((symbol-function 'yes-or-no-p) #'always))
+        (gptel-agent-discussion-test--with-chat
+          (setq chat (gptel-agent-discussion-test--spawn fsm parent))
+          (let* ((child (gptel-agent-discussion--chat-buffer chat))
+                 (draft (gptel-agent-draft--get child))
+                 (count (length requests)))
+            (unwind-protect
+                (progn
+                  (with-current-buffer child
+                    (gptel-agent-canvas-enable)
+                    (let ((app (gptel-canvas-create :id "child" :title "Review"
+                                                    :owner child :html "<p/>")))
+                      (gptel-agent-draft-from-canvas app '((message . "Child prompt")))))
+                  (should (= (length requests) count))
+                  (gptel-agent-workers-test--answer (gptel-agent-discussion--chat-fsm chat) "Ready")
+                  (with-current-buffer child
+                    (let ((gptel-agent-discussion--inbox '(held)))
+                      (with-current-buffer draft
+                        (should-error (gptel-agent-draft-send) :type 'user-error))))
+                  (with-current-buffer draft (gptel-agent-draft-send))
+                  (should (= (length requests) (1+ count)))
+                  (should (eq (car requests) (gptel-agent-discussion--chat-fsm chat)))
+                  (should (string-search "Child prompt" (gptel-agent-workers-test--data (car requests)))))
+              (kill-buffer draft))))))))
+
+(ert-deftest gptel-agent-draft-test-undo-restores-reference-and-drift-check ()
+  (gptel-agent-draft-test--live
+    (let ((ref (with-temp-buffer (insert "Quoted") (gptel-agent-draft--capture 1 7))))
+      (with-current-buffer draft
+        (undo-boundary)
+        (gptel-agent-draft--set-refs (list ref))
+        (undo-boundary)
+        (gptel-agent-draft--set-refs nil)
+        (undo-boundary)
+        (undo 1)
+        (should (eq (car gptel-agent-draft--refs) ref))
+        (should (string-search "Quoted" (buffer-string)))
+        (cl-letf (((symbol-function 'read-char-choice) (lambda (&rest _) ?q)))
+          (should-error (gptel-agent-draft-queue) :type 'user-error))
+        (should-not gptel-agent-draft--pending)
+        (undo-redo 1)
+        (should-not gptel-agent-draft--refs)
+        (should (equal "Review the release" (buffer-string)))))))
+
 (provide 'gptel-agent-draft-test)
 ;;; gptel-agent-draft-test.el ends here
