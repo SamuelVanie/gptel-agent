@@ -153,6 +153,12 @@ Runner jobs and authorized Emacs operations such as checking status
 and reading results remain available while the view is offline.
 Stopping the Runner dashboard leaves its jobs running.
 
+Aborting a turn cancels its browser actions that Emacs has yet to deliver.
+An action already handed to a view may still finish. Emacs waits for that
+view's result or a timeout before advancing the queue. It never sends the
+same action to another view. If delivery timed out after dispatch, inspect
+the app before retrying.
+
 * Build a custom interface
 
 Read the [[file:../skills/canvas/SKILL.md][manual skill]] for an example and the tool protocol. An app can

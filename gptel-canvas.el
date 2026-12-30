@@ -42,7 +42,7 @@
   (revision 0) (version 1) browser-actions last-seen client errors requests)
 
 (cl-defstruct (gptel-canvas--request (:constructor gptel-canvas--request-create))
-  id action args callback delivered timer)
+  id action args callback live-p delivered timer)
 
 (defvar gptel-canvas--apps (make-hash-table :test #'equal))
 (defvar gptel-canvas--sequence 0)
@@ -111,8 +111,15 @@ trusted functions of (APP ARGS).  ARGS and STATE use JSON symbol alists."
   (when-let* ((request (car (gptel-canvas-requests app))))
     (unless (gptel-canvas--request-timer request)
       (setf (gptel-canvas--request-timer request)
-            (run-at-time 45 nil #'gptel-canvas--finish app request nil
-                         "Browser timed out. Check state before retrying")))))
+            (run-at-time 45 nil #'gptel-canvas--timeout app request)))))
+
+(defun gptel-canvas--timeout (app request)
+  "Expire REQUEST on APP, distinguishing a missing reply from no delivery."
+  (gptel-canvas--finish
+   app request nil
+   (if (gptel-canvas--request-delivered request)
+       "Browser timed out after delivery. Check state before retrying"
+     "Browser timed out before delivery. Action was not sent")))
 
 (defun gptel-canvas--finish (app request result error-message)
   "Complete REQUEST on APP with RESULT or ERROR-MESSAGE at most once."
@@ -131,7 +138,10 @@ trusted functions of (APP ARGS).  ARGS and STATE use JSON symbol alists."
         (gptel-canvas-client app) nil
         (gptel-canvas-last-seen app) nil)
   (dolist (req (copy-sequence (gptel-canvas-requests app)))
-    (gptel-canvas--finish app req nil "Canvas closed or replaced")))
+    (gptel-canvas--finish
+     app req nil (if (gptel-canvas--request-delivered req)
+                     "Canvas closed or replaced after delivery. Check state before retrying"
+                   "Canvas closed or replaced"))))
 
 (defun gptel-canvas-update (app html)
   "Replace APP's HTML, preserving data but revoking added capabilities."
@@ -266,10 +276,13 @@ When EXPECTED-REVISION is supplied, reject changes to an outdated snapshot."
     (let ((gptel-canvas--calling t))
       (funcall fn app args))))
 
-(defun gptel-canvas-invoke (app name args callback)
+(defun gptel-canvas-invoke (app name args callback &optional live-p)
   "Call APP action NAME with ARGS, reporting (RESULT ERROR) to CALLBACK.
 Local actions run in this Emacs.  Browser actions require an open tab.
-Each browser request is dispatched at most once, even with multiple tabs."
+Each browser request is dispatched at most once, even with multiple tabs.
+If supplied, LIVE-P is a zero-argument predicate checked just before
+delivery to a browser.  A false result cancels the undelivered request.
+Once delivered, the action cannot be recalled or automatically retried."
   (let (result failure queued)
     (condition-case err
         (progn
@@ -284,7 +297,7 @@ Each browser request is dispatched at most once, even with multiple tabs."
               (user-error "Open this canvas in a browser with action %s first" name))
             (let ((req (gptel-canvas--request-create
                         :id (cl-incf gptel-canvas--sequence) :action name
-                        :args args :callback callback)))
+                        :args args :callback callback :live-p live-p)))
               (setf (gptel-canvas-requests app)
                     (nconc (gptel-canvas-requests app) (list req)))
               (gptel-canvas--arm app)
@@ -295,6 +308,7 @@ Each browser request is dispatched at most once, even with multiple tabs."
 (defun gptel-canvas--poll (app data)
   "Check in a browser client for APP and return work for its DATA."
   (let ((case-fold-search nil)
+        (version (gptel-canvas-version app))
         (client (alist-get 'client data))
         (actions (alist-get 'actions data)))
     (unless (and (stringp client) (<= 1 (length client) 80)
@@ -315,11 +329,28 @@ Each browser request is dispatched at most once, even with multiple tabs."
             (gptel-canvas-client app) client
             (gptel-canvas-browser-actions app) actions))
     (let ((req (car (gptel-canvas-requests app))))
+      ;; A finished turn may still have queued work.  Drain canceled
+      ;; heads now so this very poll can take the next valid request.
+      ;; Keep delivered calls in order until the original client replies
+      ;; or times out, even if a different tab now has focus.
+      (while (and req (not (gptel-canvas--request-delivered req))
+                  (gptel-canvas--request-live-p req)
+                  (not (ignore-errors (funcall (gptel-canvas--request-live-p req)))))
+        (gptel-canvas--finish app req nil "Canvas action canceled before delivery")
+        ;; A callback may close the app or replace its source.
+        (gptel-canvas--check app)
+        (unless (= version (gptel-canvas-version app))
+          (user-error "Canvas replaced during poll"))
+        (setq req (car (gptel-canvas-requests app))))
       (append
        (unless (equal (alist-get 'revision data) (gptel-canvas-revision app))
          (gptel-canvas--snapshot app))
        (when (and req (not (gptel-canvas--request-delivered req))
-                  (equal client (gptel-canvas-client app)))
+                  (equal client (gptel-canvas-client app))
+                  (seq-some (lambda (item)
+                              (equal (alist-get 'name item)
+                                     (gptel-canvas--request-action req)))
+                            actions))
          (setf (gptel-canvas--request-delivered req) client)
          (list (cons 'request
                      (list (cons 'id (gptel-canvas--request-id req))

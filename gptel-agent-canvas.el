@@ -487,8 +487,12 @@ ID, TITLE, HTML, NAME, DATA and REVISION are named Canvas tool parameters."
           (unless (gptel-agent-canvas--request-p grant fsm)
             (user-error "Canvas requires a live request from the owning chat"))
           (if (equal action "invoke")
-              (gptel-canvas-invoke (gptel-agent-canvas--app grant id) name
-                                   (gptel-agent-canvas--arguments data) #'finish)
+              (let ((app (gptel-agent-canvas--app grant id)))
+                (gptel-canvas-invoke
+                 app name (gptel-agent-canvas--arguments data) #'finish
+                 (lambda ()
+                   (and (gptel-agent-canvas--request-p grant fsm)
+                        (eq app (gptel-agent-canvas--app grant id))))))
             (finish (gptel-agent-canvas--run grant action id title html data revision) nil)))
       ((error quit)
        (if callback (funcall callback (concat "Error: " (error-message-string err)))
