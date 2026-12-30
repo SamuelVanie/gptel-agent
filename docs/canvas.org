@@ -23,16 +23,26 @@ GnuTLS and a modern browser. Native Emacs canvas image support is optional.
 ;; (setq gptel-canvas-display 'xwidget)
 #+end_src
 
-The setting offers a manual skill. It does not open a port or give a
-model access. In a main gptel chat or an open, interactive managed
-discussion with tools enabled, type =/canvas= and
-accept the completion. Add a request and send the prompt. For example,
+The setting offers two manual skills. It does not open a port or give a
+model access. In a main gptel chat or an interactive managed discussion
+with tools enabled, accept the completion for the skill you want.
+
+- [[file:../skills/canvas/SKILL.md][=/canvas=]] helps the agent build a new interactive app. Specify whether
+  you want a one-shot app or one you can reopen across sessions.
+- [[file:../skills/use-canvas/SKILL.md][=/use-canvas=]] helps the agent find and operate an existing app, including
+  one you created together earlier.
+
+For example, after accepting =/canvas=, send this request.
 
 #+begin_quote
-Build a board for triaging the tickets I paste below. Let me filter by
+Build a one-shot board for triaging the tickets I paste below. Let me filter by
 assignee, move cards between columns and ask you to draft a response.
 Make the same filters and card moves available to you. Open the board.
 #+end_quote
+
+You can now move a card yourself or ask the agent to move it. Try
+“Move ticket 42 to In progress.” You can ask directly in the chat or
+accept =/use-canvas= for guidance on using the app's controls.
 
 Alternatively run =M-x gptel-agent-canvas-enable= in the chat to grant
 the tool without inserting a skill request. A grant belongs to that
@@ -182,7 +192,16 @@ queued action.
 * Saving and version history
 
 New apps and whiteboards save by default. Set =gptel-agent-canvas-auto-save=
-to =nil= for temporary apps.
+to =nil= for temporary apps. The agent can choose the =lifetime= of an
+individual app when calling =create=. Omitting it uses your chat's default.
+
+- =one-shot= keeps the app in memory until you stop it, disable Canvas or
+  close the owning chat. It skips the library and version history. Chat
+  history can still contain the tool call and its HTML. Ask the agent to
+  save it if you decide to keep it.
+- =persistent= saves the source and shared state in the local library.
+  Use =M-x gptel-agent-canvas-attach= to work together on it in a later chat.
+
 Once you save or restore an app, every change to shared data updates its
 working copy, even with this option disabled. The Runner dashboard stays
 outside the library.
@@ -257,11 +276,20 @@ the app before retrying.
 
 * Build a custom interface
 
-Read the [[file:../skills/canvas/SKILL.md][manual skill]] for an example and the tool protocol. An app can
+Read the [[file:../skills/canvas/SKILL.md][authoring skill]] for an example and the tool protocol. An app can
 use any layout, drawing surface or visualization it can implement in one
 self-contained document. Put CSS, JavaScript and assets inline. The app
 runs in a sandboxed frame with external fetches and form navigation blocked.
 Treat generated code as code and review it before granting access.
+
+The agent creates the document with =create=. The separate =open= action
+runs it and waits up to two seconds for the first browser actions. Both
+=open= and =list= report =actionNames=. A static page or a view that is
+still starting can return an empty list. The agent can query =actions=
+again on the same ID for names, descriptions and errors without reading
+the entire state. Use =inspect= for state and revision too. The agent
+passes an advertised name and JSON arguments to =invoke= on that ID.
+Action names belong to the app and can change after a reload.
 
 - Register each meaningful operation with =gptel.action(name, description, fn)=.
   Use the same handler for buttons and for agent actions. Include argument

@@ -3,6 +3,67 @@
 (require 'gptel-canvas-test)
 (require 'gptel-agent-canvas-test)
 (require 'gptel-agent-session-test)
+(require 'ert-x)
+
+(ert-deftest gptel-canvas-library-one-shot-tool-app-stays-unsaved-until-save ()
+  (ert-with-temp-directory gptel-canvas-directory
+    (gptel-agent-canvas-test--chat
+      (let ((gptel-agent-canvas-auto-save t))
+        (gptel-agent-discussion-test--with-chat
+          (gptel-agent-workers-test--answer fsm "Ready")
+          (with-current-buffer parent
+            (gptel-agent-canvas-enable)
+            (goto-char (point-max))
+            (insert "Make a one-shot app")
+            (gptel-send)
+            (let ((turn (car requests)))
+              (gptel-agent-workers-test--tool
+               turn "Canvas" '(:action "create" :title "Demo" :html "<p/>" :lifetime "one-shot"))
+              (gptel-agent-workers-test--tool
+               turn "Canvas" (list :action "save" :id (gptel-canvas-id (car (gptel-canvas-list)))
+                                   :lifetime "one-shot"))
+              (should (string-search "Only create accepts lifetime" (gptel-agent-workers-test--data turn)))
+              (gptel-agent-workers-test--answer turn "Done"))
+            (let* ((grant (gptel-agent-canvas--current))
+                   (app (car (gptel-canvas-list)))
+                   (id (gptel-canvas-id app)))
+              (cl-flet ((lifetime ()
+                          (let ((apps (gptel-agent-canvas--run grant "list" nil nil nil nil nil)))
+                            (alist-get 'lifetime (aref apps 0)))))
+                (gptel-canvas-patch app '((n . 1)))
+                (gptel-canvas-update app "<p>Revised</p>")
+                (should (equal (lifetime) "one-shot"))
+                (should-not (file-exists-p (gptel-canvas--file id)))
+                (should-not (gptel-canvas-versions id))
+                (should-not gptel-agent-session--canvases)
+                (gptel-agent-canvas--run grant "save" id nil nil nil nil)
+                (should (equal (lifetime) "persistent"))
+                (should (equal gptel-agent-session--canvases (list id)))
+                (should (equal (alist-get 'state (gptel-canvas--read id)) '((n . 1))))))))))))
+
+(ert-deftest gptel-canvas-library-create-lifetime-uses-owning-chat-default ()
+  (ert-with-temp-directory gptel-canvas-directory
+    (gptel-agent-canvas-test--chat
+      (gptel-agent-canvas-enable)
+      (let ((grant (gptel-agent-canvas--current)))
+        (should-error (gptel-agent-canvas--run grant "create" nil "Bad" "<p/>" nil nil nil "unknown")
+                      :type 'user-error)
+        (should-not (or (gptel-canvas-list) (gptel-canvas-saved) gptel-agent-session--canvases))
+        (let* ((result (gptel-agent-canvas--run grant "create" nil "Keep" "<p/>"
+                                                 nil nil nil "persistent"))
+               (id (alist-get 'id result)))
+          (should (equal (alist-get 'lifetime result) "persistent"))
+          (should (file-exists-p (gptel-canvas--file id)))
+          (should (equal gptel-agent-session--canvases (list id))))
+        ;; A tool callback may run outside the owning chat.
+        (dolist (save '(t nil))
+          (setq-local gptel-agent-canvas-auto-save save)
+          (let* ((result (with-temp-buffer
+                           (setq-local gptel-agent-canvas-auto-save (not save))
+                           (gptel-agent-canvas--run grant "create" nil "Default" "<p/>" nil nil)))
+                 (id (alist-get 'id result)))
+            (should (equal (alist-get 'lifetime result) (if save "persistent" "one-shot")))
+            (should (eq (file-exists-p (gptel-canvas--file id)) save))))))))
 
 (ert-deftest gptel-canvas-library-saves-state-and-restores-source-checkpoints ()
   (gptel-canvas-test--with-app

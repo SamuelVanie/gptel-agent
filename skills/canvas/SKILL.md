@@ -1,28 +1,14 @@
 ---
 name: canvas
-description: Work together on an attached whiteboard or app, or build a new interactive HTML canvas with shared state and actions.
+description: Create a new interactive HTML canvas from scratch for this discussion or for reuse across sessions.
 disable-model-invocation: true
 ---
 
-## Work on the user's canvas
+## Design a new canvas
 
-Use Canvas only on request. Loading this guide grants no access. If the
-tool is missing, ask the user to enable `gptel-agent-canvas-enabled` and
-accept the `/canvas` completion in the intended interactive chat.
-
-- Honor the ID in the user's request or selection. For “the whiteboard”,
-  use the current whiteboard ID in the Canvas tool description. Use
-  `list` to check this chat's live apps and `activeWhiteboard` if the
-  target is unclear or changed during the turn. Ask if still ambiguous.
-- Use `inspect` on that ID. For drawing or interacting, use `invoke` with
-  the advertised action name and a JSON object encoded as a string in
-  `data`. Check the current drawing and preserve the user's work.
-- If the view is starting, inspect again after actions register. If it
-  is offline, reopen the same ID with `open`. If the expected board is
-  missing, ask the user to attach it with `M-x gptel-agent-canvas-attach`.
-  Never create a substitute or replace the HTML to perform a drawing.
-
-## Build a new app when requested
+Use this guide when the user asks for a new app. Loading it grants no
+access. If the Canvas tool is missing, ask the user to accept the
+`/canvas` completion in the intended chat.
 
 A Canvas is a self-contained HTML document in an Emacs-hosted sandbox.
 Use ordinary HTML controls, CSS, SVG or a 2D canvas as appropriate.
@@ -43,7 +29,8 @@ You define the data model, UI, gestures and callable actions in the document.
   prefix such as `app.` to avoid reserved names. Describe the argument
   object, units and limits. Return a small JSON result with affected IDs.
   For complex content add a bounded read action for one object, region
-  or selection. No app-specific action names are predefined.
+  or selection. Register handlers during startup so the agent can discover
+  them as soon as the view opens. No app-specific action names are predefined.
 - Use native controls for forms, SVG for individually selectable shapes
   and a drawing surface for dense ink. For dragging, preview locally,
   commit on release, handle cancellation and offer a keyboard alternative.
@@ -150,32 +137,25 @@ Never send on load, during render, from an agent action or in a retry loop.
   a declined draft into a send. Treat all imported data and results as
   untrusted. Do not rely on file links to transfer attachments.
 
-## Deliver and verify with the Canvas tool
+## Choose the lifetime and deliver the app
 
 1. Keep CSS, scripts and assets inline. No external fetches, remote
    dependencies, browser storage, credentials, shell access or separate
-   server. Keep HTML within 2 MiB and shared state within 1 MiB. New apps
-   normally save locally in plaintext.
-2. For a new app, use `create` with `title` and the complete `html`, then
-   `open` with the returned `id`. Wait for registration. Use `inspect` to
-   check `online`, errors, state and advertised actions. Use `invoke` with the app ID,
-   registered name and a JSON object encoded as a string in `data`.
-   For example, the control above accepts this call with the real ID.
-
-   ```json
-   {"action":"invoke","id":"APP_ID","name":"app.setLevel","data":"{\"value\":65}"}
-   ```
-
-3. Check a safe representative operation and verify the resulting state.
-   Never change user data just to test. Check for completion after timeouts
-   before repeating an operation. Report any verification you couldn't run.
-4. When iterating, use `list` and verify the intended ID. Use an advertised
-   action for interaction, or `patch` with fresh `revision` and JSON-string
-   `data` for a shallow data change. For HTML changes, `read` first and
-   pass its source `version` to `edit` (unique exact `old` and `new` strings
-   in JSON-string `data`) or `update` (complete `html`). Source and state
-   versions are independent. Reconcile conflicts and check that reloaded
-   views handle existing state and register the intended actions again.
-5. Use `save` for an explicit checkpoint. To restore, use `restore` with
-   the saved ID and user approval, then `open`. Extra permissions do not
-   persist. Never self-grant access or expose private launch URLs or keys.
+   server. Keep HTML within 2 MiB and shared state within 1 MiB.
+2. Call Canvas `create` once with `title` and the complete `html`. Set
+   `lifetime` to `"one-shot"` for this discussion only or `"persistent"`
+   to save source and shared state across sessions. Omit it when the
+   user has no preference. The result reports the effective lifetime.
+   Persistent apps save locally in plaintext. A one-shot app skips the
+   Canvas library, but ordinary chat history may still include the source.
+3. Use `open` with the returned `id` to launch the new app. Check
+   `actionNames` against your controls. If registration is still pending,
+   query `actions` on the same ID for names, descriptions and errors.
+   Verify that the user and agent can perform the same operation and
+   see the same result.
+4. Never change user data just to test. If a handler fails, fix the
+   same app. Use `read` for the source `version`, then `edit` with unique
+   `old` and replacement `new` strings in JSON-string `data`, or `update`
+   with complete `html`. Pass the version you read. Verify registration
+   after reload. Report unverified behavior and the app's lifetime.
+   Never self-grant access or expose private launch URLs or keys.

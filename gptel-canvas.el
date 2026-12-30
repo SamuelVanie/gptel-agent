@@ -377,31 +377,34 @@ When EXPECTED-REVISION is supplied, reject changes to an outdated snapshot."
       (cl-incf (gptel-canvas-revision app)))
     (gptel-canvas--snapshot app)))
 
-(defun gptel-canvas--online-p (app)
-  "Check whether a browser has recently polled APP."
+(defun gptel-canvas--online-p (app &optional since)
+  "Whether a browser has recently polled APP, at or after SINCE if given."
   (and (gptel-canvas-last-seen app)
+       (or (null since) (>= (gptel-canvas-last-seen app) since))
        (< (- (float-time) (gptel-canvas-last-seen app)) 10)))
 
 (defun gptel-canvas--actions (app)
   "Return all trusted Elisp actions of APP."
   (append (gptel-canvas-actions app) (gptel-canvas-extra app)))
 
-(defun gptel-canvas-describe (app)
-  "Return APP's data and callable operations without browser secrets."
+(defun gptel-canvas-describe (app &optional since)
+  "Return APP's data and callable operations without browser secrets.
+With SINCE, only report a browser that has polled since that time."
   (gptel-canvas--check app)
-  (append
-   (list (cons 'id (gptel-canvas-id app))
-         (cons 'title (gptel-canvas-title app))
-         (cons 'version (gptel-canvas-version app))
-         (cons 'online (or (gptel-canvas--online-p app) :false))
-         (cons 'errors (vconcat (gptel-canvas-errors app)))
-         (cons 'actions
-               (vconcat
-                (mapcar (lambda (action) (list (cons 'name (car action))
-                                               '(kind . "emacs")))
-                        (gptel-canvas--actions app))
-                (and (gptel-canvas--online-p app) (gptel-canvas-browser-actions app)))))
-   (gptel-canvas--snapshot app)))
+  (let ((online (gptel-canvas--online-p app since)))
+    (append
+     (list (cons 'id (gptel-canvas-id app))
+           (cons 'title (gptel-canvas-title app))
+           (cons 'version (gptel-canvas-version app))
+           (cons 'online (or online :false))
+           (cons 'errors (vconcat (gptel-canvas-errors app)))
+           (cons 'actions
+                 (vconcat
+                  (mapcar (lambda (action) (list (cons 'name (car action))
+                                                 '(kind . "emacs")))
+                          (gptel-canvas--actions app))
+                  (and online (gptel-canvas-browser-actions app)))))
+     (gptel-canvas--snapshot app))))
 
 (defun gptel-canvas--call (app name args)
   "Run the named Emacs action NAME with ARGS on APP."

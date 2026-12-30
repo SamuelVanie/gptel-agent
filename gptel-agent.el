@@ -146,18 +146,23 @@ Set user-invocable to true for main presets.  Other definitions are workers."
   "Directory containing skills shipped with gptel-agent.")
 
 (defcustom gptel-agent-canvas-enabled nil
-  "Offer the manual /canvas completion when browser apps are available.
-Accept that completion or run `gptel-agent-canvas-enable' in an interactive
-chat to grant Canvas tools to that chat.  Loading the skill alone
-never grants tools.  See also `gptel-agent-canvas-disable'."
+  "Offer /canvas for authoring and /use-canvas for existing browser apps.
+Accept either bundled completion or run `gptel-agent-canvas-enable' in an
+interactive chat to grant Canvas tools to that chat.  Loading either skill
+alone never grants tools.  See also `gptel-agent-canvas-disable'."
   :type 'boolean
   :group 'gptel-agent)
 
 (defun gptel-agent--canvas-available-p ()
-  "Whether the optional bundled Canvas skill can be used."
+  "Whether the optional bundled Canvas skills can be used."
   (and gptel-agent-canvas-enabled
        (require 'gptel-canvas nil t)
        (gptel-canvas-available-p)))
+
+(defun gptel-agent--bundled-canvas-skill-p (name directory)
+  "Whether NAME in DIRECTORY is one of the bundled Canvas skills."
+  (and (member name '("canvas" "use-canvas"))
+       (equal directory (expand-file-name (concat name "/") gptel-agent--bundled-skill-dir))))
 
 (defcustom gptel-agent-skill-dirs
   (append '("~/.claude/skills/"
@@ -643,12 +648,12 @@ With RETRY, try even previously failed files whose versions are unchanged."
             (if (and (not retry) (member stamp gptel-agent--skill-failures))
                 (push stamp failures)
               (condition-case err
-                  (pcase-let ((`(,name . ,metadata) (gptel-agent--cached-read-skill-file file nil)))
-                    (unless (and (equal name "canvas")
-                                 (equal dir gptel-agent--bundled-skill-dir)
+                  (pcase-let ((`(,name . ,metadata) (gptel-agent--cached-read-skill-file file nil))
+                              (directory (file-name-directory file)))
+                    (unless (and (gptel-agent--bundled-canvas-skill-p name directory)
                                  (not (gptel-agent--canvas-available-p)))
                       (setf (alist-get name skills nil nil #'string-equal)
-                            (cons (file-name-directory file) metadata))))
+                            (cons directory metadata))))
                 (error
                  (unless (or (member stamp gptel-agent--skill-failures) (member stamp failures))
                    (display-warning 'gptel-agent
@@ -1009,9 +1014,8 @@ instructions and allowed-tools are loaded only when the model calls Skill."
                                (equal (buffer-substring-no-properties start (point)) name))
                       ;; Grant only on accepting our own completion.  A personal
                       ;; skill with the same name is an ordinary manual skill.
-                      (when (and (equal name "/canvas")
-                                 (equal (cadr (assoc name skills))
-                                        (expand-file-name "canvas/" gptel-agent--bundled-skill-dir)))
+                      (when (gptel-agent--bundled-canvas-skill-p
+                             (substring name 1) (cadr (assoc name skills)))
                         (gptel-agent-canvas-enable))
                       (atomic-change-group
                         (delete-region start (point))

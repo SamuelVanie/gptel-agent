@@ -14,8 +14,8 @@ builds on [[https://github.com/karthink/gptel-agent][karthink's gptel-agent]] fo
 - Run Bash in the background and manage jobs with the =Process= tool.
 - Quote a region or Org heading with =M-x gptel-agent-add-to-draft=.
   Review the draft, steer a running turn or queue a follow-up.
-- Build [[file:docs/canvas.org][Canvas apps]] with the opt-in =/canvas= skill and use them in a browser
-  or an Emacs WebKit window. Apps save locally by default. Reopen one with
+- Build a new [[file:docs/canvas.org][Canvas app]] with =/canvas= for one discussion or across sessions.
+  Use =/use-canvas= to work together in an existing app. Reopen a saved app with
   =M-x gptel-canvas-open-saved= or attach it to a chat with =M-x gptel-agent-canvas-attach=.
 - Pin a project, search messages and reopen a saved app with
   =M-x gptel-agent-sessions=. Sessions support autosave and automatic titles.

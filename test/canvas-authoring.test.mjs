@@ -5,16 +5,16 @@ import {test} from "node:test";
 import {runInNewContext} from "node:vm";
 import {sandbox} from "./canvas-sandbox.mjs";
 
-const guide = readFileSync(new URL("../skills/canvas/SKILL.md",import.meta.url),"utf8");
-const snippet = lang => guide.split("```"+lang+"\n")[1].split("```")[0];
+const guide = name => readFileSync(new URL("../skills/"+name+"/SKILL.md",import.meta.url),"utf8");
+const snippet = (lang,skill="canvas") => guide(skill).split("```"+lang+"\n")[1].split("```")[0];
 const script = snippet("html").split("<script>")[1].split("</script>")[0];
 
-test("a fresh authored document shares a validated operation with its control",async ()=>{
+test("the use-canvas example operates the new canvas through its registered control",async ()=>{
   const {window,messages,send} = sandbox();
   const input = {}, output = {};
   const document = {querySelector:selector=>({input,output})[selector]};
   runInNewContext(script,{gptel:window.gptel,document});
-  const tool = JSON.parse(snippet("json"));
+  const tool = JSON.parse(snippet("json","use-canvas"));
   assert.equal(tool.action,"invoke");
   const registration = messages.shift();
   assert.equal(registration.type,"register");
