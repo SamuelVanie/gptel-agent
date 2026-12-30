@@ -1368,7 +1368,9 @@ When ALL is t, include notes as well."
                                 (buffer-file-name)
                                 (line-number-at-pos)
                                 severity
-                                (flymake-diagnostic-text diag)
+                                ;; Emacs 32 inserts separators even for absent
+                                ;; origin and code fields. Keep actual metadata.
+                                (string-trim-left (flymake-diagnostic-text diag) "[ \t]+")
                                 (buffer-substring-no-properties
                                  (line-beginning-position) (line-end-position)))
                         results)))))))

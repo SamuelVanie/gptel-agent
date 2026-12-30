@@ -33,6 +33,16 @@
                 (should (member expected (json-parse-string text :array-type 'list)))))))
       (delete-directory directory t))))
 
+(ert-deftest gptel-agent-introspection-manual-node-delimiters ()
+  (cl-letf (((symbol-function 'Info-build-node-completions)
+             (lambda (_) '(("*") ("Top,") ("Next\n") ("\177A, B\177")))))
+    (should (equal (gptel-agent--introspect-node-names "untagged")
+                   '("*" "Top" "Next" "A, B"))))
+  (cl-letf (((symbol-function 'Info-build-node-completions)
+             (lambda (_) '(("*") ("Top") ("Top,") ("With comma,")))))
+    (should (equal (gptel-agent--introspect-node-names "tagged")
+                   '("*" "Top" "Top," "With comma,")))))
+
 (ert-deftest gptel-agent-introspection-empty-names-use-json-arrays ()
   (cl-letf (((symbol-function 'info--manual-names) (lambda (_) nil))
             ((symbol-function 'Info-build-node-completions) (lambda (_) nil)))

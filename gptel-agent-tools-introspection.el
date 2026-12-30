@@ -57,6 +57,24 @@
   (gptel-agent--json-text
    (json-serialize (vconcat (mapcar #'gptel-agent--json-text names)))))
 
+(defun gptel-agent--introspect-node-names (manual)
+  "Return node names for MANUAL without Info header delimiters."
+  (let ((names (mapcar (lambda (item) (if (stringp item) item (car item)))
+                       (Info-build-node-completions manual))))
+    ;; Emacs 32's fallback scan for untagged manuals can return the
+    ;; delimiter as part of the node name.  Check Top before stripping
+    ;; anything, since a tagged manual can have real trailing punctuation.
+    (if (or (member "Top" names)
+            (not (or (member "Top," names) (member "Top\n" names)
+                     (member "Top\t" names) (member "\177Top\177" names))))
+        names
+      (mapcar (lambda (name)
+                (cond ((string-match "\\`\177\\(.*\\)\177\\'" name)
+                       (match-string 1 name))
+                      ((string-match "[,\n\t]\\'" name) (substring name 0 -1))
+                      (t name)))
+              names))))
+
 (defun gptel-agent--introspect-manual-node-contents (manual node)
   "Return contents of NODE in Info MANUAL."
   (condition-case err
@@ -167,7 +185,7 @@ used liberally.")
 (gptel-make-tool
  :function (lambda (name)
              (gptel-agent--introspect-names-json
-              (mapcar #'car (Info-build-node-completions name))))
+              (gptel-agent--introspect-node-names name)))
  :name "manual_nodes"
  :include t
  :category "introspection"

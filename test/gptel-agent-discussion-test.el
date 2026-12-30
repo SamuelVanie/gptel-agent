@@ -874,6 +874,10 @@ CLOSE-FIRST closes monitoring while the editable transcript is still live."
          (gptel-agent-discussion-test--kill-large-answer chat weak-data close-first)
          ;; Drop the mocked transport's request log before checking reachability.
          (setq requests nil)
+         ;; Emacs 32 can retain the last string searched by string-blank-p,
+         ;; even without match data.  Replace that subject so we measure
+         ;; references owned by the discussion, not the regexp engine.
+         (string-match-p "x" "x")
          (garbage-collect)
          (should (= 0 (hash-table-count weak-data)))
          ;; The parent's registry keeps only the metadata needed for management.
