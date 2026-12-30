@@ -839,15 +839,19 @@ browser credentials and chat content are never part of a checkpoint."
     (unless choices (user-error "No saved canvases"))
     (cdr (assoc (completing-read "Saved canvas: " choices nil t) choices))))
 
+(defun gptel-canvas--saved-app (id)
+  "Find live app ID, rejecting collisions with a different library or app."
+  (let ((app (gptel-canvas-get id)))
+    (when (and app (not (equal (gptel-canvas--file id) (gptel-canvas-saved-file app))))
+      (user-error "A different live canvas uses that ID"))
+    app))
+
 ;;;###autoload
 (defun gptel-canvas-open-saved (id)
   "Run a saved canvas by ID without starting a chat.
 If already active, show the existing live app."
   (interactive (list (gptel-canvas--choose-saved)))
-  (let ((app (gptel-canvas-get id)))
-    (when (and app (not (equal (gptel-canvas--file id) (gptel-canvas-saved-file app))))
-      (user-error "A different live canvas uses that ID"))
-    (gptel-canvas-open (or app (gptel-canvas-restore id nil nil)))))
+  (gptel-canvas-open (or (gptel-canvas--saved-app id) (gptel-canvas-restore id nil nil))))
 
 (defun gptel-canvas--choose-version (id prompt)
   "Read a saved version of ID by date and size using PROMPT."

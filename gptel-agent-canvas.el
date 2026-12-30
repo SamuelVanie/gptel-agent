@@ -105,8 +105,7 @@ different chat's live instance, even after an explicit ownership transfer."
                          'unavailable))
          ((and (not (gptel-canvas-owner app))
                (not (gptel-canvas--actions app))
-               (gptel-canvas-saved-file app)
-               (equal (gptel-canvas-saved-file app) (ignore-errors (gptel-canvas--file id))))
+               (eq app (ignore-errors (gptel-canvas--saved-app id))))
           app)
          (t 'unavailable)))))))
 
@@ -449,16 +448,16 @@ whiteboard in this chat into the current bundled whiteboard."
 Interactive use enables Canvas in the selected chat.  Moving an app revokes
 its old URL and Runner access.  Other chats retain only saved references."
   (interactive (list (gptel-canvas--choose-saved gptel-agent-session--canvases)))
-  (let ((app (gptel-canvas-get id)))
+  (let ((app (gptel-canvas--saved-app id))
+        (file (gptel-canvas--file id)))
     (gptel-canvas--read id)
     (unless (or (null app) (eq (gptel-canvas-owner app) (current-buffer)))
-      (unless (and (equal (gptel-canvas-saved-file app) (gptel-canvas--file id))
-                   (yes-or-no-p
-                    (format "Move %S from %S to %S, disconnecting old views and grants? "
-                            (gptel-canvas-title app)
-                            (if (buffer-live-p (gptel-canvas-owner app))
-                                (buffer-name (gptel-canvas-owner app)) "standalone")
-                            (buffer-name))))
+      (unless (yes-or-no-p
+               (format "Move %S from %S to %S, disconnecting old views and grants? "
+                       (gptel-canvas-title app)
+                       (if (buffer-live-p (gptel-canvas-owner app))
+                           (buffer-name (gptel-canvas-owner app)) "standalone")
+                       (buffer-name)))
         (user-error "Canvas transfer cancelled")))
     (when (and (called-interactively-p 'any) (not (gptel-agent-canvas--current)))
       (gptel-agent-canvas-enable)
@@ -468,7 +467,8 @@ its old URL and Runner access.  Other chats retain only saved references."
         (setq app nil)))
     (let ((grant (gptel-agent-canvas--current)))
       (gptel-agent-canvas--check grant)
-      (unless (eq app (gptel-canvas-get id))
+      (unless (and (eq app (gptel-canvas-get id))
+                   (equal file (gptel-canvas--file id)))
         (user-error "Canvas changed, choose it again"))
       (when (and app (not (eq (gptel-canvas-owner app) (current-buffer))))
         (gptel-canvas-close app)

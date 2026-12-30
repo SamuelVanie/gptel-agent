@@ -232,6 +232,20 @@
               (should-not (gptel-agent-canvas-reference id))))
         (delete-directory gptel-canvas-directory t)))))
 
+(ert-deftest gptel-canvas-library-attach-rejects-same-id-in-another-library ()
+  (ert-with-temp-directory gptel-canvas-directory
+    (gptel-agent-canvas-test--chat
+      (gptel-agent-canvas-enable)
+      (let* ((app (gptel-canvas-whiteboard (current-buffer) nil))
+             (id (gptel-canvas-save app))
+             (gptel-canvas-directory (expand-file-name "other" gptel-canvas-directory)))
+        (gptel-canvas--write (gptel-canvas--file id)
+                             '((title . "Other") (html . "<p>Other</p>") (state)))
+        (cl-letf (((symbol-function 'gptel-canvas-open) #'identity))
+          (should-error (gptel-canvas-open-saved id) :type 'user-error)
+          (should-error (gptel-agent-canvas-attach id) :type 'user-error))
+        (should (eq app (gptel-canvas-get id)))))))
+
 (ert-deftest gptel-canvas-library-explicit-handoff-rotates-grants ()
   (gptel-agent-canvas-test--chat
     (let ((gptel-canvas-directory (make-temp-file "canvas-transfer" t))
