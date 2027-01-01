@@ -1551,6 +1551,27 @@ When SUMMARY is available, retain it in a separate buffer for recovery."
     (gptel-agent-compact--fail info "No summary received; transcript preserved")
     t))
 
+(defun gptel-agent-compact--replace (start end summary)
+  "Replace START through END with SUMMARY and preserve sent history."
+  (let* ((history (gptel-agent-session--history-end))
+         ;; A completed turn may end with the next empty prompt.  Keep a
+         ;; summary that also includes unsent text on the draft side.
+         (sent (and history (< start history) (<= history end)
+                    (member (string-trim (buffer-substring-no-properties history end))
+                            (list "" (string-trim (gptel-prompt-prefix-string))))))
+         (draft gptel-agent-discussion--draft-start)
+         (move-draft (and sent (markerp draft) (eq (marker-buffer draft) (current-buffer))
+                          (< start draft) (<= draft end))))
+    (atomic-change-group
+      (goto-char start)
+      (delete-region start end)
+      (insert summary)
+      (unless (eq (char-before) ?\n) (insert "\n")))
+    ;; Deletion collapses markers in the selection and drops response
+    ;; properties.  Stop at the summary even if a draft was appended.
+    (when sent (setq gptel-agent-session--sent-end (point-marker)))
+    (when move-draft (set-marker draft (point)))))
+
 (defun gptel-agent-compact--callback (resp info)
   "Callback for `gptel-agent-compact'.
 
@@ -1599,12 +1620,7 @@ See `gptel-request' for the meanings of RESP and INFO."
                                    (plist-get context :original))
                       (error "Selected text changed while compaction was in progress"))
                     (barf-if-buffer-read-only)
-                    ;; A failed insertion must not leave the original deleted.
-                    (atomic-change-group
-                      (goto-char start)
-                      (delete-region start end)
-                      (insert resp)
-                      (unless (eq (char-before) ?\n) (insert "\n"))))))
+                    (gptel-agent-compact--replace start end resp))))
               (gptel--update-status " Ready" 'success)))
         (error (gptel-agent-compact--fail info (error-message-string err) resp))))
      (t (gptel-agent-compact--fail

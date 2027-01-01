@@ -239,11 +239,47 @@
 (ert-deftest gptel-agent-compact-preserves-appended-draft-at-end-marker ()
   (gptel-agent-compact-test--with-chat
     (insert "Original conversation\n")
+    (setq gptel-agent-session--sent-end (point-marker)
+          gptel-agent-discussion--draft-start (point-marker))
     (let ((fsm (gptel-agent-compact)))
       (insert "New unsent draft\n")
       (gptel-agent-compact-test--answer fsm "Summary")
       (should (equal (buffer-string) "Summary\nNew unsent draft\n"))
+      (should (equal (buffer-substring (gptel-agent-session--history-end) (point-max))
+                     "New unsent draft\n"))
+      (should (= gptel-agent-discussion--draft-start (gptel-agent-session--history-end)))
+      (should (gptel-agent-discussion--draft-p))
       (should-not (plist-get (gptel-fsm-info fsm) :error)))))
+
+(ert-deftest gptel-agent-compact-summary-remains-sent-history ()
+  (require 'gptel-agent-draft)
+  (dolist (saved-marker '(t nil))
+    (gptel-agent-compact-test--with-chat
+      (setq-local gptel-mode t
+                  gptel-prompt-prefix-alist '((fundamental-mode . "Ask: ")))
+      (insert "Question")
+      (when saved-marker (setq gptel-agent-session--sent-end (point-marker)))
+      (insert "\n" (propertize "Answer" 'gptel 'response)
+              gptel-response-separator (gptel-prompt-prefix-string))
+      (setq gptel-agent-discussion--draft-start (point-marker))
+      (gptel-agent-compact-test--answer (gptel-agent-compact) "Summary")
+      (should (equal (buffer-string) "Summary\n"))
+      (should (= (gptel-agent-session--history-end) (point-max)))
+      (should-not (gptel-agent-discussion--draft-p))
+      (gptel-agent-draft--idle)
+      (goto-char (point-max))
+      (insert "Next question")
+      (should (gptel-agent-discussion--draft-p))
+      (should-error (gptel-agent-draft--idle) :type 'user-error))))
+
+(ert-deftest gptel-agent-compact-keeps-selected-draft-unsent ()
+  (gptel-agent-compact-test--with-chat
+    (insert "Earlier turn\n")
+    (setq gptel-agent-session--sent-end (point-marker))
+    (insert "Unsent draft")
+    (gptel-agent-compact-test--answer (gptel-agent-compact) "Summary including draft")
+    (should (equal (buffer-string) "Summary including draft\n"))
+    (should-not (gptel-agent-session--history-end))))
 
 (ert-deftest gptel-agent-compact-unchanged-region-preserves-both-sides ()
   (gptel-agent-compact-test--with-chat
