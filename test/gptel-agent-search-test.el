@@ -179,6 +179,7 @@
                       ("Glob" ("*" "." 0) "depth")
                       ("Glob" ("*" "." nil "invalid") "type")
                       ("Grep" ("x" "." nil -1) "context_lines")
+                      ("Grep" ("x" "one" "") "Empty glob.*Omit glob")
                       ("Grep" ("x\0y" ".") "Pattern")
                       ("Grep" ("x" "." "**") "basename pattern")
                       ("Grep" ("x" "missing") "[Ee]rror")))
@@ -382,8 +383,9 @@
                                               (lambda (fsm) (setq request fsm wire (gptel--json-encode (plist-get (gptel-fsm-info fsm) :data))))))
                                      (gptel-request "Find warnings" :buffer source :callback #'ignore
                                                     :transforms '(gptel-agent--localize-agent-tool))
-                                     (should (string-match-p "ripgrep/Rust" wire))
-                                     (should (string-match-p "wildcard-to-regexp" wire))
+                                     ;; Advertise each dialect once per request.
+                                     (dolist (syntax '("ripgrep/Rust" "wildcard-to-regexp"))
+                                       (should (= 2 (length (split-string wire syntax nil)))))
                                      (should (string-match-p "\"maximum\":[[:space:]]*17" wire))
                                      (should (string-match-p "\"maximum\":[[:space:]]*31" wire))
                                      (dolist (tool (plist-get (gptel-fsm-info request) :tools))

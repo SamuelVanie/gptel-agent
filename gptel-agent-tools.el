@@ -5773,23 +5773,21 @@ whether applied or staged; test on-disk changes and address review feedback."
 
 (gptel-make-tool
  :name "Read"
- :description (format "Read textual files' contents between specified line numbers `start_line` and `end_line`,
-with both ends included. Requires an existing human readable text file; file_path must not end in /.
-Use PathInfo to inspect a type error, Glob to list directories, or Write to create a missing file.
+ :description (format "Read text, including the latest staged revision. Check type errors with PathInfo.
 
-Consider using the \"Grep\" tool to find the right range to read first.
+Reuse current excerpts. For disk lookups, Grep first when the location is unknown.
+Stop if the matching line answers the question. Grep cannot see staged edits.
+Use Read for staged content or missing context. Prefer the relevant inclusive
+lines, expanding for a unique edit match. Read whole files only when small or
+when full coverage is needed.
 
-Reads the whole file if the line range is not provided.
-While file review is pending, reads the latest staged content, including new files.
-
-UTF-8 text is read in bounded chunks. Files over %d KB require a line range.
-Ranged output has the same byte budget, even for one enormous line. A limited
-read reports start_line/start_column for continuation; columns count UTF-8 bytes."
+Files over %d KB require a range. The same byte limit applies to ranged reads.
+Resume limited output at the returned start_line and start_column (UTF-8 bytes)."
                       gptel-agent-read-file-size-threshold)
  :function #'gptel-agent--read-file-lines
  :args '(( :name "file_path"
            :type string
-           :description "The path to the file to be read.")
+           :description "Exact file path only. Copy the name verbatim. Never append comments, whitespace or a slash.")
          ( :name "start_line"
            :type integer
            :description "The line to start reading from, defaults to the start of the file"
@@ -5811,7 +5809,8 @@ read reports start_line/start_column for continuation; columns count UTF-8 bytes
  :async t
  :args '((:name "regex" :type string :description "Native regular expression in the backend dialect advertised for this request.")
          (:name "path" :type string :description "Existing local file or directory to search.")
-         (:name "glob" :type string :optional t :description "Optional case-insensitive basename glob for directory searches, e.g. *.el; no / or **.")
+         (:name "glob" :type string :optional t :minLength 1
+          :description "Omit or use * for an exact file path or no filter. Never pass an empty string. For directories use a basename filter such as *.el.")
          (:name "context_lines" :type integer :minimum 0 :maximum 15 :optional t :description "Context lines around each match, default 0; limits may cut context short.")
          (:name "depth" :type integer :minimum 1 :optional t :description "Directory traversal depth; 1=immediate children. Omit for all depths.")
          (:name "max_results" :type integer :minimum 1 :optional t :description "Lower the configured global matching-line limit across all files.")

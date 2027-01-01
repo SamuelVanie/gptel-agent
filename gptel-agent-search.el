@@ -117,7 +117,8 @@ emit({'status': status, 'examined': count})
                           gptel-agent-search-max-results gptel-agent-search-max-entries
                           gptel-agent-search-traversal-max-bytes
                           gptel-agent-tool-result-max-chars gptel-agent-search-timeout))
-          (plist-get (car args) :description) (concat syntax " Pattern: 1..4096 UTF-8 bytes, no literal newline or NUL.")
+          ;; The selected dialect is already on the tool itself.
+          (plist-get (car args) :description) "Pattern of 1..4096 UTF-8 bytes, no literal newline or NUL."
           (gptel-tool-args tool) args
           (gptel-tool-function tool)
           (if (equal name "Glob")
@@ -598,6 +599,8 @@ Guarded walkers examine one level of admitted directories in each batch."
   (if (equal name "Glob")
       (setq glob (gptel-agent--repo-pattern pattern t))
     (gptel-agent--repo-pattern pattern)
+    (when (equal glob "")
+      (error "Empty glob. Omit glob or use * for no filter"))
     (when glob (setq glob (gptel-agent--repo-pattern glob t))))
   (unless (or (null depth) (and (integerp depth) (> depth 0))) (error "depth must be an integer >= 1"))
   (unless (and (integerp context) (<= 0 context 15)) (error "context_lines must be 0..15"))

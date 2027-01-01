@@ -639,7 +639,9 @@
 
 (ert-deftest gptel-agent-researcher-prompt-is-local-first-and-metadata-aware ()
   (let ((prompt (gptel-agent-test--agent-prompt "researcher")))
-    (should (string-match-p "current workspace is the primary source" prompt))
+    (should (string-match-p "current checkout as primary evidence" prompt))
+    (should (string-match-p "Grep that path directly" prompt))
+    (should (string-match-p "Read for staged changes" prompt))
     (should (string-match-p "default_branch" prompt))
     (should (string-match-p "successful result.*stop signal" prompt))))
 
