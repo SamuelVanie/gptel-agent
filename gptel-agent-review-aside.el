@@ -10,6 +10,7 @@
 ;;; Code:
 
 (require 'gptel-agent-review)
+(require 'text-property-search)
 
 (declare-function gptel-agent--copy-parent-request-config "gptel-agent-tools")
 (declare-function gptel-agent--child-buffer-created "gptel-agent-tools")
@@ -96,6 +97,65 @@
     (quit-window)
     (smv/gptel-ediff-open queue file)))
 
+(defun gptel-agent-review-aside--turns ()
+  "Index intact review questions in the transformed prompt by whole user turn.
+Include adjacent user text such as inherited history and attached context
+exactly as gptel parses it.  Never infer file boundaries from editable text."
+  (save-excursion
+    (goto-char (point-min))
+    (let (match turns)
+      (while (setq match (text-property-search-forward 'gptel-aside-snapshot))
+        (pcase-let* ((`(,size ,digest ,split ,reference) (prop-match-value match))
+                     (start (prop-match-beginning match))
+                     (end (and (natnump size) (+ start size)))
+                     (beg (previous-single-property-change (1+ start) 'gptel nil (point-min)))
+                     (limit (next-single-property-change start 'gptel nil (point-max))))
+          (when (and (not (get-text-property start 'gptel))
+                     end (<= end limit) (stringp reference)
+                     (equal digest (secure-hash 'sha256 (buffer-substring-no-properties start end))))
+            ;; Avoid retaining the full file texts in the FSM's WAIT handler.
+            (push (list (secure-hash 'sha256
+                                     (gptel--trim-prefixes (buffer-substring-no-properties beg limit)))
+                        (cons digest split)
+                        (gptel--trim-prefixes
+                         (concat (buffer-substring-no-properties beg start)
+                                 reference (buffer-substring-no-properties end limit))))
+                  turns))))
+      turns)))
+
+(defun gptel-agent-review-aside--compact (turns fsm)
+  "Shorten duplicate TURNS only when FSM actually includes the full revision.
+Work on the merged payload after gptel has limited history.  Ignore other
+roles, unsupported formats and messages split across multiple parts."
+  (let* ((info (gptel-fsm-info fsm))
+         (data (plist-get info :data))
+         (key (pcase (type-of (plist-get info :backend))
+                ((or 'gptel-openai 'gptel-anthropic) :messages)
+                ((or 'gptel-openai-responses 'gptel-openai-oauth) :input)
+                ('gptel--gh (if (plist-member data :input) :input :messages))
+                ('gptel-gemini :contents)))
+         (messages (and key (plist-get data key)))
+         previous)
+    (when (vectorp messages)
+      ;; Even a backend override of the message vector remains private to
+      ;; this request, including the text blocks we are about to modify.
+      (setq messages (copy-tree messages t))
+      (setf (plist-get data key) messages)
+      (seq-doseq (message messages)
+        (when (equal (plist-get message :role) "user")
+          (let* ((content (plist-get message (if (eq key :contents) :parts :content)))
+                 (block (and (vectorp content) (= (length content) 1) (aref content 0)))
+                 (text (cond ((and (not (eq key :contents)) (stringp content)) content)
+                             ((and block (equal (plist-get block :type)
+                                                (pcase key (:input "input_text") (:messages "text"))))
+                              (plist-get block :text))))
+                 (turn (and (stringp text) (assoc (secure-hash 'sha256 text) turns))))
+            (when turn
+              (if (equal (nth 1 turn) previous)
+                  (if block (setf (plist-get block :text) (nth 2 turn))
+                    (setf (plist-get message :content) (nth 2 turn)))
+                (setq previous (nth 1 turn))))))))))
+
 (defun gptel-agent-review-aside--isolate (fsm)
   "Keep FSM an explanation-only request, independent of provider sessions."
   (with-current-buffer (plist-get (gptel-fsm-info fsm) :buffer)
@@ -105,7 +165,11 @@
   (setq-local gptel-use-tools nil gptel-tools nil)
   ;; Strip provider-level tools and continuation IDs too, after all settings
   ;; have been merged.  Never mutate the parent's backend/model parameters.
-  (let ((handlers (copy-tree (gptel-fsm-handlers fsm))))
+  (let ((handlers (copy-tree (gptel-fsm-handlers fsm)))
+        (turns (gptel-agent-review-aside--turns)))
+    (when (cdr turns)
+      (push (apply-partially #'gptel-agent-review-aside--compact turns)
+            (alist-get 'WAIT handlers)))
     (push #'gptel-agent--prepare-independent-request (alist-get 'WAIT handlers))
     (setf (gptel-fsm-handlers fsm) handlers)))
 
@@ -198,6 +262,35 @@
       (kill-buffer snapshot)
       (unless ready (kill-buffer buffer)))))
 
+(defun gptel-agent-review-aside--insert (file question context)
+  "Insert QUESTION and CONTEXT with a self-contained snapshot of FILE."
+  (let* ((start (point))
+         (header (format (concat "Review aside about %s (revision %d).\n"
+                                 "This is a separate explanatory discussion. Answer the question; "
+                                 "do not modify files or treat it as review feedback or a refusal. "
+                                 "The review decision is unchanged. ")
+                         (plist-get file :path) (plist-get file :revision)))
+         (before (gptel-agent-edit--display-content (plist-get file :before)))
+         (after (gptel-agent-edit--display-content (plist-get file :after)))
+         (snapshot
+          (format (concat "%sThe snapshots below are the revision being discussed, "
+                          "even if work continues elsewhere.\n\n"
+                          "Original file%s:\n%s\n\nProposed file%s:\n%s\n\n")
+                  header (if before "" " (absent)") (or before "")
+                  (if after "" " (deleted)") (or after ""))))
+    (insert "\n\n" (gptel-prompt-prefix-string))
+    (let ((beg (point)))
+      (insert snapshot (if context (concat "Selected context" context "\n\n") "")
+              "Question: " question)
+      ;; An unfinished streamed parent response may have sticky role props.
+      (set-text-properties start (point) nil)
+      ;; File contents may themselves contain the proposed-file delimiter.
+      ;; Keep the split as well as a fingerprint of the entire labeled pair.
+      (put-text-property
+       beg (1+ beg) 'gptel-aside-snapshot
+       (list (length snapshot) (secure-hash 'sha256 snapshot) (length before)
+             (concat header "Use the earlier original and proposed files for this revision.\n\n"))))))
+
 (defun gptel-agent-review-aside (queue file question &optional context)
   "Ask QUESTION about FILE in QUEUE in an independent chat.
 FILE is an immutable snapshot of the revision the user was viewing.
@@ -220,23 +313,7 @@ existing aside without sending.  Further questions reuse its own history."
         (when (gptel-agent-review-aside--draft-p)
           (user-error "The aside has an unsent draft; send it with C-c RET or clear it first"))
         (goto-char (point-max))
-        (let ((start (point)))
-          (insert
-           "\n\n" (gptel-prompt-prefix-string)
-           (format (concat "Review aside about %s (revision %d).\n"
-                           "This is a separate explanatory discussion. Answer the question; "
-                           "do not modify files or treat it as review feedback or a refusal. "
-                           "The review decision is unchanged. The snapshots below are the "
-                           "revision being discussed, even if work continues elsewhere.\n\n"
-                           "Original file%s:\n%s\n\nProposed file%s:\n%s\n\n%sQuestion: %s")
-                   path (plist-get file :revision)
-                   (if (null (plist-get file :before)) " (absent)" "")
-                   (or (gptel-agent-edit--display-content (plist-get file :before)) "")
-                   (if (null (plist-get file :after)) " (deleted)" "")
-                   (or (gptel-agent-edit--display-content (plist-get file :after)) "")
-                   (if context (concat "Selected context" context "\n\n") "") question))
-          ;; An unfinished streamed parent response may have sticky role props.
-          (set-text-properties start (point) nil))
+        (gptel-agent-review-aside--insert file question context)
         (let ((mark-active nil)) (gptel-agent-review-aside-send))))
     buffer))
 

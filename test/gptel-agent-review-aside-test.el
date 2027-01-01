@@ -297,7 +297,7 @@
           (gptel-edit-test--key "Q"))))))
 
 (ert-deftest gptel-aside-followups-use-own-history-across-backends ()
-  (dolist (backend (list (gptel-make-openai "aside-o" :key "unused" :models '(test) :stream t)
+  (dolist (backend (list (gptel-make-openai "aside-o" :host "example.invalid" :key "unused" :models '(test) :stream t)
                          (gptel-make-openai-responses "aside-r" :key "unused" :models '(test) :stream t)
                          (gptel-make-anthropic "aside-a" :key "unused" :models '(test) :stream t)
                          (gptel-make-gemini "aside-g" :key "unused" :models '(test) :stream t)))
@@ -314,10 +314,90 @@
             (dolist (text '("First aside question" "First aside answer" "Follow-up question"))
               (should (string-match-p text data))))
           (gptel-agent-workers-test--answer (car requests) "Second aside answer" stream)
+          (gptel-agent-review-aside gptel-agent-review--queue (gptel-review-test--file 1)
+                                    "Explain again" " (original file), line 1:\nol")
+          (let ((data (gptel-aside-test--data (car requests))))
+            (should (= 2 (length (split-string data "Original file:"))))
+            (should (string-search "Original file:\nold\n\n\nProposed file:\nnew" data))
+            (should (string-search "Use the earlier original and proposed files" data))
+            (should (string-search "Selected context (original file), line 1:\nol\n\nQuestion: Explain again" data))
+            (should-not (plist-get (plist-get (gptel-fsm-info (car requests)) :data) :tools)))
+          (gptel-agent-workers-test--answer (car requests) "Third aside answer" stream)
           (should-not (string-match-p "aside answer" (buffer-string)))
           (should-not outcomes)
           (should (eq aside (gptel-agent-review-aside gptel-agent-review--queue (gptel-review-test--file 1) "")))
-          (should (= 2 (length requests))))))))
+          (should (= 3 (length requests))))))))
+
+(ert-deftest gptel-aside-keeps-snapshot-when-earlier-copy-is-unverified ()
+  (dolist (case '(edited restored limited unknown))
+    (gptel-aside-test--with-chat
+      (let ((file (gptel-review-test--file 1)))
+        (setq aside (gptel-agent-review-aside gptel-agent-review--queue file "First"))
+        ;; A quotation in the answer is never a substitute for a user turn.
+        (gptel-agent-workers-test--answer
+         (car requests) (with-current-buffer aside
+                          (save-excursion
+                            (goto-char (point-min))
+                            (search-forward "Review aside about")
+                            (buffer-substring-no-properties (match-beginning 0) (point-max)))))
+        (with-current-buffer aside
+          (pcase case
+            ('edited
+             (goto-char (point-min))
+             (search-forward "Proposed file:\nnew")
+             (replace-match "Proposed file:\nxyz"))
+            ('restored (remove-list-of-text-properties (point-min) (point-max)
+                                                       '(gptel-aside-snapshot)))
+            ('limited (setq-local gptel--num-messages-to-send 0))
+            ('unknown
+             ;; Also uses :messages, but is outside the recognized providers.
+             (require 'gptel-ollama)
+             (setq-local gptel-backend (gptel-make-ollama "aside-local" :models '(test))))))
+        (gptel-agent-review-aside gptel-agent-review--queue file "Again")
+        (let ((data (gptel-aside-test--data (car requests))))
+          (should (string-search "Original file:\nold\n\n\nProposed file:\nnew\n\n\nQuestion: Again" data))
+          (when (eq case 'limited) (should-not (string-search "Question: First" data))))))))
+
+(ert-deftest gptel-aside-rechecks-snapshot-on-every-outgoing-request ()
+  (gptel-aside-test--with-chat
+    (with-temp-file "context.txt" (insert "ATTACHED-CONTEXT"))
+    (setq-local gptel-use-context 'user
+                gptel-context (list (list (expand-file-name "context.txt"))))
+    (let ((file (gptel-review-test--file 1)))
+      (setq aside (gptel-agent-review-aside gptel-agent-review--queue file "First"))
+      (gptel-agent-workers-test--answer (car requests) "Answer")
+      (gptel-agent-review-aside gptel-agent-review--queue file "Second")
+      (let ((data (gptel-aside-test--data (car requests))))
+        (should (string-search "Use the earlier" data))
+        (should (string-search "ATTACHED-CONTEXT" data)))
+      (gptel-agent-workers-test--answer (car requests) "Answer")
+      ;; Remove the first turn.  The previously shortened question must
+      ;; now carry both snapshots even for an ordinary typed follow-up.
+      (with-current-buffer aside
+        (goto-char (point-min))
+        (search-forward "Question: First")
+        (delete-region (point-min) (point))
+        (goto-char (point-max))
+        (insert "Third")
+        (gptel-send))
+      (let ((data (gptel-aside-test--data (car requests))))
+        (should (string-search "Proposed file:\nnew\n\n\nQuestion: Second" data))
+        (should-not (string-search "Use the earlier" data))))))
+
+(ert-deftest gptel-aside-keeps-new-revisions-and-changed-snapshots ()
+  (gptel-aside-test--with-chat
+    (let ((file (copy-sequence (gptel-review-test--file 1))))
+      (setq aside (gptel-agent-review-aside gptel-agent-review--queue file "First"))
+      (gptel-agent-workers-test--answer (car requests) "Answer")
+      (setf (plist-get file :revision) 2)
+      (gptel-agent-review-aside gptel-agent-review--queue file "New revision")
+      (gptel-agent-workers-test--answer (car requests) "Answer")
+      (setf (plist-get file :after) "changed")
+      (gptel-agent-review-aside gptel-agent-review--queue file "Changed")
+      (let ((data (gptel-aside-test--data (car requests))))
+        (should (string-search "Proposed file:\nnew\n\n\nQuestion: New revision" data))
+        (should (string-search "Proposed file:\nchanged\n\nQuestion: Changed" data))
+        (should-not (string-search "Use the earlier" data))))))
 
 (ert-deftest gptel-aside-empty-busy-and-killed-buffers ()
   (gptel-aside-test--with-chat

@@ -369,9 +369,15 @@ An empty answer to the =A= prompt reopens the aside without sending.
 =C-c C-r= returns to the file's Ediff, =C-c C-q= hides the aside, and =C-c C-k=
 cancels only its current answer. Closing Ediff or finishing review keeps the
 aside available as a normal buffer. Killing the aside cancels its request
-without affecting the original agent. The inherited
-conversation history is a snapshot; asking again with =A= includes the file
-revision you are then viewing.
+without affecting the original agent.
+
+The inherited conversation history stays fixed. Each =A= question records
+the displayed revision in the aside. When the outgoing request already
+contains the same complete original and proposed files for that revision,
+the next question can refer back to them. It still includes your selection
+and line range. If history limits, edits, restored text or an unfamiliar
+request format prevent verification, the question includes both versions
+in full. The local transcript always keeps the full snapshots.
 
 ** Applied and staged changes
 
