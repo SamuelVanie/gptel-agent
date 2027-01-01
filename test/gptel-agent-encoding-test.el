@@ -75,6 +75,42 @@
     (should-error (gptel-agent-history-restore (car (gptel-agent-history--entries))))
     (should (equal (gptel-encoding-test--bytes "one") "first\nsec\rond\r\n"))))
 
+(ert-deftest gptel-edit-rejects-encoding-only-changes-before-writing ()
+  (pcase-dolist (`(,old ,new ,text)
+                 '((utf-8-unix utf-8-dos "same text\n")
+                   (utf-8-dos utf-8-unix "same text\n")
+                   (utf-8-unix utf-8-with-signature-unix "same text\n")
+                   (utf-8-with-signature-unix utf-8-unix "literal\rCR\n")
+                   (utf-16le-with-signature-unix utf-8-unix "same text\n")))
+    (gptel-edit-test--with-files '(("first" . "original\n"))
+      (let ((coding-system-for-write old))
+        (with-temp-file "last" (insert text)))
+      (let ((changes (gptel-agent-edit-prepare
+                      "Edit" '(:mode "batch" :root_directory "."
+                               :operations [(:operation "write" :file_path "first" :content "new")
+                                            (:operation "write" :file_path "last" :content "new")]))))
+        (let ((coding-system-for-write new))
+          (with-temp-file "last" (insert text)))
+        (should (equal (gptel-edit-test--read "last") text))
+        (should (string-match-p "changed since preview"
+                                (error-message-string (should-error (gptel-agent-edit-apply changes)))))
+        (should (equal (gptel-encoding-test--bytes "first") "original\n"))
+        (should (equal (gptel-encoding-test--bytes "last") (encode-coding-string text new)))
+        (should-not (file-exists-p gptel-agent-history-directory))))))
+
+(ert-deftest gptel-edit-history-checks-encoded-bytes-before-restoring ()
+  (gptel-edit-test--with-files '(("one" . "café\n"))
+    (gptel-agent--write-file "one" "ascii\n")
+    (let ((history (gptel-agent-history--entries)))
+      (with-temp-file "one" (insert "ascii\r\n"))
+      (should-error (gptel-agent-history-restore (car history)))
+      (should (equal (gptel-encoding-test--bytes "one") "ascii\r\n"))
+      (should (equal history (gptel-agent-history--entries)))
+      ;; ASCII may now be detected as undecided instead of UTF-8.
+      (with-temp-file "one" (insert "ascii\n"))
+      (gptel-agent-history-restore (car history))
+      (should (equal (gptel-edit-test--read "one") "café\n")))))
+
 (ert-deftest gptel-edit-unencodable-write-preserves-file-and-history ()
   (gptel-edit-test--with-files nil
     (let* ((original ";; -*- coding: iso-latin-1-unix -*-\ncafé\n")

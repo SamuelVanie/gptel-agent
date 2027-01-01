@@ -798,19 +798,18 @@ for existing files and the supplied permissions for files to be recreated."
         (error "Cannot encode U+%04X in %s using %s; use compatible text or explicitly change the file encoding before retrying. No changes were applied"
                (aref content position) (plist-get change :path) coding))
       (gptel-agent-edit--check-entry change)
-      ;; A Unix write can contain literal CRLF, and a final bare CR can
-      ;; look like a Mac newline.  Keep automatic detection for DOS lines
-      ;; so a later edit introducing mixed line endings is still visible.
       (let* ((before (plist-get change :before))
              (coding (plist-get change :coding))
-             (coding-system-for-read
-              (if (and (stringp before) (string-search "\r" before)
-                       (or (eq (coding-system-eol-type coding) 0)
-                           (not (string-search "\n" before))))
-                  coding
-                coding-system-for-read))
-             (current (gptel-agent-edit--snapshot (plist-get change :path) nil t)))
-        (unless (equal (plist-get current :before) before)
+             (current (gptel-agent-edit--snapshot (plist-get change :path) nil t))
+             (text (plist-get current :before))
+             (current-coding (plist-get current :coding)))
+        ;; Decoding can hide changes to line endings or a BOM.  Conversely,
+        ;; ASCII and literal CRs can be detected differently after a write.
+        ;; Compare encoded bytes only when the detected coding changed.
+        (unless (if (and (stringp before) (stringp text) (not (eq coding current-coding)))
+                    (equal (encode-coding-string before coding)
+                           (encode-coding-string text current-coding))
+                  (equal before text))
           (error "File changed since preview; review again: %s" (plist-get change :path)))
         (push (if-let* ((modes (plist-get current :modes)))
                   (plist-put (copy-sequence change) :modes modes)
