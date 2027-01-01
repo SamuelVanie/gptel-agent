@@ -4392,327 +4392,278 @@ The value must be nil (unlimited) or a non-negative integer."
     (setf (gptel-fsm-info fsm) (plist-put info :data data))
     (gptel--fsm-transition fsm)))
 
-(defun gptel-agent--task (main-cb agent-type description prompt
-                                  &optional parent-fsm agent-snapshot
-                                  result-file query agent-id background directory
-                                  model extra-tools)
-  "Call a gptel agent to do specific compound tasks.
-
-MAIN-CB is the main callback to return a value to the main loop.
-AGENT-TYPE is the name of the agent.
-DESCRIPTION is a short description of the task.
-PROMPT is the detailed prompt instructing the agent on what is required.
-PARENT-FSM and AGENT-SNAPSHOT are supplied by the request-local Agent tool.
-RESULT-FILE and QUERY are the enforced scope contract used only by the
-`result-explorer' agent.  AGENT-ID continues a completed conversation owned
-by the same parent buffer; nil or a blank string starts a new conversation.
-BACKGROUND equal to t acknowledges launch immediately; completion is queued
-on PARENT-FSM and cannot finish that parent turn before delivery.
-DIRECTORY is an existing working directory, relative to the parent chat.
-If omitted, new agents inherit the parent's directory and follow-ups keep
-the child's current directory.
-MODEL and EXTRA-TOOLS select a registered backend:model and append tool or
-category names after preset hooks.  They apply only to new conversations."
-  (let* ((parent-info (and (gptel-fsm-p parent-fsm)
-                           (gptel-fsm-info parent-fsm)))
-         (parent-buffer (and parent-info (plist-get parent-info :buffer)))
-         (agent-id (unless (or (eq agent-id :null)
-                              (and (stringp agent-id)
-                                   (string-blank-p agent-id)))
-                     agent-id))
-         (session (and agent-id (buffer-live-p parent-buffer)
-                       (with-current-buffer parent-buffer
-                         (cdr (assoc agent-id gptel-agent--sessions)))))
+(cl-defun gptel-agent--task-validate (agent-type prompt snapshot
+                                     &key result-file query agent-id background
+                                     directory model extra-tools)
+  "Validate a delegation in its parent buffer and return launch settings.
+Resolve AGENT-TYPE against SNAPSHOT and prepare PROMPT before allocating
+a child or taking ownership of an existing session."
+  (when (or (eq agent-id :null) (and (stringp agent-id) (string-blank-p agent-id)))
+    (setq agent-id nil))
+  (let* ((session (and agent-id (cdr (assoc agent-id gptel-agent--sessions))))
          (previous (and session (gptel-agent--session-run session)))
-         selection
-         (override-error
-          (condition-case err
-              (progn
-                (setq extra-tools (gptel-agent--extra-tools extra-tools)
-                      selection (gptel-agent--delegation-model model))
-                (when (and agent-id (or selection extra-tools))
-                  (user-error "model and extra_tools apply only when creating an Agent; omit them with agent_id"))
-                nil)
-            (error (error-message-string err))))
-         (directory-error
-          (when (buffer-live-p parent-buffer)
-            (condition-case err
-                (with-current-buffer parent-buffer
-                  (setq directory
-                        (gptel-agent-path-working-directory
-                         directory
-                         (when (and previous
-                                    (buffer-live-p (gptel-agent--run-child-buffer previous)))
-                           (buffer-local-value 'default-directory
-                                               (gptel-agent--run-child-buffer previous)))))
-                  nil)
-              (error (error-message-string err)))))
-         (agent-snapshot (or agent-snapshot gptel-agent--agent-snapshot
-                             (gptel-agent--snapshot-agent-definitions)))
-         (agent-plist (cdr (assoc-string agent-type agent-snapshot t)))
-         (result-explorer-p (string-equal agent-type "result-explorer"))
-         (result-file (and (stringp result-file)
-                           (expand-file-name result-file)))
-         (contract-error
-          (and result-explorer-p
-               (gptel-agent--result-explorer-contract-error
-                result-file query parent-buffer))))
+         (child (and previous (gptel-agent--run-child-buffer previous)))
+         (extra-tools (gptel-agent--extra-tools extra-tools))
+         (selection (gptel-agent--delegation-model model))
+         (snapshot (or snapshot gptel-agent--agent-snapshot
+                       (gptel-agent--snapshot-agent-definitions)))
+         (agent-plist (cdr (assoc-string agent-type snapshot t)))
+         (explorer (string-equal agent-type "result-explorer")))
+    (when (and agent-id (or selection extra-tools))
+      (user-error "model and extra_tools apply only when creating an Agent; omit them with agent_id"))
+    (when agent-id
+      (unless (and (buffer-live-p child)
+                   (equal agent-type (gptel-agent--run-agent previous))
+                   (not (gptel-agent--run-active-p previous))
+                   (gptel-agent--session-resumable session))
+        (user-error "agent_id %S must identify an idle, completed %s conversation belonging to this chat."
+                    agent-id agent-type)))
+    (unless (and agent-plist
+                 (gptel-agent--subagent-p agent-type agent-plist gptel-agent--current-agent))
+      (user-error "Agent %S is not available for this request." agent-type))
+    (when explorer
+      (setq result-file (and (stringp result-file) (expand-file-name result-file)))
+      (when-let* ((problem (gptel-agent--result-explorer-contract-error
+                            result-file query (current-buffer))))
+        (user-error "Invalid result-explorer scope contract: %s. Pass result_file and query exactly as returned by the oversized tool result."
+                    problem))
+      (when (and previous
+                 (not (equal result-file (buffer-local-value 'gptel-agent--result-file-scope child))))
+        (user-error "A result-explorer follow-up must keep the original result_file and query."))
+      (setq prompt (concat (gptel-agent--result-explorer-task-prompt result-file query)
+                           (when previous (concat "\n\nFollow-up within this scope:\n" prompt)))))
+    (list :session session :snapshot snapshot :agent-plist agent-plist
+          :selection selection :extra-tools extra-tools :background (eq background t)
+          :result-file (and explorer result-file)
+          :prompt (gptel-agent--prepare-task-prompt prompt)
+          :directory (gptel-agent-path-working-directory
+                      directory (when previous (buffer-local-value 'default-directory child))))))
+
+(defun gptel-agent--task-bind-session (run session)
+  "Attach RUN to SESSION or a fresh conversation and install lifecycle hooks."
+  (gptel-agent--workers-install (gptel-agent--run-parent-fsm run))
+  (unless session
+    (setq session (gptel-agent--make-session :id (gptel-agent--run-id run))))
+  (setf (gptel-agent--run-session run) session
+        (gptel-agent--session-run session) run
+        (gptel-agent--session-resumable session) nil)
+  (with-current-buffer (gptel-agent--run-parent-buffer run)
+    (setf (alist-get (gptel-agent--session-id session)
+                     gptel-agent--sessions nil nil #'equal) session)
+    ;; Close workers before discussion or host hooks abort the request.
+    (add-hook 'kill-buffer-hook #'gptel-agent--close-sessions -80 t))
+  (with-current-buffer (gptel-agent--run-child-buffer run)
+    (setq-local gptel-agent--supervised-run run
+                gptel-agent--child-chat-p t)
+    (add-hook 'kill-buffer-query-functions #'gptel-agent--confirm-child-buffer-kill nil t)
+    (add-hook 'kill-buffer-hook #'gptel-agent--handle-child-buffer-kill nil t)))
+
+(defun gptel-agent--task-configure-child (run previous settings)
+  "Apply SETTINGS to RUN's child, retaining PREVIOUS configuration on follow-up."
+  (let ((parent (gptel-agent--run-parent-buffer run))
+        (child (gptel-agent--run-child-buffer run))
+        (parent-fsm (gptel-agent--run-parent-fsm run))
+        (agent-type (gptel-agent--run-agent run))
+        (agent-plist (plist-get settings :agent-plist))
+        (result-file (plist-get settings :result-file)))
+    (unless previous
+      (gptel-agent--child-buffer-created parent child 'agent))
+    (when result-file
+      (gptel-agent--result-pin result-file child)
+      (with-current-buffer child
+        (setq-local gptel-agent--result-pinned-file result-file)
+        (add-hook 'kill-buffer-hook #'gptel-agent--release-result-pin nil t)))
+    (setf (gptel-agent--run-task-timeout run)
+          (if previous (gptel-agent--run-task-timeout previous)
+            (gptel-agent--supervision-value
+             agent-plist :task-timeout (buffer-local-value 'gptel-agent-task-timeout parent)))
+          (gptel-agent--run-max-request-rounds run)
+          (if previous (gptel-agent--run-max-request-rounds previous)
+            (gptel-agent--supervision-value
+             agent-plist :max-request-rounds
+             (buffer-local-value 'gptel-agent-max-request-rounds parent))))
+    (unless previous
+      (gptel-agent--copy-parent-request-config parent child parent-fsm))
+    (with-current-buffer child
+      (setq default-directory (plist-get settings :directory))
+      (gptel-agent-policy-inherit
+       (gptel-agent-policy-request-ceiling parent-fsm)
+       (plist-get (gptel-fsm-info parent-fsm) :agent-tool-policy-snapshot))
+      (unless previous
+        (setq-local gptel-agent--current-agent agent-type
+                    gptel-agent--agent-snapshot (plist-get settings :snapshot)
+                    gptel-agent--supervised-run run
+                    gptel-agent--result-file-scope result-file
+                    gptel--preset nil)
+        (gptel-agent--apply-subagent-configuration
+         (gptel-agent--resolve-subagent-preset gptel-agent-preset)
+         agent-plist (plist-get settings :selection))
+        (gptel-agent--append-extra-tools (plist-get settings :extra-tools)))
+      ;; Preset hooks cannot relax the captured parent ceiling or the
+      ;; scoped worker's built-in policy and validated contract.
+      (gptel-agent-policy-inherit
+       (gptel-agent-policy-request-ceiling parent-fsm)
+       (plist-get (gptel-fsm-info parent-fsm) :agent-tool-policy-snapshot))
+      (when result-file
+        (setq-local gptel-agent--current-agent agent-type
+                    gptel-agent--result-file-scope result-file)
+        (gptel-agent-policy-protect-result-explorer))
+      ;; A custom preset may omit localizers.  Never carry a main-chat
+      ;; sender closure into a worker's request.
+      (setq-local gptel-tools (cl-remove "MainChat" gptel-tools
+                                         :key #'gptel-agent--builtin-tool-name :test #'equal))
+      (gptel-agent--reset-tool-call-counts)
+      (setf (gptel-agent--run-directory run) default-directory
+            (gptel-agent--run-configuration run)
+            (if previous (gptel-agent--run-configuration previous)
+              (list :backend gptel-backend :model gptel-model
+                    :stream gptel-stream :system gptel-system-prompt
+                    :tools (copy-sequence gptel-tools) :use-tools gptel-use-tools
+                    :request-params (copy-tree gptel--request-params)))))))
+
+(defun gptel-agent--task-publish (run previous position)
+  "Show RUN at POSITION and retire PREVIOUS's overlay, if any."
+  (with-current-buffer (gptel-agent--run-child-buffer run)
+    (let ((inhibit-read-only t))
+      (goto-char (point-max))
+      (insert (format "Sub-agent run: %s\nAgent: %s\nTask: %s\nDirectory: %s\nModel: %s\nTimeout: %s\nRound limit: %s\n\nPrompt:\n%s\n\n"
+                      (gptel-agent--run-id run) (gptel-agent--run-agent run)
+                      (gptel-agent--run-description run) default-directory
+                      (gptel--model-name gptel-model)
+                      (or (gptel-agent--run-task-timeout run) "unlimited")
+                      (or (gptel-agent--run-max-request-rounds run) "unlimited")
+                      (gptel-agent--run-prompt run))))
+    (setq buffer-read-only t))
+  (with-current-buffer (gptel-agent--run-parent-buffer run)
+    (gptel--update-status " Calling Agent..." 'font-lock-escape-face))
+  (with-current-buffer (marker-buffer position)
+    (save-restriction
+      (widen)
+      (setf (gptel-agent--run-overlay run)
+            (gptel-agent--task-overlay position (gptel-agent--run-agent run)
+                                       (gptel-agent--run-description run) run))))
+  (puthash (gptel-agent--run-id run) run gptel-agent--runs)
+  (when previous
+    (gptel-agent--task-cleanup-overlay (gptel-agent--run-overlay previous))))
+
+(defun gptel-agent--task-timeout (run)
+  "Finish RUN if it is still active when its deadline expires."
+  (when (gptel-agent--run-active-p run)
+    (gptel-agent--run-finish
+     run 'timed-out
+     (format "Error: Sub-agent task %S timed out after %d seconds."
+             (gptel-agent--run-description run) (gptel-agent--run-task-timeout run))
+     'timeout)))
+
+(defun gptel-agent--task-callback (run position)
+  "Return RUN's response callback with tool previews at POSITION.
+ERRS, DONE and ABRT handlers own terminal completion."
+  (lambda (resp info &optional raw)
+    (condition-case err
+        (when (gptel-agent--run-active-p run)
+          (cond
+           ((stringp resp)
+            (unless raw
+              (setf (gptel-agent--run-response run)
+                    (concat (gptel-agent--run-response run) resp)))
+            (gptel-agent--run-append-model-output run resp))
+           ((not raw)
+            (pcase resp
+              (`(tool-call . ,calls)
+               (unless (plist-get info :tracking-marker)
+                 (plist-put info :tracking-marker (copy-marker position)))
+               (gptel--display-tool-calls calls info))
+              (`(tool-result . ,_results)
+               (gptel-agent--begin-finalization run info))))))
+      (error
+       (gptel-agent--run-finish
+        run 'failed
+        (format "Error: Internal callback error in task %S: %S"
+                (gptel-agent--run-description run) err)
+        err)))))
+
+(defun gptel-agent--task-request (run position resume)
+  "Start RUN at POSITION, continuing its session when RESUME is non-nil."
+  (when-let* ((timeout (gptel-agent--run-task-timeout run)))
+    (setf (gptel-agent--run-timeout-timer run)
+          (run-at-time timeout nil #'gptel-agent--task-timeout run)))
+  (with-current-buffer (gptel-agent--run-child-buffer run)
+    (let ((callback (gptel-agent--task-callback run position))
+          (fsm (gptel-make-fsm :table gptel-send--transitions
+                               :handlers gptel-agent-request--handlers)))
+      (setf (gptel-agent--run-fsm run) fsm)
+      (if resume
+          (gptel-agent--resume-session run fsm position callback)
+        (let ((transforms (cl-remove 'gptel--transform-apply-preset
+                                     gptel-prompt-transform-functions)))
+          ;; Keep confirmation UI in the visible parent.  The child owns
+          ;; all request configuration and tool execution.
+          (gptel-request (gptel-agent--run-prompt run)
+            :buffer (current-buffer) :position position
+            :stream gptel-stream :system gptel-system-prompt
+            :context run :fsm fsm
+            :transforms (append (remq #'gptel-agent--localize-child-tools transforms)
+                                (list #'gptel-agent--localize-child-tools))
+            :callback callback))))))
+
+(defun gptel-agent--task-start (callback parent-fsm agent-type description settings)
+  "Launch AGENT-TYPE with DESCRIPTION and validated SETTINGS.
+The current buffer owns PARENT-FSM and receives results via CALLBACK."
+  (let* ((position (gptel-agent--task-approval-position parent-fsm))
+         (session (plist-get settings :session))
+         (previous (and session (gptel-agent--session-run session)))
+         (child (if previous (gptel-agent--run-child-buffer previous)
+                  (gptel-agent--new-chat-buffer
+                   (format " *gptel-agent-run:%s*" agent-type) (current-buffer))))
+         (run (gptel-agent--make-run
+               :id (format "agent-%d" (cl-incf gptel-agent--run-counter))
+               :state 'created :agent agent-type :description description
+               :prompt (plist-get settings :prompt) :parent-fsm parent-fsm
+               :parent-buffer (current-buffer) :child-buffer child
+               :callback callback :background (plist-get settings :background)
+               :response "" :response-checkpoint 0
+               :rounds 0 :retries 0 :tool-calls 0 :web-tool-calls 0
+               :started-at (float-time))))
+    (gptel-agent--task-bind-session run session)
+    (condition-case err
+        (progn
+          (gptel-agent--task-configure-child run previous settings)
+          (gptel-agent--task-publish run previous position)
+          (gptel-agent--task-request run position previous))
+      (error
+       (gptel-agent--run-finish
+        run 'failed (format "Error: Could not start sub-agent task %S: %S" description err) err)))
+    ;; Synchronous completion can already have released RUN's callback.
+    (when (gptel-agent--run-background run)
+      (funcall callback
+               (format "agent_id: %s\nrun_id: %s\nstatus: %s\nCompletion will be delivered automatically. Continue useful work; use AgentControl to steer or wait."
+                       (gptel-agent--session-id (gptel-agent--run-session run))
+                       (gptel-agent--run-id run) (gptel-agent--run-state run))))))
+
+(defun gptel-agent--task (main-cb agent-type description prompt parent-fsm agent-snapshot
+                                  &rest options)
+  "Delegate PROMPT to AGENT-TYPE with DESCRIPTION and report via MAIN-CB.
+PARENT-FSM and AGENT-SNAPSHOT belong to the request-local Agent tool.
+OPTIONS are keyword arguments to `gptel-agent--task-validate'.
+:result-file and :query enforce the result-explorer scope, :agent-id
+continues a completed session, :directory sets the working directory,
+:model and :extra-tools configure new workers, and :background t
+acknowledges launch before the parent receives the queued completion."
+  (let* ((parent (and (gptel-fsm-p parent-fsm)
+                      (plist-get (gptel-fsm-info parent-fsm) :buffer)))
+         (gate (and (buffer-live-p parent) (gptel-agent--workers-for parent-fsm))))
     (cond
-     ((not (buffer-live-p parent-buffer))
+     ((not (buffer-live-p parent))
       (funcall main-cb "Error: Agent dispatch has no live parent request."))
-     ((and (gptel-agent--workers-for parent-fsm)
-           (gptel-agent--workers-closed (gptel-agent--workers-for parent-fsm)))
+     ((and gate (gptel-agent--workers-closed gate))
       (funcall main-cb "Error: The owning request is already complete."))
-     (override-error
-      (with-current-buffer parent-buffer
-        (funcall main-cb (concat "Error: " override-error))))
-     ((and agent-id
-           (or (not previous)
-               (not (buffer-live-p (gptel-agent--run-child-buffer previous)))
-               (not (equal agent-type (gptel-agent--run-agent previous)))
-               (gptel-agent--run-active-p previous)
-               (not (gptel-agent--session-resumable session))))
-      (with-current-buffer parent-buffer
-        (funcall main-cb
-                 (format "Error: agent_id %S must identify an idle, completed %s conversation belonging to this chat."
-                         agent-id agent-type))))
-     ((or (not agent-plist)
-          (not (gptel-agent--subagent-p
-                agent-type agent-plist
-                (buffer-local-value 'gptel-agent--current-agent parent-buffer))))
-      (with-current-buffer parent-buffer
-        (funcall main-cb
-                 (format "Error: Agent %S is not available for this request."
-                         agent-type))))
-     (contract-error
-      (with-current-buffer parent-buffer
-        (funcall main-cb
-                 (format "Error: Invalid result-explorer scope contract: %s. Pass result_file and query exactly as returned by the oversized tool result."
-                         contract-error))))
-     ((and previous result-explorer-p
-           (not (equal result-file
-                       (buffer-local-value
-                        'gptel-agent--result-file-scope
-                        (gptel-agent--run-child-buffer previous)))))
-      (with-current-buffer parent-buffer
-        (funcall main-cb "Error: A result-explorer follow-up must keep the original result_file and query.")))
-     (directory-error
-      (with-current-buffer parent-buffer
-        (funcall main-cb (concat "Error: " directory-error))))
      (t
-      (let* ((parent-position (gptel-agent--task-approval-position parent-fsm))
-             task-timeout max-request-rounds
-             (child-buffer
-              (if previous (gptel-agent--run-child-buffer previous)
-                (gptel-agent--new-chat-buffer
-                 (format " *gptel-agent-run:%s*" agent-type) parent-buffer)))
-             (task-prompt
-              (gptel-agent--prepare-task-prompt
-               (if result-explorer-p
-                   (concat (gptel-agent--result-explorer-task-prompt
-                            result-file query)
-                           (when previous
-                             (concat "\n\nFollow-up within this scope:\n" prompt)))
-                 prompt)))
-             (run (gptel-agent--make-run
-                   :id (format "agent-%d" (cl-incf gptel-agent--run-counter))
-                   :state 'created :agent agent-type :description description
-                   :prompt task-prompt :parent-fsm parent-fsm
-                   :parent-buffer parent-buffer :child-buffer child-buffer
-                   :callback main-cb :background (eq background t)
-                   :response "" :response-checkpoint 0
-                   :rounds 0 :retries 0 :tool-calls 0 :web-tool-calls 0
-                   :finalization-reason nil :finalization-requested nil
-                   :finalization-started nil
-                   :started-at (float-time))))
-        (gptel-agent--workers-install parent-fsm)
-        (unless session
-          (setq session (gptel-agent--make-session
-                         :id (gptel-agent--run-id run))))
-        (setf (gptel-agent--run-session run) session
-              (gptel-agent--session-run session) run
-              (gptel-agent--session-resumable session) nil)
-        (with-current-buffer parent-buffer
-          (setf (alist-get (gptel-agent--session-id session)
-                           gptel-agent--sessions nil nil #'equal) session)
-          ;; Close workers before discussion or host hooks abort the request.
-          (add-hook 'kill-buffer-hook #'gptel-agent--close-sessions -80 t))
-        (with-current-buffer child-buffer
-          (setq-local gptel-agent--supervised-run run
-                      gptel-agent--child-chat-p t)
-          (add-hook 'kill-buffer-query-functions
-                    #'gptel-agent--confirm-child-buffer-kill nil t)
-          (add-hook 'kill-buffer-hook
-                    #'gptel-agent--handle-child-buffer-kill nil t))
-        (condition-case err
-            (progn
-              (unless previous
-                (gptel-agent--child-buffer-created parent-buffer child-buffer 'agent))
-              (when result-explorer-p
-                (gptel-agent--result-pin result-file child-buffer)
-                (with-current-buffer child-buffer
-                  (setq-local gptel-agent--result-pinned-file result-file)
-                  (add-hook 'kill-buffer-hook #'gptel-agent--release-result-pin nil t)))
-              (setq task-timeout
-                    (if previous (gptel-agent--run-task-timeout previous)
-                      (gptel-agent--supervision-value
-                       agent-plist :task-timeout
-                       (buffer-local-value
-                        'gptel-agent-task-timeout parent-buffer)))
-                    max-request-rounds
-                    (if previous (gptel-agent--run-max-request-rounds previous)
-                      (gptel-agent--supervision-value
-                       agent-plist :max-request-rounds
-                       (buffer-local-value
-                        'gptel-agent-max-request-rounds parent-buffer))))
-              (setf (gptel-agent--run-task-timeout run) task-timeout
-                    (gptel-agent--run-max-request-rounds run)
-                    max-request-rounds)
-              (unless previous
-                (gptel-agent--copy-parent-request-config
-                 parent-buffer child-buffer parent-fsm))
-              (with-current-buffer child-buffer
-                (setq default-directory directory)
-                (gptel-agent-policy-inherit
-                 (gptel-agent-policy-request-ceiling parent-fsm)
-                 (plist-get (gptel-fsm-info parent-fsm) :agent-tool-policy-snapshot))
-                (unless previous
-                  (setq-local gptel-agent--current-agent agent-type
-                              gptel-agent--agent-snapshot agent-snapshot
-                              gptel-agent--supervised-run run
-                              gptel-agent--result-file-scope
-                              (and result-explorer-p result-file)
-                              gptel--preset nil)
-                  (gptel-agent--apply-subagent-configuration
-                   (gptel-agent--resolve-subagent-preset gptel-agent-preset)
-                   agent-plist selection)
-                  (gptel-agent--append-extra-tools extra-tools))
-                ;; Preset hooks cannot relax the captured parent ceiling or
-                ;; the scoped worker's built-in policy and validated contract.
-                (gptel-agent-policy-inherit
-                 (gptel-agent-policy-request-ceiling parent-fsm)
-                 (plist-get (gptel-fsm-info parent-fsm) :agent-tool-policy-snapshot))
-                (when result-explorer-p
-                  (setq-local gptel-agent--current-agent agent-type
-                              gptel-agent--result-file-scope result-file)
-                  (gptel-agent-policy-protect-result-explorer))
-                ;; A custom preset may omit localizers.  Never carry a
-                ;; main-chat sender closure into a worker's request.
-                (setq-local gptel-tools (cl-remove "MainChat" gptel-tools
-                                                   :key #'gptel-agent--builtin-tool-name :test #'equal))
-                (gptel-agent--reset-tool-call-counts)
-                (setf (gptel-agent--run-directory run) default-directory
-                      (gptel-agent--run-configuration run)
-                      (if previous (gptel-agent--run-configuration previous)
-                        (list :backend gptel-backend :model gptel-model
-                              :stream gptel-stream :system gptel-system-prompt
-                              :tools (copy-sequence gptel-tools)
-                              :use-tools gptel-use-tools
-                              :request-params (copy-tree gptel--request-params))))
-                (let ((inhibit-read-only t))
-                  (goto-char (point-max))
-                  (insert (format "Sub-agent run: %s\nAgent: %s\nTask: %s\nDirectory: %s\nModel: %s\nTimeout: %s\nRound limit: %s\n\nPrompt:\n%s\n\n"
-                                  (gptel-agent--run-id run) agent-type description
-                                  default-directory
-                                  (gptel--model-name gptel-model)
-                                  (or task-timeout "unlimited")
-                                  (or max-request-rounds "unlimited")
-                                  task-prompt)))
-                (setq buffer-read-only t))
-              (with-current-buffer parent-buffer
-                (gptel--update-status " Calling Agent..."
-                                      'font-lock-escape-face))
-              (with-current-buffer (marker-buffer parent-position)
-                (save-restriction
-                  (widen)
-                  (setf (gptel-agent--run-overlay run)
-                        (gptel-agent--task-overlay
-                         parent-position agent-type description run))))
-              (puthash (gptel-agent--run-id run) run gptel-agent--runs)
-              (when previous
-                (gptel-agent--task-cleanup-overlay
-                 (gptel-agent--run-overlay previous)))
-              (when task-timeout
-                (setf (gptel-agent--run-timeout-timer run)
-                      (run-at-time
-                       task-timeout nil
-                       (lambda (owned-run)
-                         (when (gptel-agent--run-active-p owned-run)
-                           (gptel-agent--run-finish
-                            owned-run 'timed-out
-                            (format "Error: Sub-agent task %S timed out after %d seconds."
-                                    (gptel-agent--run-description owned-run)
-                                    (gptel-agent--run-task-timeout owned-run))
-                            'timeout)))
-                       run)))
-              (with-current-buffer child-buffer
-                (let* ((transforms
-                        (cl-remove 'gptel--transform-apply-preset
-                                   gptel-prompt-transform-functions))
-                       (transforms
-                        (append (remq #'gptel-agent--localize-child-tools transforms)
-                                (list #'gptel-agent--localize-child-tools)))
-                       (task-callback
-                        (lambda (resp info &optional raw)
-                          (condition-case callback-error
-                              (when (gptel-agent--run-active-p run)
-                                (if raw
-                                    (when (stringp resp)
-                                      (gptel-agent--run-append-model-output run resp))
-                                  (pcase resp
-                                    ((pred stringp)
-                                     (setf (gptel-agent--run-response run)
-                                           (concat
-                                            (gptel-agent--run-response run) resp))
-                                     (gptel-agent--run-append-model-output run resp))
-                                    (`(tool-call . ,calls)
-                                     (unless (plist-get info :tracking-marker)
-                                       (plist-put info :tracking-marker
-                                                  (copy-marker parent-position)))
-                                     (gptel--display-tool-calls calls info))
-                                    (`(tool-result . ,_results)
-                                     (gptel-agent--begin-finalization run info))
-                                    ;; ERRS, DONE and ABRT handlers own terminal
-                                    ;; completion.  Other callback events are data.
-                                    (_ nil))))
-                            (error
-                             (gptel-agent--run-finish
-                              run 'failed
-                              (format "Error: Internal callback error in task %S: %S"
-                                      description callback-error)
-                              callback-error)))))
-                       (fsm (gptel-make-fsm
-                             :table gptel-send--transitions
-                             :handlers gptel-agent-request--handlers)))
-                  (setf (gptel-agent--run-fsm run) fsm)
-                  (if previous
-                      (gptel-agent--resume-session
-                       run fsm parent-position task-callback)
-                    (gptel-request task-prompt
-                      :buffer child-buffer
-                      ;; Keep confirmation UI in the visible parent while
-                      ;; all request configuration and tool execution stay
-                      ;; isolated in CHILD-BUFFER.
-                      :position parent-position
-                      :stream gptel-stream
-                      :system gptel-system-prompt
-                      :context run
-                      :fsm fsm
-                      :transforms transforms
-                      :callback task-callback)))))
-          (error
-           (gptel-agent--run-finish
-            run 'failed
-            (format "Error: Could not start sub-agent task %S: %S"
-                    description err)
-            err)))
-        (when (gptel-agent--run-background run)
-          (with-current-buffer parent-buffer
-            (funcall main-cb
-                     (format "agent_id: %s\nrun_id: %s\nstatus: %s\nCompletion will be delivered automatically. Continue useful work; use AgentControl to steer or wait."
-                             (gptel-agent--session-id session)
-                             (gptel-agent--run-id run)
-                             (gptel-agent--run-state run))))))))))
+      (with-current-buffer parent
+        (condition-case result
+            (apply #'gptel-agent--task-validate agent-type prompt agent-snapshot options)
+          (error (funcall main-cb (concat "Error: " (error-message-string result))))
+          (:success
+           (gptel-agent--task-start main-cb parent-fsm agent-type description result))))))))
 
 ;;; Register tool call preview functions
 
@@ -6142,9 +6093,10 @@ FSM's live request buffer even when confirmed from another buffer."
             (lambda (main-cb agent-type description prompt
                              &optional result-file query agent-id background directory
                              model extra-tools)
-              (gptel-agent--task main-cb agent-type description prompt
-                                 fsm snapshot result-file query agent-id background directory
-                                 model extra-tools)))
+              (gptel-agent--task main-cb agent-type description prompt fsm snapshot
+                                 :result-file result-file :query query :agent-id agent-id
+                                 :background background :directory directory
+                                 :model model :extra-tools extra-tools)))
       (setq-local
        gptel-tools
        (if snapshot

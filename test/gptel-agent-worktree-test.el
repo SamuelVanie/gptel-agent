@@ -436,7 +436,7 @@
             (gptel-agent-retry-delay 60))
         (with-current-buffer parent
           (gptel-agent--task #'ignore "researcher" "Inspect tree" "Read this workspace"
-                             fsm snapshot nil nil nil t (expand-file-name "nested/" path)))
+                             fsm snapshot :background t :directory (expand-file-name "nested/" path)))
         (let* ((run (car (hash-table-values gptel-agent--runs)))
                (worker (gptel-agent--run-child-buffer run)))
           (when (eq phase 'resumed)
@@ -444,8 +444,8 @@
             (should-not (gptel-agent--run-active-p run))
             (with-current-buffer parent
               (gptel-agent--task #'ignore "researcher" "Continue" "Read more"
-                                 fsm snapshot nil nil
-                                 (gptel-agent--session-id (gptel-agent--run-session run)) t))
+                                 fsm snapshot :background t
+                                 :agent-id (gptel-agent--session-id (gptel-agent--run-session run))))
             (setq run (gptel-agent--session-run (gptel-agent--run-session run))))
           (should (gptel-agent--run-active-p run))
           (should-not (buffer-local-value 'gptel-agent-discussion--fsm worker))
@@ -534,7 +534,7 @@
               (gptel-agent--task #'ignore "researcher" "Inspect source" "Read"
                                  request '(("researcher" :system "Read" :tools ("Read")
                                             :task-timeout nil :max-request-rounds nil))
-                                 nil nil nil t repo))
+                                 :background t :directory repo))
             (gptel-agent-workers-test--answer request "Awaiting worker")
             (should (eq (gptel-fsm-state request) 'AGWT))
             (with-current-buffer owner (setq default-directory repo))

@@ -35,7 +35,7 @@
     (callback parent-fsm snapshot &optional model extra-tools agent-id)
   "Start or resume an Agent with the public MODEL and EXTRA-TOOLS options."
   (gptel-agent--task callback "researcher" "Configured task" "Find evidence"
-                     parent-fsm snapshot nil nil agent-id nil nil model extra-tools))
+                     parent-fsm snapshot :agent-id agent-id :model model :extra-tools extra-tools))
 
 (defun gptel-agent-delegation-test--names (tools)
   "Return the exposed names of TOOLS."

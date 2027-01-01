@@ -30,7 +30,8 @@
 (defun gptel-agent-result-policy-test--spawn (deliver parent-fsm snapshot file &optional id extras)
   "Start or resume a scoped worker, optionally adding EXTRAS."
   (gptel-agent--task deliver "result-explorer" "Read evidence" "Extract"
-                     parent-fsm snapshot file "Find evidence" id nil nil nil extras))
+                     parent-fsm snapshot :result-file file :query "Find evidence"
+                     :agent-id id :extra-tools extras))
 
 (defun gptel-agent-result-policy-test--backends ()
   "Return four distinct provider implementations without real API endpoints."

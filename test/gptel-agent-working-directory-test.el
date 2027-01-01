@@ -115,7 +115,7 @@
     (cl-letf (((symbol-function 'project-current) (lambda (&rest _) nil)))
       (gptel-agent-followup-test--with-chat
         (with-current-buffer parent (cd root))
-        (gptel-agent--task deliver "researcher" "First" "Work" parent-fsm snapshot nil nil nil nil front)
+        (gptel-agent--task deliver "researcher" "First" "Work" parent-fsm snapshot :directory front)
         (let* ((first (car requests))
                (run (plist-get (gptel-fsm-info first) :context))
                (session (gptel-agent--run-session run))
@@ -125,7 +125,7 @@
           (with-current-buffer parent (cd back))
           (dolist (directory '(nil "" :null "../backend"))
             (gptel-agent--task deliver "researcher" "Follow-up" "Continue"
-                               parent-fsm snapshot nil nil id nil directory)
+                               parent-fsm snapshot :agent-id id :directory directory)
             (let* ((next (car requests))
                    (expected (if (equal directory "../backend") back front)))
               (should (eq (plist-get (gptel-fsm-info next) :buffer) child))
@@ -138,7 +138,7 @@
           ;; Invalid follow-ups must not consume the retained session.
           (let ((count (length requests)))
             (gptel-agent--task deliver "researcher" "Invalid" "Continue"
-                               parent-fsm snapshot nil nil id nil "missing")
+                               parent-fsm snapshot :agent-id id :directory "missing")
             (should (string-prefix-p "Error:" (car received)))
             (should (= count (length requests)))
             (should (gptel-agent--session-resumable session))
@@ -150,7 +150,7 @@
       (with-current-buffer parent (cd root))
       (dolist (directory '("missing" "old.txt" 42))
         (gptel-agent--task deliver "researcher" "Invalid" "Work"
-                           parent-fsm snapshot nil nil nil t directory)
+                           parent-fsm snapshot :background t :directory directory)
         (should (string-prefix-p "Error:" (car received)))
         (should-not requests)
         (should-not (buffer-local-value 'gptel-agent--sessions parent))

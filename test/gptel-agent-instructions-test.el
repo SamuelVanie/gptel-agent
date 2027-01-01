@@ -432,7 +432,7 @@
                                     (gptel--json-encode
                                      (plist-get (gptel-agent--session-request-info session) :data))))
         (gptel-agent-instructions-test--write (concat front "AGENTS.md") "FRONT-FOLLOWUP")
-        (gptel-agent--task deliver "researcher" "Follow-up" "Continue" parent-fsm snapshot nil nil id)
+        (gptel-agent--task deliver "researcher" "Follow-up" "Continue" parent-fsm snapshot :agent-id id)
         (let ((next (car requests)))
           (should (eq child (plist-get (gptel-fsm-info next) :buffer)))
           (should (= 2 (length (buffer-local-value 'gptel-agent-instructions--registry child))))

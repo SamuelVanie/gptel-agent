@@ -486,7 +486,7 @@
         (setq default-directory alpha)
         (setq-local gptel-agent-preset 'gptel-plan)
         (gptel-agent--task deliver "researcher" "Review" "Review"
-                           parent-fsm snapshot nil nil nil nil bravo)
+                           parent-fsm snapshot :directory bravo)
         (should (gptel-fsm-p (car requests)))
         (with-current-buffer (plist-get (gptel-fsm-info (car requests)) :buffer)
           (should (= gptel-max-tokens 222))

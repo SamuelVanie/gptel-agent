@@ -934,7 +934,7 @@
     (cl-letf (((symbol-function 'gptel-curl-get-response)
                (lambda (child) (gptel-agent-workers-test--answer child "SYNCHRONOUS-RESULT"))))
       (gptel-agent--task (lambda (result) (push result acknowledgements))
-                         "researcher" "Immediate task" "Task" fsm snapshot nil nil nil t))
+                         "researcher" "Immediate task" "Task" fsm snapshot :background t))
     (should (= 1 (length acknowledgements)))
     (should (string-match-p "run_id:" (car acknowledgements)))
     (should-not (string-match-p "SYNCHRONOUS-RESULT" (car acknowledgements)))

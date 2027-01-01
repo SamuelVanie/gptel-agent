@@ -116,7 +116,7 @@
       (setq parent-fsm (gptel-make-fsm :info (list :buffer parent :position 1)))
       (with-temp-buffer
         (gptel-agent--task deliver "researcher" "Correct answer" "Check the edge case"
-                           parent-fsm snapshot nil nil id))
+                           parent-fsm snapshot :agent-id id))
       (let* ((next (car requests))
              (next-info (gptel-fsm-info next))
              (next-run (plist-get next-info :context))
@@ -156,7 +156,7 @@
         (should (= (length received) 1))
         (gptel-agent-followup-test--finish next "Corrected answer")
         (gptel-agent--task deliver "researcher" "Another task" "One more check"
-                           parent-fsm snapshot nil nil id)
+                           parent-fsm snapshot :agent-id id)
         (should (eq (plist-get (gptel-fsm-info (car requests)) :buffer) child))
         (should (string-match-p "Corrected answer"
                                 (prin1-to-string
@@ -174,7 +174,7 @@
            (run (plist-get (gptel-fsm-info fsm) :context))
            (id (gptel-agent--session-id (gptel-agent--run-session run))))
       (gptel-agent--task deliver "researcher" "Busy" "Follow up"
-                         parent-fsm snapshot nil nil id)
+                         parent-fsm snapshot :agent-id id)
       (should (string-prefix-p "Error:" (car received)))
       (should (= (length requests) 1))
       (gptel-agent-followup-test--finish fsm "Done")
@@ -183,12 +183,12 @@
                           (list id "researcher"
                                 (gptel-make-fsm :info (list :buffer (current-buffer))))))
         (gptel-agent--task deliver (nth 1 args) "Invalid" "Follow up"
-                           (nth 2 args) snapshot nil nil (car args))
+                           (nth 2 args) snapshot :agent-id (car args))
         (should (string-prefix-p "Error:" (car received))))
       (kill-buffer (gptel-agent--run-child-buffer run))
       (should-not (buffer-local-value 'gptel-agent--sessions parent))
       (gptel-agent--task deliver "researcher" "Deleted" "Follow up"
-                         parent-fsm snapshot nil nil id)
+                         parent-fsm snapshot :agent-id id)
       (should (string-prefix-p "Error:" (car received)))
       (should (= (length requests) 1)))))
 
@@ -198,8 +198,8 @@
      (lambda (result)
        (string-match "agent_id: \\(agent-[0-9]+\\)" result)
        (gptel-agent--task deliver "researcher" "Follow up" "Correct it"
-                          parent-fsm snapshot nil nil (match-string 1 result)))
-     "researcher" "First" "Investigate" parent-fsm snapshot nil nil :null)
+                          parent-fsm snapshot :agent-id (match-string 1 result)))
+     "researcher" "First" "Investigate" parent-fsm snapshot :agent-id :null)
     (let ((first (car requests)))
       (gptel-agent-followup-test--finish first "Original answer")
       (should (= (length requests) 2))
@@ -218,17 +218,17 @@
             (setq snapshot '(("result-explorer" :system "Extract evidence"
                               :tools ("ResultRead" "ResultGrep"))))
             (gptel-agent--task deliver "result-explorer" "Extract" "Ignored"
-                               parent-fsm snapshot first-file query)
+                               parent-fsm snapshot :result-file first-file :query query)
             (let* ((fsm (car requests))
                    (run (plist-get (gptel-fsm-info fsm) :context))
                    (id (gptel-agent--session-id (gptel-agent--run-session run))))
               (gptel-agent-followup-test--finish fsm "Found evidence")
               (gptel-agent--task deliver "result-explorer" "Other file" "Extract"
-                                 parent-fsm snapshot second-file query id)
+                                 parent-fsm snapshot :result-file second-file :query query :agent-id id)
               (should (string-prefix-p "Error:" (car received)))
               (should (= (length requests) 1))
               (gptel-agent--task deliver "result-explorer" "Clarify" "Explain line 1"
-                                 parent-fsm snapshot first-file query id)
+                                 parent-fsm snapshot :result-file first-file :query query :agent-id id)
               (should (= (length requests) 2))
               (should (equal (buffer-local-value 'gptel-agent--result-file-scope
                                                  (gptel-agent--run-child-buffer run))
@@ -300,7 +300,7 @@
                           :tools ("ResultRead" "ResultGrep"))))
         (dolist (state '(completed cancelled))
           (gptel-agent--task deliver "result-explorer" "Extract" "Ignored"
-                             parent-fsm snapshot file "Find evidence")
+                             parent-fsm snapshot :result-file file :query "Find evidence")
           (let* ((fsm (car requests))
                  (run (plist-get (gptel-fsm-info fsm) :context))
                  (child (gptel-agent--run-child-buffer run))

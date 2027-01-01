@@ -175,7 +175,7 @@
             (gptel-agent--task (lambda (value) (setq result value))
                                "ask" "Review code" "Check the patch" fsm
                                (gptel-agent--snapshot-agent-definitions)
-                               nil nil nil t)
+                               :background t)
             (should (string-match-p "run_id:" result))))
         (should hook-ran)
         (let ((run (car (hash-table-values gptel-agent--runs))))

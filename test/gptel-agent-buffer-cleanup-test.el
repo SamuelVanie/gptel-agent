@@ -108,7 +108,7 @@
         (cl-flet ((spawn (owner-fsm)
                     (let ((previous (car requests)))
                       (gptel-agent--task #'ignore "researcher" "Research" "Find evidence"
-                                         owner-fsm snapshot nil nil nil t)
+                                         owner-fsm snapshot :background t)
                       (should-not (eq previous (car requests)))
                       (plist-get (gptel-fsm-info (car requests)) :context))))
           (unwind-protect
