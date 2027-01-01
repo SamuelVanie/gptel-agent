@@ -102,6 +102,58 @@ new conflicts or missing contracts with you before making dependent edits.
 These are prompt instructions, not a runtime enforcement of plan completeness
 or conformance.
 
+*** Reviewing a plan visually
+
+In a =gptel-plan= chat, complete =/visual-plan= with =M-TAB= or your
+completion menu. Add your task and send as usual.
+
+#+begin_example
+/visual-plan Plan how to reject duplicate jobs. Preserve FIFO order.
+#+end_example
+
+For an existing plan, ask the skill to reformat it while preserving the agreed
+decisions. Accept the [[file:agents-and-skills.org::*Manually invoked skills][skill completion]] so gptel sends the instruction to load the
+skill. The skill is hidden from automatic discovery and adds no tools. The
+reply is the text handoff you can give to an implementer.
+
+Choose *Review plan* on the completed response with =gptel-ui=, or run
+=M-x gptel-agent-plan-review= in the chat. The command uses the selected
+region, the response at point or the last completed plan, in that order.
+It prefers an Emacs WebKit widget when available. Use a prefix argument
+(=C-u=) to open the view in your browser.
+
+Pick a step on the dependency map or follow the steps in order.
+
+- *TODAY* explains the current behavior. Inspect the cited lines on disk
+  or use *Open in Emacs* to visit the source.
+- *PROPOSED* explains what would change and why. A diff, pseudocode or
+  values here are part of the proposal. Nothing is applied.
+- *RELATED* explains connections to callers, tests or other cited code.
+
+*Mark reviewed* tracks your place. *Next unread* skips reviewed steps.
+*Give feedback* adds a step-specific note to the chat's editable draft
+when you choose *Draft in Emacs*. You decide when to send it.
+*Full plan* shows the original text, including details outside the map.
+
+Each discussion has its own temporary view. Closing the chat, opening a new
+review in it or running =M-x gptel-agent-plan-review-close= in the chat
+revokes the previous view. Return to a saved discussion and reopen the same
+plan to recover review marks for unchanged steps. A revised plan starts a
+new review. The view stays out of the saved Canvas library. Opening it
+makes no model request and adds no source excerpts or HTML to the handoff.
+
+The map uses Markdown or Org step headings such as =## S1 Add a check=,
+optional =After: S1= dependencies on later steps, and =Today:=, =Proposed:=,
+=Related:= and =Check:= fields. Project-relative references such as
+=queue.el:12= in Today and Related can show up to nine lines from UTF-8
+files up to 4 MiB in a local project recognized by Emacs. Outside a project,
+the plan remains available without excerpts. Check missing or stale links
+against the code and reopen the view after edits.
+
+The viewer checks the first 512 citations for source links. It switches
+to the full text if the plan has no recognized steps or its interactive
+data exceeds the 1 MiB Canvas limit.
+
 ** Anywhere in Emacs
 
 Place =(gptel-agent-update)= in your config. Selecting an agent preset resolves

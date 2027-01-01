@@ -14,6 +14,8 @@ builds on [[https://github.com/karthink/gptel-agent][karthink's gptel-agent]] fo
 - Run Bash in the background and manage jobs with the =Process= tool.
 - Quote a region or Org heading with =M-x gptel-agent-add-to-draft=.
   Review the draft, steer a running turn or queue a follow-up.
+- Complete =/visual-plan= in a planning chat to request a [[file:docs/getting-started.org::*Reviewing a plan visually][change map and code tour]].
+  Run =M-x gptel-agent-plan-review= to inspect the plan alongside local source.
 - Build a new [[file:docs/canvas.org][Canvas app]] with =/canvas= for one discussion or across sessions.
   Type or complete =/use-canvas= to operate an app or draw on the whiteboard.
   Try “Use the whiteboard to sketch a triangle.” Reopen a saved app with

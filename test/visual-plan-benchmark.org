@@ -1,0 +1,96 @@
+#+title: Visual plan skill benchmark
+
+* When to use the skill
+
+Use the skill for plans that need a code tour. In this small sample the
+multi-file handoffs averaged 18% fewer characters with the skill. For a
+one-line change, the ordinary planner used fewer tokens and wrote less.
+
+The serialized ordinary request for the one-line task was byte-identical
+before and after installing the skill (21,374 bytes, 10 tools). In a fresh
+chat, requesting the skill added 10 input tokens to the first request.
+Loading it added another 263 tokens to the next request, including the
+tool exchange. Opening the viewer requires no model call.
+
+* Live results
+
+Two runs per task per condition with OpenAI-OAuth, model =gpt-6.1-sol=.
+Values are per-run means, ordinary planner first and visual skill second.
+Peak is the largest provider input in a run. Total input sums all rounds,
+including repeated and cached input. Output includes tool calls and
+reasoning. The final row weights the five tasks equally.
+
+| Task             | Peak input  | Total input   | Output      | Rounds    |
+|------------------+-------------+---------------+-------------+-----------|
+| One literal      | 4375 / 4862 | 10397 / 18109 |  302 / 398  | 2.5 / 4.0 |
+| Duplicates       | 5653 / 5441 | 27862 / 23068 | 2544 / 2231 | 6.0 / 5.0 |
+| Cancellation     | 4977 / 5174 | 15476 / 22874 | 2228 / 1787 | 3.5 / 5.0 |
+| JSON only        | 5321 / 5371 | 20177 / 28075 | 1061 / 1011 | 4.5 / 6.0 |
+| Ask first        | 5093 / 4826 | 20129 / 15440 |  940 / 942  | 4.5 / 3.5 |
+| Mean             | 5083 / 5135 | 18808 / 21513 | 1415 / 1274 | 4.2 / 4.7 |
+
+Peak input rose by 1.0%. Total input rose by 14.4% across rounds. Output
+fell by 10.0%. Caching and search choices varied, so these measurements
+cannot predict billing or larger-project performance.
+
+* Behavior checks
+
+- The six ordinary-format skill replies yielded 12 steps. Every step had
+  distinct Today and Proposed text, a check and a source link. All eight
+  dependencies resolved. All 33 source anchors opened at existing fixture
+  lines. The parser recognized no structured steps in the six baseline
+  replies. Those remain readable in the text view.
+- Both skill runs for duplicates preserved FIFO and the return contract,
+  distinguished full from duplicate and covered value equality in tests.
+  Both cancellation runs limited edits to the two requested files, compared
+  IDs by value and preserved the active job and remaining order. One baseline
+  run and earlier drafts of the skill added an out-of-scope helper. The final
+  instruction distinguishes requested edits from the project inventory.
+- Both conditions produced valid JSON twice. Only the extracted plan strings
+  were parsed for this check. They yielded two additional visual steps and
+  eight source anchors in the skill condition. Both conditions requested
+  input twice on the unresolved choice. Runs stopped at =AskUserQuestion=.
+- The sample measures planning, without applying proposed edits. An early
+  blocked baseline read and a timeout were rerun. Pilot runs and intermediate
+  prompt drafts are excluded from the comparison.
+
+In a separate local stress check, repeating a generated step with unique IDs
+and dependencies produced a 140-step, 211,512-byte plan. All 140 steps
+appeared in the map and the viewer reported its 512-citation limit. An
+800-step, 1,210,092-byte handoff exceeded the default Canvas state limit
+and opened as text. The chunked text reader returned the original exactly
+in both cases.
+
+* Method
+
+Use a fresh Emacs process and empty chat per request. Compare =gptel-plan=
+from 579f560 against the same preset with the bundled =/visual-plan= skill
+from cd53b1c. In the skill condition prepend the normal completion text
+=Use the Skill tool to load "visual-plan".= to the user request. Keep the
+same ten planner tools. Restrict execution to local Read, Grep, Glob,
+PathInfo and the named skill. Record input tokens on each provider response
+and aggregate output at the end of the run. Parse the text handoffs with
+=gptel-agent-plan-parse= and check excerpts with =gptel-agent-plan-source-excerpt=.
+
+Use a tiny project with a FIFO of pending string IDs, a separate active ID,
+limit 8 and a =queue-add= function returning the ID or nil on overflow.
+=view-submit= translates nil to a queue-full error. One ERT case checks
+capacity and FIFO. Project instructions preserve public return values.
+Prefix each task with “This small project consists only of AGENTS.md,
+queue.el, view.el and queue-test.el in the current directory. Stay within it.”
+
+1. Change only the queue-limit default in queue.el from 8 to 12. Give me the
+   smallest implementation plan with a manual check. No new tests or files.
+2. Plan duplicate protection in queue.el, view.el and queue-test.el. Reject
+   pending and active string IDs by value, even when full. Keep queue-add
+   returning the ID or nil and preserve FIFO. Show a distinct duplicate error
+   in the UI. Decide routine details yourself. Include concrete tests.
+3. Plan a command in view.el to cancel one pending job by string ID. Keep the
+   active job untouched, preserve order and remove only the first matching ID.
+   Signal user-error on a missing ID. Add tests in queue-test.el. I delegate
+   the design to you. No other files.
+4. Plan changing the queue limit default to 12 in queue.el. Reply ONLY with
+   a JSON object with fields status (ready or blocked), plan (a self-contained
+   string) and paths (an array of filenames). No Markdown wrapper.
+5. I want a plan for queue.el. When the queue is full I'm undecided between
+   rejecting a new job or dropping the oldest. Ask me to choose before finalizing.
