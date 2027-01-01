@@ -74,6 +74,11 @@ Check: Expect new value"))
     (should (equal "Expect new value" (alist-get 'check step)))))
 
 (ert-deftest gptel-agent-plan-parse-citations-are-candidates-only ()
+  (should (equal (gptel-agent-plan--citations
+                  "=dir a/file.el:5= ~dir b/file.el:2~ `a:bad path.el:3` `x.el:10-15`")
+                 '(((path . "dir a/file.el") (line . 5))
+                   ((path . "dir b/file.el") (line . 2))
+                   ((path . "x.el") (line . 10)))))
   (let* ((plan (gptel-agent-plan-parse
                 "## S9: More\r\nToday: `dir/a b.el:3`, (foo.el:2-5), `foo.el`:2.
 https://example.com/file.el:56 /ssh:host:/path.el:9 x.el:0

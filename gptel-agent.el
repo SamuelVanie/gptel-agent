@@ -96,6 +96,8 @@
 (autoload 'gptel-agent-canvas-detach "gptel-agent-canvas" nil t)
 (autoload 'gptel-agent-canvas-reference "gptel-agent-canvas")
 (autoload 'gptel-agent-canvas-visit "gptel-agent-canvas")
+(autoload 'gptel-agent-plan-review "gptel-agent-plan-review" nil t)
+(autoload 'gptel-agent-plan-review-close "gptel-agent-plan-review" nil t)
 (autoload 'gptel-canvas-open "gptel-canvas" nil t)
 (autoload 'gptel-canvas-open-beside "gptel-canvas" nil t)
 (autoload 'gptel-canvas-open-externally "gptel-canvas" nil t)

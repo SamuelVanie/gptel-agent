@@ -40,24 +40,36 @@
     (concat "^[ \t]*#\\+end_" (match-string 1 line) "[ \t]*$"))))
 
 (defconst gptel-agent-plan--citation
-  ;; Require a left boundary.  Never reinterpret the suffix of an unsafe
-  ;; name or URL as a separate relative filename.
+  ;; Match a whole quoted token even if it is not a valid reference.
+  ;; Never reinterpret its suffix as a separate relative filename.
   (rx (or string-start blank (any "([<"))
-      (or (seq "`" (group (+ (not (any "`:\n")))) (opt "`"))
-          (seq (opt (any "=~"))
-               (group (+ (any alnum "_+@./-")))))
-      ":" (group (repeat 1 9 digit))
-      (or string-end blank (any "`~=,.;:)>]—–-"))))
+      (or (seq (group (or (seq "`" (* (not (any "`"))) (or "`" string-end))
+                          (seq "=" (* (not (any "="))) (or "=" string-end))
+                          (seq "~" (* (not (any "~"))) (or "~" string-end))))
+               (opt ":" (group (repeat 1 9 digit))))
+          (seq (group (+ (any alnum "_+@./-"))) ":" (group (repeat 1 9 digit))
+               (or string-end blank (any ",.;:)>]—–-"))))))
 
 (defun gptel-agent-plan--citations (line)
   "Return file and line candidates from one non-code LINE."
   (let ((pos 0) refs)
     (while (string-match gptel-agent-plan--citation line pos)
-      (let ((path (or (match-string 1 line) (match-string 2 line)))
-            (number (string-to-number (match-string 3 line))))
-        (setq pos (match-end 3))
-        (when (> number 0)
-          (push `((path . ,path) (line . ,number)) refs))))
+      (let ((token (match-string 1 line))
+            (path (match-string 3 line))
+            (number (or (match-string 2 line) (match-string 4 line))))
+        (setq pos (or (match-end 4) (match-end 0)))
+        (when (and token (> (length token) 2)
+                   (= (aref token 0) (aref token (1- (length token)))))
+          (let ((value (substring token 1 -1)))
+            (cond
+             (number (setq path value))
+             ((string-match (rx string-start (group (+ (not (any ":")))) ":"
+                                (group (repeat 1 9 digit))
+                                (opt (any ":—–-") (+ digit)) string-end)
+                            value)
+              (setq path (match-string 1 value) number (match-string 2 value))))))
+        (when (and path number (> (string-to-number number) 0))
+          (push `((path . ,path) (line . ,(string-to-number number))) refs))))
     (nreverse refs)))
 
 (defun gptel-agent-plan--join (lines)

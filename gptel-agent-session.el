@@ -100,6 +100,10 @@ only one message, that message alone supplies the context."
 (defvar-local gptel-agent-session--id nil)
 (defvar-local gptel-agent-session--canvases nil
   "Saved Canvas IDs associated with this chat.  These confer no grants.")
+(defvar-local gptel-agent-session--plan-reviews nil
+  "Review marks by plan digest in this chat.  Never contains plan or source text.")
+(defvar-local gptel-agent-session--review-revision nil
+  "Latest revision with only review marks awaiting a checkpoint.")
 (defvar-local gptel-agent-session--parent-id nil)
 (defvar-local gptel-agent-session--chat nil)
 (defvar-local gptel-agent-session--last-save 0)
@@ -128,6 +132,7 @@ Only resolved tool objects appear in `gptel-tools'.")
   "Number of temporary tool overrides while a restored selection is pending.")
 (dolist (symbol '(gptel-agent--dedicated-chat-p
                   gptel-agent-session--id gptel-agent-session--parent-id gptel-agent-session--canvases
+                  gptel-agent-session--plan-reviews gptel-agent-session--review-revision
                   gptel-agent-session--chat gptel-agent-session--last-save gptel-agent-session--last-attempt
                   gptel-agent-session--excluded gptel-agent-session--activity
                   gptel-agent-session--title gptel-agent-session--title-context-hash
@@ -366,6 +371,7 @@ Return (START ROLE TEXT), skipping tool, reasoning and ignored regions."
 (defun gptel-agent-session--auto-title ()
   "Generate the current saved chat's first title if needed."
   (when (and gptel-agent-session-mode gptel-agent-session-auto-title
+             (not (eql gptel-agent-session--review-revision gptel-agent-session--revision))
              (not gptel-agent-session--restoring)
              (not gptel-agent--child-chat-p)
              (not gptel-agent-session--title)
@@ -402,6 +408,16 @@ Uses `gptel-agent-session-title-context-function' and
     (setq gptel-agent-session--activity (float-time))
     (puthash (current-buffer) t gptel-agent-session--dirty)
     (gptel-agent-session-checkpoint--enqueue (current-buffer))))
+
+(defun gptel-agent-session--record-review (digest marks)
+  "Save MARKS for plan DIGEST without starting automatic title generation."
+  (setf (alist-get digest gptel-agent-session--plan-reviews nil 'remove #'equal) marks)
+  (let ((before gptel-agent-session--revision))
+    (gptel-agent-session--mark-dirty)
+    (when (and (< before gptel-agent-session--revision)
+               (or (= before gptel-agent-session--staged-revision)
+                   (eql before gptel-agent-session--review-revision)))
+      (setq gptel-agent-session--review-revision gptel-agent-session--revision))))
 
 (defun gptel-agent-session--ensure-timer ()
   "Arm one timer only while changed chats are waiting."
@@ -451,7 +467,8 @@ Uses `gptel-agent-session-title-context-function' and
 (defun gptel-agent-session--clone ()
   "Give a copied chat independent identity instead of sharing saved ownership."
   (setq gptel-agent-session--id nil gptel-agent-session--parent-id nil
-        gptel-agent-session--canvases nil
+        gptel-agent-session--canvases nil gptel-agent-session--plan-reviews nil
+        gptel-agent-session--review-revision nil
         gptel-agent-session--title nil gptel-agent-session--title-context-hash nil
         gptel-agent-session--title-request nil
         gptel-agent-session--sent-end
@@ -677,6 +694,7 @@ Resolve function-valued system prompts in the chat's current context."
         (list :version 1 :id gptel-agent-session--id
               :parent gptel-agent-session--parent-id :name (gptel-agent-session--name)
               :canvases (copy-sequence gptel-agent-session--canvases)
+              :plan-reviews (copy-tree gptel-agent-session--plan-reviews)
               :project (and gptel-agent-session--id (not gptel-agent-session-managed-externally)
                             (gptel-agent-session--project))
               :activity gptel-agent-session--activity
@@ -1283,6 +1301,7 @@ FAMILY-ID supplies the shared display identity for a native family restore."
           (gptel-agent-session--fold-tool-blocks (plist-get record :bounds))
           (setq gptel-agent-session--id (plist-get record :id)
                 gptel-agent-session--canvases (copy-sequence (plist-get record :canvases))
+                gptel-agent-session--plan-reviews (copy-tree (plist-get record :plan-reviews))
                 gptel-agent-session--title (plist-get record :title)
                 gptel-agent-session--sent-end
                 (when-let* ((position (plist-get record :sent-end))

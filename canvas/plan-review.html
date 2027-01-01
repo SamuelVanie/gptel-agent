@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plan review</title>
+<style>
+:root {
+  color-scheme:light dark;
+  --paper:#fff; --soft:#f6f7fa; --ink:#20293b; --sub:#5c6779; --line:#dce1ea; --route:#99a4bf;
+  --link:#424cb1; --note:#eff0ff; --good:#126c58; --goodbg:#e4f5ef;
+  --warn:#925000; --warnbg:#fff3dc; --del:#9e3239; --delbg:#ffeceb;
+  --mono:ui-monospace,"SFMono-Regular",Menlo,monospace;
+}
+@media (prefers-color-scheme:dark) {
+  :root {
+    --paper:#1d2027; --soft:#242832; --ink:#e6eaf2; --sub:#acb7cb; --line:#3b4352; --route:#8993ab;
+    --link:#b7bfff; --note:#303353; --good:#7dd6bf; --goodbg:#193d37;
+    --warn:#ffca83; --warnbg:#49321b; --del:#ffb9b7; --delbg:#4c292e;
+  }
+}
+* {box-sizing:border-box; min-width:0}
+[hidden] {display:none!important}
+body {margin:0; height:100vh; height:100dvh; display:flex; flex-direction:column;
+  background:var(--paper); color:var(--ink); font:14px/1.48 system-ui,sans-serif; overflow-wrap:anywhere}
+h1,h2,p,pre {margin:0}
+h1,h2 {font-size:19px; line-height:1.28; letter-spacing:-.4px; font-weight:625}
+h1 {display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden}
+h2 {font-size:17px}
+.row,header,footer {display:flex; align-items:center; flex-wrap:wrap; gap:8px}
+.between,header,footer {justify-content:space-between}
+header,footer {flex:none; padding:14px 20px; font-size:12px; color:var(--sub)}
+header {border-bottom:1px solid var(--line); flex-wrap:nowrap}
+header .row {margin-bottom:4px}
+header strong,summary {color:var(--link)}
+header button {flex:none}
+h1,button {color:var(--ink)}
+#status {background:var(--warnbg); color:var(--warn); padding:2px 8px; border-radius:5px; font-weight:550;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+#warning {margin:8px 12px; flex:none}
+footer {border-top:1px solid var(--line); background:var(--soft); padding-block:10px}
+button,textarea,select {font:500 13px/1.4 system-ui,sans-serif; color:var(--ink);
+  background:var(--paper); border:1px solid var(--line); border-radius:7px; padding:5px 10px; min-height:32px}
+button,select,summary {cursor:pointer}
+button:hover:enabled,button[aria-pressed=true] {background:var(--note); color:var(--link); border-color:var(--link)}
+button:disabled {opacity:.45; cursor:default}
+:focus-visible {outline:2px solid var(--link); outline-offset:3px}
+main,#original {flex:1; min-height:260px; overflow:auto}
+main {display:grid; grid-template-columns:37% 63%}
+aside {display:flex; flex-direction:column; border-right:1px solid var(--line); min-height:0;
+  background:radial-gradient(var(--line) 1px,transparent 1px) 0 0/16px 16px var(--soft)}
+.meta {font-size:11px; letter-spacing:1px; font-weight:650; text-transform:uppercase; color:var(--sub)}
+aside .row {padding:14px 16px 6px}
+small,.muted,output {font-size:12px; color:var(--sub)}
+#map {overflow:auto; padding:10px 14px 18px; margin-block:auto}
+.level {display:flex; gap:12px; justify-content:center; position:relative}
+.level + .level {margin-top:14px}
+.node {text-align:left; flex:1; max-width:265px; padding:11px 13px; border-radius:10px;
+  border-color:var(--route); box-shadow:0 2px 3px #0001; scroll-margin:12px}
+.node[aria-pressed=true] {box-shadow:0 0 0 2px var(--link); border-color:var(--paper)}
+.node span,.node small {display:block; font:11px/1.5 var(--mono); white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.node span {font-weight:600}
+.node .done {color:var(--good)}
+.node strong {font-weight:610; font-size:14px; margin-block:3px; display:-webkit-box;
+  -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden}
+.level.linked {margin-top:34px}
+.linked.fork:before,.linked .node:before,.linked .node:after {content:""; position:absolute;
+  bottom:100%; left:50%; height:34px; border-left:1.5px solid var(--route)}
+.linked .node {position:relative}
+.linked .node:after {transform:translateX(-50%); height:0; border:5px solid transparent;
+  border-top:6px solid var(--route); border-bottom:0; margin-bottom:2px}
+.linked.fork:before {bottom:calc(100% + 17px); height:17px}
+.linked.fork:after {content:""; position:absolute; bottom:calc(100% + 17px); left:calc(25% - 3px);
+  right:calc(25% - 3px); border-top:1.5px solid var(--route)}
+.fork .node {max-width:none; padding-inline:9px}
+.linked.fork .node:before {height:17px}
+article,#original {overflow:auto; padding:20px; min-height:0}
+article {display:flex; flex-direction:column; gap:14px}
+article > * {flex:none}
+#detail,#panel,.source,details[open] > div {display:grid; gap:10px}
+#after button {padding:1px 6px; min-height:24px; font-size:12px}
+nav button {font-size:12px; letter-spacing:.3px}
+p,#original,.line,pre {white-space:pre-wrap}
+code,.path,select,#original,pre {font:12px/1.6 var(--mono)}
+code {color:var(--link)}
+.path,select {flex:1; color:var(--sub)}
+#original {background:var(--soft); font-size:13px; min-height:200px}
+.code {padding-block:7px; border:1px solid var(--line); border-radius:8px; background:var(--soft)}
+.line {display:grid; grid-template-columns:5ch 1fr; gap:10px; padding:2px 12px 2px 5px}
+.line b {text-align:right; font-weight:400; color:var(--sub); user-select:none}
+.hit {color:var(--link); background:var(--note); box-shadow:inset 3px 0 var(--link)}
+.sample {padding:9px 0}
+.sample span {display:block; padding-inline:12px}
+.del {color:var(--del); background:var(--delbg)}
+.ins,#mark[aria-pressed=true] {color:var(--good); background:var(--goodbg)}
+.warning {font-size:13px; color:var(--warn); background:var(--warnbg); border-left:3px solid var(--warn);
+  padding:8px 11px; border-radius:0 6px 6px 0}
+#check,#notes {color:var(--sub); font-size:13px}
+#actions,#notes {border-top:1px solid var(--line); padding-top:12px}
+summary {font-size:13px; font-weight:550}
+details[open] > div {margin-top:10px}
+form {display:grid; gap:8px}
+textarea {width:100%; resize:vertical; font-weight:400}
+output:empty {display:none}
+@media (max-width:820px) {
+  header,footer,article,#original {padding:11px 13px}
+  .node,.fork .node {padding:7px}
+  .node strong {font-size:13px}
+  #map {padding:9px 10px 12px}
+  .line {gap:6px; padding-right:6px}
+}
+@media (max-width:650px) {
+  main {grid-template-columns:1fr; grid-template-rows:auto 1fr; min-height:290px}
+  aside {border:0; border-bottom:1px solid var(--line)}
+  aside .row {padding:6px 12px 0}
+  #map {display:flex; align-items:center; gap:0; margin:0}
+  .level {flex:none; width:clamp(110px,calc((100vw - 72px)/3),182px); flex-direction:column; gap:8px}
+  .level + .level {margin:0 0 0 12px}
+  .level.linked {margin-left:24px}
+  .node {flex:none; height:62px; padding:3px 6px}
+  .node small {display:none}
+  .node strong {margin:0; font-size:12px; -webkit-line-clamp:2}
+  .linked.fork:before,.linked .node:before,.linked .node:after {inset:50% 100% auto auto;
+    height:0; width:24px; border:0; border-top:1.5px solid var(--route)}
+  .linked .node:after {transform:translateY(-50%); width:0; border:5px solid transparent;
+    border-left:6px solid var(--route); border-right:0; margin-right:2px}
+  .linked.fork:before {right:calc(100% + 12px); height:0; width:12px}
+  .linked.fork:after {inset:calc(25% - 2px) calc(100% + 12px) calc(25% - 2px) auto;
+    border:0; border-left:1.5px solid var(--route)}
+  .linked.fork .node:before {height:0; width:12px}
+  h1 {font-size:16px}
+  footer {gap:5px; padding-block:7px}
+  footer .row {gap:5px}
+  button {padding-inline:8px}
+}
+@media (max-width:650px) and (max-height:650px) {
+  aside .row {display:none}
+  .node {height:44px}
+  .node strong {-webkit-line-clamp:1}
+}
+@media (max-width:450px) {
+  #readonly {display:none}
+  footer .row {flex:1 0 100%}
+  footer button {flex:1; padding-inline:4px; font-size:12px}
+}
+@media (pointer:coarse) {button,select {min-height:44px}}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <div class="row"><strong>gptel-agent</strong><span id="status"></span><span id="readonly">Read-only preview</span></div>
+    <h1></h1>
+  </div>
+  <button id="full">Full plan</button>
+</header>
+<p id="warning" class="warning" hidden></p>
+<main hidden>
+  <aside aria-label="Step dependencies">
+    <div class="row between"><span class="meta">Edit order</span><small id="count"></small></div>
+    <div id="map"></div>
+  </aside>
+  <article aria-label="Step inspector">
+    <div id="detail">
+      <h2></h2>
+      <p id="note"></p>
+      <div id="after" class="row muted"></div>
+    </div>
+    <nav class="row" aria-label="Step views">
+      <button id="today">TODAY</button>
+      <button id="proposed">PROPOSED</button>
+      <button id="related">RELATED</button>
+    </nav>
+    <section id="panel" aria-live="polite"></section>
+    <p id="risk" class="warning"></p>
+    <p id="check"></p>
+    <div id="actions" class="row">
+      <button id="mark">Mark reviewed</button>
+      <button id="comment" aria-controls="feedback" aria-expanded="false">Give feedback</button>
+    </div>
+    <form id="feedback" hidden>
+      <textarea rows="3" maxlength="4000" required aria-label="Step feedback"></textarea>
+      <div class="row"><button id="draft">Draft in Emacs</button><small>You can edit it before sending.</small></div>
+    </form>
+    <output role="status"></output>
+    <details id="notes">
+      <summary>Plan context and verification</summary>
+      <div><p id="overview"></p><p id="footer"></p></div>
+    </details>
+  </article>
+</main>
+<pre id="original" tabindex="0" hidden></pre>
+<footer hidden>
+  <span id="progress" role="status"></span>
+  <div class="row">
+    <button id="back">← Previous</button>
+    <button id="next">Next step →</button>
+    <button id="unread">Next unread</button>
+  </div>
+</footer>
+<script>
+"use strict";
+const $ = selector => document.querySelector(selector);
+const cards = new Map(), drafts = new Map();
+const tabs = ["today", "proposed", "related"];
+let plan, current, reviewed, pending = false;
+
+function el(tag, text, cls = "") {
+  const node = document.createElement(tag);
+  node.className = cls;
+  node.textContent = text;
+  return node;
+}
+
+// Keep handoff prose inert, highlighting only inline code and quoted file names.
+function prose(text) {
+  const p = el("p", "");
+  let start = 0;
+  for (const match of text.matchAll(/`([^`\n]+)`|(?:^|\s)([~=])([^~=\s]+)\2/g)) {
+    const value = match[1] || match[3];
+    p.append(text.slice(start, match.index + match[0].length - value.length - 2), el("code", value));
+    start = match.index + match[0].length;
+  }
+  p.append(text.slice(start));
+  return p;
+}
+
+async function call(action, args = {}) {
+  const result = await gptel.call("plan." + action, args);
+  if (result.error) throw Error(result.error);
+  return result;
+}
+
+// A simple fork gets explicit arrows. For longer, missing or nonlocal
+// dependencies use the actual IDs instead of inferring edges from edit order.
+function drawMap() {
+  const files = new Set();
+  let row, previous;
+  plan.steps.forEach((step, index) => {
+    const deps = step.after.join(", ");
+    const pair = deps && previous?.after.join(", ") === deps && row.children.length === 1;
+    if (pair) row.classList.add("fork");
+    else {
+      row = el("div", "", "level");
+      if (previous && deps === previous.id && !cards.get(previous.id).paired)
+        row.classList.add("linked");
+      $("#map").append(row);
+    }
+    const card = el("button", "", "node");
+    const label = el("span", step.id);
+    const suffix = deps && !row.classList.contains("linked") ? " · After " + deps : "";
+    const symbol = step.today.match(/[`~=]([a-zA-Z_$][\w$-]*)[`~=]/)?.[1];
+    const hint = symbol || step.todayRefs[0]?.path || step.today.match(/`([^`\n]+\.[\w-]+)`/)?.[1];
+    for (const ref of [...step.todayRefs, ...step.relatedRefs]) files.add(ref.path);
+    card.append(label, el("strong", step.title));
+    if (hint) card.append(el("small", hint));
+    card.title = step.id + " · " + step.title + (deps ? " · After " + deps : "");
+    card.onclick = () => select(index);
+    card.onkeydown = event => {
+      const target = {ArrowUp:index-1, ArrowLeft:index-1, ArrowDown:index+1, ArrowRight:index+1,
+                      Home:0, End:plan.steps.length-1}[event.key];
+      if (!Number.isInteger(target)) return;
+      event.preventDefault();
+      if (plan.steps[target]) {
+        select(target);
+        cards.get(plan.steps[target].id).card.focus();
+      }
+    };
+    row.append(card);
+    cards.set(step.id, {card, label, index, suffix, paired:pair});
+    previous = step;
+  });
+  const n = plan.steps.length;
+  $("#count").textContent = n + (n === 1 ? " step" : " steps") +
+    (files.size ? " · " + files.size + (files.size === 1 ? " source file" : " source files") : "");
+}
+
+function progress() {
+  const {id} = plan.steps[current];
+  for (const [key, {card, label, suffix}] of cards) {
+    card.setAttribute("aria-pressed", key === id);
+    card.tabIndex = key === id ? 0 : -1;
+    label.textContent = key + (reviewed.has(key) ? " ✓" : "") + suffix;
+    label.className = reviewed.has(key) ? "done" : "";
+  }
+  const n = plan.steps.length;
+  $("#progress").textContent = "Step " + (current+1) + " of " + n + " · " + reviewed.size + " reviewed";
+  $("#back").disabled = current === 0;
+  $("#next").disabled = current === n-1;
+  $("#unread").disabled = n - reviewed.size === (reviewed.has(id) ? 0 : 1);
+  $("#mark").setAttribute("aria-pressed", reviewed.has(id));
+  $("#mark").textContent = reviewed.has(id) ? "✓ Reviewed" : "Mark reviewed";
+  $("#mark").disabled = $("#draft").disabled = pending;
+}
+
+function proposal(text, panel) {
+  let block, lines = [];
+  function flush() {
+    if (lines.length) panel.append(prose(lines.join("\n")));
+    lines = [];
+  }
+  for (const line of text.split("\n")) {
+    if (block) {
+      const trimmed = line.trim().toLowerCase();
+      if (block.end ? trimmed === block.end :
+          trimmed.startsWith(block.fence) && /^(`+|~+)$/.test(trimmed)) {
+        block = null;
+      } else {
+        const color = block.diff && (line.startsWith("+") ? "ins" : line.startsWith("-") ? "del" : "");
+        block.code.append(el("span", line || " ", color || ""));
+      }
+      continue;
+    }
+    const fence = line.match(/^\s*(?:(`{3,}|~{3,})|#\+begin_(src|example)\b)\s*([^\s]*)/i);
+    if (!fence) { lines.push(line); continue; }
+    flush();
+    const diff = /^(diff|patch)$/i.test(fence[3]);
+    const caption = el("small", diff ? "Proposed diff · unapplied" : "Pseudocode / proposed values");
+    const code = el("pre", "", "code sample");
+    panel.append(caption, code);
+    block = {diff, code, fence:fence[1], end:fence[2] && "#+end_" + fence[2].toLowerCase()};
+  }
+  if (block) panel.append(el("p", "This code block is incomplete.", "warning"));
+  flush();
+}
+
+function source(refs, panel) {
+  const header = el("div", "", "row between");
+  const picker = el(refs.length > 1 ? "select" : "span", "", "path");
+  picker.setAttribute("aria-label", "Source location");
+  for (const ref of refs) {
+    const path = ref.path + ":" + ref.line;
+    if (refs.length > 1) picker.append(el("option", path));
+    else picker.textContent = path;
+  }
+  const open = el("button", "Open in Emacs");
+  const body = el("div", "", "source");
+  header.append(picker, open);
+  panel.append(header, body);
+  picker.onchange = async () => {
+    const ref = refs[picker.selectedIndex || 0];
+    const content = el("div", "Reading source…", "source");
+    body.replaceChildren(content);
+    open.disabled = true;
+    try {
+      const {start, lines, stale} = await call("excerpt", {id:ref.id});
+      // Changing locations or tabs detaches the previous request's nodes.
+      if (body.firstChild !== content) return;
+      const code = el("pre", "", "code");
+      lines.forEach((text, i) => {
+        const row = el("span", "", "line" + (start+i === ref.line ? " hit" : ""));
+        row.append(el("b", start+i), el("span", text || " "));
+        code.append(row);
+      });
+      content.replaceChildren();
+      if (stale) content.append(el("p", "Source changed. Check the file and reopen the review.", "warning"));
+      content.append(code);
+      open.disabled = stale;
+      open.onclick = () => act("open", {id:ref.id}, "Opened in Emacs.");
+    } catch (error) {
+      content.replaceChildren(el("p", error.message, "warning"));
+    }
+  };
+  return picker.onchange();
+}
+
+function show(tab) {
+  const step = plan.steps[current], panel = $("#panel");
+  for (const key of tabs) $("#" + key).setAttribute("aria-pressed", tab === key);
+  panel.replaceChildren();
+  $("output").textContent = "";
+  if (tab === "proposed") return proposal(step.proposed || "No change described.", panel);
+  const related = tab === "related", refs = related ? step.relatedRefs : step.todayRefs;
+  panel.append(prose(step[tab] || (related ? "No related code cited." : "Current behavior is unspecified.")));
+  if (refs.length) return source(refs, panel);
+  if (step[tab]) panel.append(el("small", "No verified source location for this section."));
+}
+
+function feedback(visible) {
+  $("#feedback").hidden = !visible;
+  $("#comment").setAttribute("aria-expanded", visible);
+}
+
+function select(index) {
+  if (!plan.steps[index]) return;
+  current = index;
+  const step = plan.steps[current];
+  $("h2").textContent = step.id + " · " + step.title;
+  $("#note").hidden = !step.note;
+  $("#note").textContent = step.note || "";
+  const after = $("#after");
+  after.replaceChildren();
+  after.hidden = !step.after.length;
+  if (!after.hidden) after.append("After");
+  for (const id of step.after) {
+    if (!cards.has(id) || id === step.id) after.append(el("span", id + " (unresolved)", "warning"));
+    else {
+      const link = el("button", id);
+      link.onclick = () => select(cards.get(id).index);
+      after.append(link);
+    }
+  }
+  $("#risk").hidden = !step.risk;
+  $("#risk").textContent = step.risk;
+  $("#check").textContent = step.check ? "Check · " + step.check : "No verification step specified.";
+  $("textarea").value = drafts.get(step.id) || "";
+  $("textarea").placeholder = "Feedback on " + step.id;
+  feedback(!!$("textarea").value);
+  $("article").scrollTop = 0;
+  progress();
+  revealStep();
+  return show("today");
+}
+
+function revealStep() {
+  const step = plan?.steps[current];
+  if (step) cards.get(step.id).card.scrollIntoView({block:"nearest", inline:"nearest"});
+}
+addEventListener("resize", revealStep);
+
+async function act(action, args, success) {
+  if (pending) return;
+  const index = current;
+  pending = true;
+  progress();
+  $("output").textContent = "Waiting for Emacs…";
+  try {
+    const result = await call(action, args);
+    if (result.ok !== true) throw Error("Check the result in Emacs before retrying.");
+    if (action === "feedback" && drafts.get(args.id) === args.message) {
+      drafts.delete(args.id);
+      if (current === index) {
+        $("textarea").value = "";
+        feedback(false);
+      }
+    }
+    if (current === index) $("output").textContent = success;
+  } catch (error) {
+    if (current === index) {
+      $("output").textContent = error.message;
+      $("output").scrollIntoView({block:"nearest"});
+    }
+  } finally {
+    pending = false;
+    progress();
+  }
+}
+
+async function original() {
+  const full = $("#original").hidden;
+  $("#original").hidden = !full;
+  $("main").hidden = $("footer").hidden = full;
+  $("#full").textContent = full ? "Back to tour" : "Full plan";
+  if (!full) { $("#original").replaceChildren(); return; }
+  const text = el("span", "Reading plan…");
+  $("#original").replaceChildren(text);
+  $("#original").scrollTop = 0;
+  try {
+    let offset = 0;
+    while ($("#original").firstChild === text) {
+      const chunk = await call("original", offset ? {offset} : {});
+      if (!offset) text.textContent = "";
+      text.append(chunk.text);
+      if (!Number.isInteger(chunk.next) || chunk.next <= offset) break;
+      offset = chunk.next;
+    }
+  } catch (error) {
+    text.replaceChildren(el("span", error.message, "warning"));
+  }
+}
+
+for (const tab of tabs) $("#" + tab).onclick = () => show(tab);
+$("#full").onclick = original;
+$("#back").onclick = () => select(current-1);
+$("#next").onclick = () => select(current+1);
+$("#unread").onclick = () => {
+  for (let i = 1; i < plan.steps.length; i++) {
+    const index = (current+i) % plan.steps.length;
+    if (!reviewed.has(plan.steps[index].id)) return select(index);
+  }
+};
+$("#mark").onclick = () => {
+  const {id} = plan.steps[current];
+  return act("review", {id, reviewed:!reviewed.has(id)}, "");
+};
+$("#comment").onclick = () => {
+  feedback($("#feedback").hidden);
+  if (!$("#feedback").hidden) $("textarea").focus();
+};
+$("textarea").oninput = () => drafts.set(plan.steps[current].id, $("textarea").value);
+$("#feedback").onsubmit = event => {
+  event.preventDefault();
+  const id = plan.steps[current].id, message = $("textarea").value;
+  if (message.trim() && message.length <= 4000)
+    return act("feedback", {id, message}, "Draft added in Emacs. Nothing sent.");
+};
+
+// A new plan revision gets its own view. Only confirmed review marks
+// change on a live one, without disturbing source selections or drafts.
+gptel.state.watch(state => {
+  if (!Array.isArray(state?.steps)) return;
+  reviewed = new Set(state.reviewed);
+  if (plan) { if (plan.steps.length) progress(); return; }
+  plan = state;
+  $("h1").textContent = $("h1").title = plan.title;
+  $("#status").textContent = $("#status").title = plan.status || "For review";
+  $("#warning").hidden = !plan.warning;
+  $("#warning").textContent = plan.warning || "";
+  $("#full").hidden = !plan.steps.length;
+  if (!plan.steps.length) return original();
+  $("#overview").textContent = plan.overview;
+  $("#footer").textContent = plan.footer;
+  $("#notes").hidden = !plan.overview && !plan.footer;
+  $("main").hidden = $("footer").hidden = false;
+  drawMap();
+  select(0);
+});
+</script>
+</body>
+</html>

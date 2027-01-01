@@ -42,7 +42,7 @@
 
 (cl-defstruct (gptel-canvas (:constructor gptel-canvas--make))
   id title html owner actions extra secret state saved-file saved-stamp
-  (revision 0) (version 1) browser-actions last-seen client errors requests views)
+  (revision 0) (version 1) browser-actions last-seen client errors requests views private)
 
 (cl-defstruct (gptel-canvas--request (:constructor gptel-canvas--request-create))
   id action args callback live-p delivered timer)
@@ -73,8 +73,8 @@ or nil to leave the app's original capabilities unchanged.")
   (gethash id gptel-canvas--apps))
 
 (defun gptel-canvas-list ()
-  "Return all live apps in this Emacs session."
-  (hash-table-values gptel-canvas--apps))
+  "Return all discoverable live apps in this Emacs session."
+  (seq-remove #'gptel-canvas-private (hash-table-values gptel-canvas--apps)))
 
 (defun gptel-canvas-last-active (app)
   "Return the time APP was last opened or focused, or zero if unknown."
@@ -99,23 +99,27 @@ or nil to leave the app's original capabilities unchanged.")
   (and (proper-list-p object)
        (cl-every (lambda (item) (and (consp item) (symbolp (car item)))) object)))
 
-(cl-defun gptel-canvas-create (&key id title html owner actions state)
+(cl-defun gptel-canvas-create (&key id title html owner actions state private)
   "Create an independent app named TITLE with HTML, OWNER, ACTIONS and STATE.
 ID defaults to a new opaque identifier.  ACTIONS maps string names to
-trusted functions of (APP ARGS).  ARGS and STATE use JSON symbol alists."
+trusted functions of (APP ARGS).  ARGS and STATE use JSON symbol alists.
+PRIVATE creates an unlisted, unsavable host view with no chat routing
+or browser patches.  Use `gptel-canvas-add-actions' for its operations."
   (unless (gptel-canvas-available-p)
     (user-error "Browser apps require GnuTLS and the bundled canvas/host.html"))
   (unless (and (stringp title) (not (string-blank-p title))
                (<= (length title) 160))
     (user-error "Provide a canvas title of 1–160 characters"))
   (gptel-canvas--validate-html html)
-  (setq id (or id (substring (gptel-canvas-http-key) 0 24)))
+  (when (and private (or id owner actions))
+    (user-error "Private views require a fresh ID and no chat owner or actions"))
+  (setq id (or id (concat (when private "preview-") (substring (gptel-canvas-http-key) 0 24))))
   (unless (string-match-p "\\`[a-zA-Z0-9_-]\\{1,64\\}\\'" id)
     (user-error "Invalid canvas ID"))
   (when (gptel-canvas-get id)
     (user-error "Canvas %s is already open" id))
   (let ((app (gptel-canvas--make :id id :title title :owner owner
-                                 :actions actions :html html
+                                 :actions actions :html html :private private
                                  :secret (gptel-canvas-http-key))))
     (puthash id app gptel-canvas--apps)
     (condition-case err
@@ -183,6 +187,7 @@ trusted functions of (APP ARGS).  ARGS and STATE use JSON symbol alists."
 When EXPECTED-VERSION is supplied, reject changes to an outdated source."
   (if expected-version (gptel-canvas--check-version app expected-version)
     (gptel-canvas--check app))
+  (when (gptel-canvas-private app) (user-error "Private view source is read-only"))
   (gptel-canvas--validate-html html)
   (when (gptel-canvas-saved-file app)
     (gptel-canvas--persist app html (gptel-canvas-state app) 'replace))
@@ -668,7 +673,7 @@ Show the response in a read-only buffer.  Do not retry failed actions."
             method (alist-get 'method data)))
     (cond
      ((equal method "load")
-      (let ((chat (and gptel-canvas-chat-function
+      (let ((chat (and (not (gptel-canvas-private app)) gptel-canvas-chat-function
                        (funcall gptel-canvas-chat-function app method data))))
         (append (gptel-canvas--snapshot app)
                 (when chat (list (cons 'chat chat)))
@@ -680,6 +685,8 @@ Show the response in a read-only buffer.  Do not retry failed actions."
      ((not (equal (alist-get 'version data) (gptel-canvas-version app)))
       (if (equal method "poll") '((reload . t))
         (user-error "This version of the canvas has expired")))
+     ((and (gptel-canvas-private app) (member method '("chooseChat" "chat" "patch")))
+      (user-error "Unavailable in a private view"))
      ((member method '("chooseChat" "chat"))
       ;; Only the outer host can choose a destination.  It is never a
       ;; registered app action or part of the untrusted argument object.

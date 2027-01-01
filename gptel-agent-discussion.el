@@ -17,6 +17,7 @@
 
 (declare-function gptel-agent--project-preset-menu "gptel-agent")
 (declare-function gptel-agent-canvas-disable "gptel-agent-canvas" ())
+(declare-function gptel-agent-plan--close "gptel-agent-plan-review" ())
 (declare-function smv/gptel-ediff-open "gptel-ediff-prehook" (queue file &optional navigation-notice))
 
 (defcustom gptel-agent-discussion-report-limit 16000
@@ -1351,6 +1352,8 @@ SOURCE is `user' for direct user steering; otherwise it is the manager."
         ;; Closing retains the transcript but ends its explicit app grants.
         (when (bound-and-true-p gptel-agent-canvas--grant)
           (gptel-agent-canvas-disable))
+        (when (bound-and-true-p gptel-agent-plan--active)
+          (gptel-agent-plan--close))
         (when (timerp gptel-agent-discussion--timer)
           (cancel-timer gptel-agent-discussion--timer))
         (setq gptel-agent-discussion--timer nil)))
