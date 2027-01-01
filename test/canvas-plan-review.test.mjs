@@ -135,6 +135,22 @@ test("review progress follows Emacs across map, dependency and next unread jumps
   assert.deepEqual(calls.at(-1),["plan.review",{id:"S2",reviewed:false}]);
 });
 
+test("map shows the source location and preserves multiple prerequisites", () => {
+  const steps = [
+    {...one, today:"`let` binds state in `file.el:7`.", check:"Expect **`nil`** for a **duplicate**."},
+    two, {...two,id:"S3",after:["S1","S2"]}
+  ];
+  const {$} = review(undefined,{...initial,steps});
+  const [first,second,third] = $("#map").children;
+  assert.match(first.firstChild.textContent,/file\.el:7$/);
+  assert.doesNotMatch(first.firstChild.textContent,/let/);
+  assert.match(second.firstChild.textContent,/new\.el$/);
+  assert.ok(third.classList.contains("linked"));
+  assert.match(third.firstChild.textContent,/After S1, S2/);
+  assert.equal($("#check").textContent,"Check · Expect nil for a duplicate.");
+  assert.ok($("#check").children.some(node => node.tag === "code" && node.textContent === "nil"));
+});
+
 test("the keyboard tour uses one tab stop even for long plans", () => {
   const steps = Array.from({length:140},(_,i) => ({...two,id:"S"+(i+1),after:i ? ["S"+i] : []}));
   const {$} = review(undefined,{...initial,steps});

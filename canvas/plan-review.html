@@ -212,13 +212,18 @@ function el(tag, text, cls = "") {
   return node;
 }
 
-// Keep handoff prose inert, highlighting only inline code and quoted file names.
-function prose(text) {
-  const p = el("p", "");
+// Render inline emphasis and code as text nodes, never as handoff HTML.
+function prose(text, p = el("p", "")) {
+  p.replaceChildren();
   let start = 0;
-  for (const match of text.matchAll(/`([^`\n]+)`|(?:^|\s)([~=])([^~=\s]+)\2/g)) {
+  for (const match of text.matchAll(/`([^`\n]+)`|(?:^|\s)([~=])([^~=\s]+)\2|\*\*([^*\n]+)\*\*/g)) {
     const value = match[1] || match[3];
-    p.append(text.slice(start, match.index + match[0].length - value.length - 2), el("code", value));
+    if (match[4]) {
+      const code = match[4].match(/^`([^`]+)`$/);
+      p.append(text.slice(start, match.index), code ? el("code", code[1]) : el("strong", match[4]));
+    } else {
+      p.append(text.slice(start, match.index + match[0].length - value.length - 2), el("code", value));
+    }
     start = match.index + match[0].length;
   }
   p.append(text.slice(start));
@@ -242,19 +247,19 @@ function drawMap() {
     if (pair) row.classList.add("fork");
     else {
       row = el("div", "", "level");
-      if (previous && deps === previous.id && !cards.get(previous.id).paired)
+      if (previous && step.after.includes(previous.id) && !cards.get(previous.id).paired)
         row.classList.add("linked");
       $("#map").append(row);
     }
     const card = el("button", "", "node");
     const label = el("span", step.id);
-    const suffix = deps && !row.classList.contains("linked") ? " · After " + deps : "";
-    const symbol = step.today.match(/[`~=]([a-zA-Z_$][\w$-]*)[`~=]/)?.[1];
-    const hint = symbol || step.todayRefs[0]?.path || step.today.match(/`([^`\n]+\.[\w-]+)`/)?.[1];
+    const suffix = deps && (step.after.length > 1 || !row.classList.contains("linked")) ? " · After " + deps : "";
+    const anchor = step.todayRefs[0];
+    const hint = anchor ? anchor.path + ":" + anchor.line : step.today.match(/`([^`\n]+\.[\w-]+)`/)?.[1];
     for (const ref of [...step.todayRefs, ...step.relatedRefs]) files.add(ref.path);
     card.append(label, el("strong", step.title));
     if (hint) card.append(el("small", hint));
-    card.title = step.id + " · " + step.title + (deps ? " · After " + deps : "");
+    card.title = [step.id, step.title, hint, deps && "After " + deps].filter(Boolean).join(" · ");
     card.onclick = () => select(index);
     card.onkeydown = event => {
       const target = {ArrowUp:index-1, ArrowLeft:index-1, ArrowDown:index+1, ArrowRight:index+1,
@@ -387,7 +392,7 @@ function select(index) {
   const step = plan.steps[current];
   $("h2").textContent = step.id + " · " + step.title;
   $("#note").hidden = !step.note;
-  $("#note").textContent = step.note || "";
+  prose(step.note || "", $("#note"));
   const after = $("#after");
   after.replaceChildren();
   after.hidden = !step.after.length;
@@ -401,8 +406,8 @@ function select(index) {
     }
   }
   $("#risk").hidden = !step.risk;
-  $("#risk").textContent = step.risk;
-  $("#check").textContent = step.check ? "Check · " + step.check : "No verification step specified.";
+  prose(step.risk || "", $("#risk"));
+  prose(step.check ? "Check · " + step.check : "No verification step specified.", $("#check"));
   $("textarea").value = drafts.get(step.id) || "";
   $("textarea").placeholder = "Feedback on " + step.id;
   feedback(!!$("textarea").value);
@@ -508,7 +513,7 @@ gptel.state.watch(state => {
   $("#warning").textContent = plan.warning || "";
   $("#full").hidden = !plan.steps.length;
   if (!plan.steps.length) return original();
-  $("#overview").textContent = plan.overview;
+  prose(plan.overview || "", $("#overview"));
   $("#footer").textContent = plan.footer;
   $("#notes").hidden = !plan.overview && !plan.footer;
   $("main").hidden = $("footer").hidden = false;
