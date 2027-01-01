@@ -236,6 +236,15 @@
     (should (string-match-p "absence is not proof"
                             (plist-get result :coverage-note)))))
 
+(ert-deftest gptel-agent-common-tool-instructions-stay-bounded ()
+  ;; These descriptions recur on each tool round.  Allow room for clarifications
+  ;; over the ~5300 character baseline, excluding user-defined skills and agents.
+  (let ((size (+ (length gptel-agent--skill-tool-base-desc)
+                 (length gptel-agent--agent-tool-base-desc))))
+    (dolist (name '("Bash" "Process" "Read" "AskUserQuestion" "Edit"))
+      (cl-incf size (length (gptel-tool-description (gptel-get-tool name)))))
+    (should (< size 6500))))
+
 (ert-deftest gptel-agent-task-prompt-allows-inconclusive-results ()
   (let ((prompt (gptel-agent--prepare-task-prompt "Find the repository")))
     (should (string-prefix-p "Find the repository" prompt))

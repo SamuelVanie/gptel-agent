@@ -781,13 +781,13 @@
              :disable-model-invocation t)
             ("automatic" "/unused/automatic/" :description "Public description")))
          ;; A stale saved selection must never re-expose a manual skill.
-         (gptel-agent--enabled-skills '("manual" "automatic" "missing"))
+         (gptel-agent--enabled-skills '("manual" "automatic" "missing-skill"))
          (tool (gptel-agent--skill-copy-tool (gptel-get-tool "Skill")))
          (gptel--known-tools `(("test" ("Skill" . ,tool)))))
     (gptel-agent--update-skill-tool)
     (should-not (plist-member (car (gptel-tool-args tool)) :enum))
     (should (string-match-p "Public description" (gptel-tool-description tool)))
-    (should-not (string-match-p "manual\\|Private description\\|missing"
+    (should-not (string-match-p "manual\\|Private description\\|missing-skill"
                                 (gptel-tool-description tool)))
     (cl-letf (((symbol-function 'completing-read-multiple)
                (lambda (_prompt candidates _predicate require-match initial &rest _)

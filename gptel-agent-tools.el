@@ -2108,10 +2108,7 @@ instead of duplicating them.  Tool activation still runs on every call."
 
 (defconst gptel-agent--subagent-completion-contract
   "Completion contract:
-- Answer the assigned question with verifiable evidence; distinguish facts from inference.
-- A negative or inconclusive finding is a valid result. Report attempts, coverage limits, and the missing evidence/next check; do not repeat failed actions to manufacture certainty.
-- If delegation is available and appropriate, use Agent with background:true for independent work, continue useful work, then AgentControl wait as needed. Synthesize all descendant reports before finishing.
-- End with high, medium, or low confidence and a short evidence-based reason."
+Lead with the finding and its evidence. Separate facts from inference. A negative or inconclusive finding is a valid result. If uncertain, identify the coverage gap and next check. Avoid repeating failed actions. Synthesize descendant reports. End with high, medium, or low confidence and a brief reason."
   "Reliability contract appended to every delegated task.")
 
 (defun gptel-agent--prepare-task-prompt (prompt)
@@ -5375,62 +5372,24 @@ buffer instead."
 (gptel-make-tool
  :name "Bash"
  :function #'gptel-agent--execute-bash
- :description "Execute Bash commands.
+ :description "Run shell commands in the current directory. Prefer dedicated file tools where
+supported. Respect file approvals. Quote paths and prefer absolute paths. Directory
+changes last one call. Chain dependent commands with && and batch independent calls
+separately.
 
-This tool provides access to a Bash shell with GNU coreutils (or equivalents) available.
-Use this to inspect system state, run builds, tests or other development or system administration tasks.
+Use foreground for immediate results, including tests on applied changes. Shell
+checks cannot see staged-only edits. Recheck revisions. Stdin receives EOF unless
+redirected. Timeout (default 120s) stops the process group and returns partial
+results. Check effects before retrying.
 
-Prefer the dedicated file tools (`Read`, `Write`, `Edit`, `Insert`, `Glob`, \
-`Grep`, `PathInfo`, `Mkdir`, `Rmdir`) when they support the operation you need.
-Bash is available for file and directory operations such as moving, renaming, \
-copying, removing, creating links and changing permissions. Use it when the \
-dedicated tools do not cover the operation or the user requests a shell command.
-The preference for dedicated tools is not a ban on Bash file operations.
+For long, interactive or independent jobs set background=true. Keep the command
+attached, without & or nohup. Use Process with the returned process_id to supply
+input or inspect progress. Use Process wait for completion.
 
-- Quote file paths with spaces using double quotes.
-- Chain dependent commands with && (or ; if failures are OK)
-- Use absolute paths instead of cd when possible. Shell cd affects only this \
-invocation. File tools request approval for outside paths unless the user grants \
-outside access for this chat. These approvals do not change the conversation's \
-directory. Agent and Discussion accept directory for a child's workspace.
-- For parallel commands, make multiple `Bash` calls in one message
-- Prefer foreground Bash (background=false, the default) for tests, builds and \
-commands whose result you need before proceeding. It waits for completion up to \
-the configured deadline (gptel-agent-bash-timeout, 120 seconds by default). \
-Timeout stops the process group and returns partial output, with the usual log \
-handoff for oversized output. Check partial effects before retrying; use \
-background=true and Process for intentional longer runs.
-- Foreground stdin is /dev/null, so implicit reads receive EOF. \
-Use pipes, file redirection or heredocs to supply input within the command. \
-For interactive jobs, use background=true and Process send; use Process eof \
-to close stdin when finished supplying input.
-- For servers, watchers or jobs you can work alongside, set background=true. \
-This returns a session-owned process_id immediately. Do other useful work, then \
-use `Process` wait with until=exit when you need completion; use read with \
-view=tail to inspect recent output. Process can also send input, interrupt or \
-kill the job. Do not append & or use nohup; \
-keep the command in the foreground of its managed shell.
-- Run tests, check your work or otherwise close the loop to verify changes you make.
-- File-tool results say whether proposals are already on disk. When applied, run \
-the relevant tests/build immediately, even while review remains open. Report failures \
-and fix them before finishing; rerun checks after revisions or refusals.
-
-EXAMPLES:
-- Run tests: 'npm test'
-- Build a project: 'make'
-- Inspect repository changes: 'git diff --check'
-- Move a file: 'mv -- old-name.txt new-name.txt'
-Use PathInfo for file types and Glob with type=all for directory contents.
-
-The command will be executed in the current working directory. Foreground output is
-returned as a string. Outputs over `gptel-agent-tool-result-max-chars' are
-spooled to bounded temporary logs as they arrive, retaining a bounded prefix in memory.
-The result includes a bounded preview plus a required scoped `result-explorer'
-handoff. Storage limits can discard a suffix, with explicit incomplete-coverage
-notices; commands continue until exit or timeout. A file-slot or write failure
-stops capture and the command. Completed logs expire or may be evicted, except
-while an explorer is using them. Cancelling the request or closing its buffer
-stops foreground commands and removes their unfinished logs."
+Supply a precise extraction query. For oversized foreground output follow the
+result-explorer handoff before drawing conclusions about omitted text. Check
+coverage warnings. Logs can expire or be incomplete. Capture failure can stop the
+command."
  :args '(( :name "command"
            :type string
            :description "The Bash command to execute.  \
@@ -5453,68 +5412,25 @@ Example: 'ls -la | head -20' or 'grep -i error app.log | tail -50'")
 (gptel-make-tool
  :name "Process"
  :function #'gptel-agent--process-tool
- :description "Manage background Bash jobs belonging to this conversation.
-Sub-agents share their originating conversation's jobs. IDs from other chats \
-are rejected. Jobs survive turns and sub-agent completion; killing the \
-conversation buffer kills its jobs and releases their output.
-Global job/output budgets apply across conversations; completed jobs expire or
-may be evicted, and new jobs are rejected when running jobs or pending actions
-fill all slots.
+ :description "Manage background Bash jobs shared by this chat and its workers. Jobs survive turns
+until the chat closes. Limits apply and completed jobs can expire. Use list for IDs
+and status.
 
-Actions: list shows running and completed jobs with commands and status; read \
-returns available stdout+stderr without waiting; wait waits until exit or its \
-deadline and returns status plus output; send asynchronously writes UTF-8 input \
-(include a newline when needed); eof closes stdin after pending input succeeds; \
-interrupt sends SIGINT to the process group; \
-kill sends SIGKILL to the process group; remove forgets a completed job and \
-its retained output. Use interrupt for a graceful stop, then kill if needed.
+Use wait with until=exit for completion. Progress or silence cannot establish exit.
+Check wait_reason. A timeout leaves the job running. For servers and watchers use
+read with view=tail. Unread output uses a shared cursor. Check retained_start and
+next_offset for gaps and continuation.
 
-read defaults to view=unread, consuming new output unless an absolute character \
-offset is supplied for replay. Use view=tail to jump directly to the latest \
-output without changing the shared unread cursor; tail cannot be combined with \
-offset. retained_start, output_start, next_offset and output_end describe \
-available ranges. Old output is discarded beyond the retention limit; tail \
-reads distinguish discarded output from omitted but retained output.
+Local POSIX jobs use pipes. Keep jobs attached to the shell. send and eof require
+approval and can trigger execution. Send exact input including newlines, one write
+at a time. Sent means accepted by the pipe. Check written_bytes_min/max on
+interruption. Never repeat uncertain input. Uncertain delivery disables send and
+eof. Use a new job if more input is needed.
 
-Prefer wait with until=exit over repeated reads when you need a job to finish. \
-It returns immediately if already finished, otherwise on exit or timeout_ms \
-(default 30000, maximum 60000). Progress output does not end the wait. \
-wait_reason is exit or timeout (removed if another caller removes the job); \
-timeout leaves the job running. Wait defaults \
-to view=tail (or unread if offset is supplied). Use timeout_ms=0 for an immediate \
-snapshot. Servers and watchers may never exit; use read to inspect their output. \
-A running process with no output is not finished.
-
-send preserves input and order, including newlines; it does not append anything. \
-Only one send per job may be pending (default limit 1 MiB). timeout_ms bounds \
-writing (default 5000, maximum 60000), including time waiting for another \
-job's active write; that write can delay this send's callback past its deadline. \
-send_reason=sent means the pipe accepted all bytes, not that the program consumed \
-or executed them. \
-written_bytes_min/max describe the accepted prefix; unequal values mean an \
-interrupted chunk has uncertain delivery. Such interruption disables further \
-input: Emacs may retain an unsent suffix, which is not flushed automatically. \
-Start a new job for more input; do not blindly repeat partial commands. \
-Cancellation drops unattempted input but cannot retract bytes already accepted. \
-Sending input and closing stdin require a local POSIX job; read/control remain \
-available otherwise.
-
-Use eof after streamed input for commands such as wc -c, sort or python -. \
-Ctrl-D is a literal byte on these pipes, not EOF. Closing stdin can trigger \
-execution and requires confirmation, like send. eof accepts only process_id \
-and optional timeout_ms (default 5000, maximum 60000; zero closes nothing). \
-It waits for the pending send to succeed; failed or cancelled input returns \
-eof_reason=input_failed without closing stdin. Pending EOF rejects later sends \
-and duplicate EOF. EOF timeout/cancellation leaves stdin open and does not \
-cancel the preceding send. Interrupted writes disable EOF as well as send, so \
-uncertain retained bytes cannot be flushed. Once closed, sends fail and repeated \
-EOF returns already_closed, even after exit. A dead job never closed by EOF \
-returns an error. eof_reason is closed, already_closed, timeout, input_failed, \
-exit, removed or error; input_status reports eof_pending or closed. Another \
-job's active write can delay the callback past the EOF deadline, but EOF will \
-not close stdin after that deadline. Use wait for exit.
-These are pipes, not an interactive terminal. Do not daemonize jobs or use \
-shell job control: detached children cannot be managed as part of the group."
+Use eof to close stdin after pending input succeeds. Ctrl-D is data. Pending EOF
+blocks new sends. Timeout or cancellation leaves stdin open and prior writes can
+still finish. Check eof_reason, then wait for exit. Use interrupt (SIGINT) before
+kill (SIGKILL) on the process group. remove discards a completed job and its output."
  :args '((:name "action" :type string
           :enum ["list" "read" "wait" "send" "eof" "interrupt" "kill" "remove"]
           :description "Operation to perform on this session's background jobs. eof closes stdin after pending input succeeds and requires confirmation.")
@@ -5686,32 +5602,22 @@ content is not reflected here. Use Glob with type=all to inspect directory conte
 
 (gptel-make-tool
  :name "Edit"
- :description "Edit text files using an explicit mode. Read existing files first. File targets must not
-end in /; directories can contain dots. Use PathInfo to resolve type errors.
+ :description "Edit text only. Read existing files first. Choose mode explicitly. Omit unused
+fields or supply empty strings and [] if required. Never add dummy operations.
 
-- mode=replace: file_path is an existing file; old_str is a nonempty unique block copied
-from Read; new_str is literal replacement text (empty removes that block).
-- mode=patch: new_str is a unified diff with ---/+++ headers and @@ hunks. Supply exactly
-one target: file_path for one existing file, OR root_directory for relative diff paths
-and file creation/deletion. Standard a/ and b/ prefixes work. Missing parents are created.
-- mode=batch: root_directory is an existing directory; operations is a nonempty ordered
-array. Each operation has explicit relative file_path, or root_directory for a patch.
-Use operation=write with complete content to create files, including missing parents;
-replace/insert require existing files (or files created earlier in this batch).
-Deleting a symlink removes the named link. A deletion patch must remove its
-literal link destination exactly. Other text edits follow the link.
+replace uses a unique literal block. An empty replacement removes it. For patch,
+supply a unified diff with ---/+++ headers and @@ hunks. Choose one existing file or
+a directory root for relative paths, creations or deletions. Standard a/ and b/
+prefixes work.
 
-Omit unused fields, or leave strings empty and operations=[] if your provider requires
-all fields. Never infer mode from text or add dummy operations. Text changes only;
-no renames or permission changes. For one new file prefer Write; no Mkdir is needed.
+batch runs ordered operations under an existing root. Use relative targets. write
+supplies full content and creates missing parents. replace and insert need an
+existing or earlier-created file. For a single new file prefer Write.
 
-Examples:
-{\"mode\":\"replace\",\"file_path\":\"/project/Poulet.java\",\"old_str\":\"old\",\"new_str\":\"new\"}
-{\"mode\":\"batch\",\"root_directory\":\"/project\",\"operations\":[{\"operation\":\"write\",\"file_path\":\"src/Poulet.java\",\"content\":\"class Poulet {}\"}]}
-
-With confirmation enabled, changes update cumulative review without waiting. By default
-changes are applied with restorable snapshots; results state whether applied or staged.
-Test on-disk changes, address review feedback, and rerun relevant checks."
+Deletion removes the named symlink. A deletion patch must remove its literal link
+target exactly. Other edits follow links. Review can remain open. Check whether
+changes were applied or only staged before testing. Address feedback and retest
+revisions."
  :function #'gptel-agent--edit-files
  :args '((:name "mode" :type string :enum ["replace" "patch" "batch"] :description "Required explicit operation mode.")
          (:name "file_path" :type string :optional t :description "Complete file path for replace or a single-file patch; no trailing slash. Omit for batch/root patch.")
@@ -5885,24 +5791,10 @@ Only one todo can be `in_progress` at a time."
  :include nil)
 
 (defconst gptel-agent--skill-tool-base-desc
-  "Load a skill into the current conversation.
-
-Each skill provides guidance on how to execute a specific task.
-You can invoke a skill with optional args, the args are for your future reference only.
-
-When to use:
-- First check earlier Skill results in the current conversation. Reuse a relevant skill's instructions on later tasks or turns; a new task alone does not require another load.
-- Load a relevant skill before working on the task when its instructions are not already in the current context.
-- Reload only when the instructions have changed, the earlier result is no longer available in context, or a required skill-provided tool needs activation.
-- Only use skills listed below or explicitly requested by the user
-- Repeated calls for unchanged instructions already in context return a reminder instead of another copy.
-
-How to use:
-- Invoke with the skill name and optional args.  The args are for your reference only
-- Examples:
-    - `skill: \"pdf\"` - invoke the pdf skill
-    - `skill: \"commit\", args: \"-m 'Fix bug'\"` - invoke with arguments
-    - `skill: \"review-pr\", args: \"123\"` - invoke with arguments"
+  "Use only listed or explicitly requested skills. Load a matching skill before working
+unless its current instructions are already visible. Reload only to recover missing
+or changed instructions or reactivate a required tool. Reuse earlier results across
+turns. Arguments are for reference only."
   "Base description for the Skill tool, without the available skills list.")
 
 (defun gptel-agent--update-skill-tool ()
@@ -5928,29 +5820,19 @@ How to use:
  :include t)
 
 (defconst gptel-agent--agent-tool-base-desc
-  "Launch a specialized agent to handle complex, multi-step tasks autonomously.
+  "Delegate substantial independent work or a required scoped extraction. Give the
+worker a self-contained question, scope and evidence to return. Handle quick lookups
+directly.
 
-Agents run independently and return results in one message.  \
-Use for open-ended searches, complex research, exploration tasks, \
-or when a task matches an available agent's description.  \
-You can launch multiple agents in parallel for independent tasks.  \
-Set background:true to receive agent_id/run_id immediately and continue useful \
-work while the worker runs. Omit background to wait for its result as before. \
-Background completions arrive automatically at request boundaries. Use \
-AgentControl to list/read status, send steering, cancel, or explicitly wait \
-when no useful work remains. A turn stays open until all descendants finish \
-and their outcomes reach you; synthesize their evidence before your final answer. \
-Results include an agent_id. To assign a related follow-up or correction, \
-call Agent again with that agent_id, the same subagent_type, and the new \
-description and prompt. The agent retains its conversation and tool evidence. \
-Omit agent_id or leave it empty to start a new conversation. Only idle, \
-completed agents in this chat can be continued; each follow-up gets fresh task limits. \
-Set directory to choose the worker's working directory, including another project. \
-Omit it to inherit this chat's directory for a new agent or keep a resumed agent's directory. \
-Treat agent results as evidence reports: inspect their evidence, assumptions, \
-verification gaps and confidence before relying on them.  A negative or \
-inconclusive report is a valid completed outcome; do not repeat the same \
-delegation unless a materially different source or strategy is available."
+Use background=true to work in parallel. Results arrive automatically. Use
+AgentControl for active workers and wait when independent work is done. Review all
+descendant reports and synthesize the evidence before finishing. A negative or
+inconclusive result completes the task. Retry only with a different source or
+strategy.
+
+For related follow-ups, reuse an idle completed agent in this chat with the same
+subagent_type and agent_id, a new description and prompt. History and evidence
+persist. Task limits reset."
   "Base description for the Agent tool, without the available agents list.")
 
 (defun gptel-agent--full-agent-definitions ()
@@ -6206,37 +6088,16 @@ automatically appended.")
  :name "AskUserQuestion"
  :function (lambda (callback &rest _)
              (funcall callback "Error: AskUserQuestion needs a request-local dispatcher."))
- :description "Accumulate questions while working, then explicitly wait for answers.
+ :description "Queue questions whose answers affect the work. Use add (default) for new questions.
+It returns numbers starting at 1 in input order. Continue independent work.
 
-action=add (default) appends QUESTIONS to this request's live question queue
-and returns their numbers immediately, in input order, starting at 1.
-Continue independent work and add more questions as they arise.
+Before waiting, use update with each affected question_number once, its full
+replacement question and all choices. Changed questions lose their saved answers.
+Omit choices for free text. A custom answer is always available.
 
-Before waiting, use action=update to revise any subset of the queue.
-For each replacement, supply its question_number from add, the full question
-text and the complete choices, omitting choices for free text. Each number
-can occur once per call. A change to the text or choices clears that
-question's saved answer. Identical replacements preserve saved answers.
-
-When you have no more questions to add, call action=wait with questions omitted
-or empty. This pauses your turn until the user submits all answers or cancels.
-You MUST wait and read the result before dependent work or finishing your turn.
-Call wait separately after all add and update calls finish. Use wait to collect
-a cancellation too. After wait returns, add starts a fresh queue.
-
-The user can revisit and change saved answers before submitting the complete
-response list. New questions preserve existing answers. Submission becomes
-available when you call wait. Cancellation is not approval; do not assume answers.
-
-Each question in QUESTIONS requires a `question' string. Optional CHOICES
-contain objects with a `value' key; omit choices for a free-text-only question.
-An optional `description'
-key provides additional context for each choice. An optional `recommended' key
-tells the user which choice is recommended in this context.
-
-A \"Custom\" option is always automatically appended to each question's
-choices, allowing the user to provide their own free-text response if
-none of the predefined options are suitable."
+After add and update finish, call wait separately with no questions. This enables
+submission and collects answers or cancellation. Read the result before dependent
+work or finishing. Cancellation grants no approval. The next add starts a new queue."
  :args '(( :name "questions"
            :type array :optional t
            :items (:type object
