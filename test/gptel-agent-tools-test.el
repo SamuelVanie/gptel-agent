@@ -966,6 +966,14 @@
     (should (string-match-p "extra_tools: \\[\"Read\" \"mcp-example\"\\]" (buffer-string)))
     (should (string-match-p "Find evidence" (buffer-string)))))
 
+(ert-deftest gptel-agent-tool-rejects-dispatch-without-a-request ()
+  (let ((tool (gptel-agent--registered-builtin-tool "Agent")) responses)
+    (cl-letf (((symbol-function 'gptel-agent--task)
+               (lambda (&rest _) (ert-fail "Attempted task setup without an owner"))))
+      (funcall (gptel-tool-function tool) (lambda (value) (push value responses))
+               "result-explorer" "Check" "Read" "missing" "query" nil t))
+    (should (equal responses '("Error: Agent dispatch has no live parent request.")))))
+
 (ert-deftest gptel-agent-tool-schema-is-request-local ()
   (let* ((global-tool (gptel-get-tool "Agent"))
          (global-args (copy-tree (gptel-tool-args global-tool)))

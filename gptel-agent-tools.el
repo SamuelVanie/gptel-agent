@@ -6168,12 +6168,9 @@ FSM's live request buffer even when confirmed from another buffer."
   (setf (gptel-fsm-info fsm)
         (plist-put (gptel-fsm-info fsm) :agent-tools-localized t)))
 
-(defun gptel-agent--task-tool-dispatch
-    (main-cb agent-type description prompt &optional result-file query agent-id background directory
-             model extra-tools)
-  "Dispatch an Agent tool call before request-local FSM ownership is attached."
-  (gptel-agent--task main-cb agent-type description prompt
-                     nil nil result-file query agent-id background directory model extra-tools))
+(defun gptel-agent--task-tool-dispatch (callback &rest _)
+  "Report a missing request-local Agent dispatcher via CALLBACK."
+  (funcall callback "Error: Agent dispatch has no live parent request."))
 
 (gptel-make-tool
  :name "Agent"
