@@ -2034,6 +2034,15 @@ Ignore surrounding whitespace, which gptel trims when parsing saved chats."
          (or (plist-get data :messages) (plist-get data :contents)
              (plist-get data :input)))))))
 
+(defun gptel-agent--skill-delimited-path-p (start end)
+  "Whether START to END is a complete quoted name or Markdown link target."
+  (let ((open (char-before start))
+        (close (char-after end)))
+    (pcase open
+      ((or ?` ?\" ?') (eq close open))
+      (?< (eq close ?>))
+      (?\( (and (eq (char-before (1- start)) ?\]) (memq close '(?\) ?#)))))))
+
 (defun gptel-agent--skill-expand-paths (body directory)
   "Expand complete relative file references in BODY under DIRECTORY.
 Require an explicit ./ prefix, quoting or a link for extensionless
@@ -2049,12 +2058,13 @@ names like run that can also occur in ordinary prose."
         ;; Match the longest literal name once.  Resume after each inserted
         ;; path so that its basename cannot be expanded a second time.
         (let ((case-fold-search nil)
-              (reference (rx (or buffer-start (any " \t\n`\"'(<[="))
+              (reference (rx (or buffer-start (any " \t\n`\"'(<["))
                              (group (opt "./") (group (regexp (regexp-opt files)))))))
           (while (re-search-forward reference nil t)
             (when (and (looking-at-p (rx (opt ".") (or buffer-end (any " \t\n`\"')>],:;!?#"))))
                        (or (string-match-p "[./]" (match-string 1))
-                           (memq (char-before (match-beginning 1)) '(?` ?\" ?' ?\( ?<))))
+                           (gptel-agent--skill-delimited-path-p
+                            (match-beginning 1) (match-end 1))))
               (replace-match (concat root (match-string 2)) t t nil 1))))
         (buffer-string)))))
 
