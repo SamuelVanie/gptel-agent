@@ -414,13 +414,11 @@ from.  This does not prune old or in-flight snapshot versions."
           (puthash id root (plist-get index :superseded)))))
     manifest))
 
-(defun gptel-agent-session-store--prune (directory &optional protected-files)
-  "Remove unreferenced versions in DIRECTORY, except PROTECTED-FILES.
-PROTECTED-FILES are absolute paths or store-relative paths in active
-transactions.  Defer pruning unreferenced versions while a damaged manifest
-has unknown references.  Also remove legacy snapshots superseded by healthy
-manifests.
-Return the number removed.  Call only while holding the writer lock."
+(defun gptel-agent-session-store--prune (directory)
+  "Remove unreferenced versions in DIRECTORY at session startup.
+Defer pruning while a damaged manifest has unknown references.  Also
+remove legacy snapshots superseded by healthy manifests.  Return the
+number removed.  Call with the writer lock before staging any snapshots."
   (setq directory (gptel-agent-session-store--directory directory))
   (let* ((index (gptel-agent-session-store--index directory))
          (keep (make-hash-table :test #'equal))
@@ -431,8 +429,6 @@ Return the number removed.  Call only while holding the writer lock."
     (maphash (lambda (_ record)
                (puthash (expand-file-name (plist-get record :file) directory) t keep))
              (plist-get index :entries))
-    (dolist (file protected-files)
-      (puthash (file-truename (expand-file-name file directory)) t keep))
     (when (and (zerop (hash-table-count (plist-get index :damaged)))
                (file-directory-p snapshots))
       (when (file-symlink-p (directory-file-name snapshots))
