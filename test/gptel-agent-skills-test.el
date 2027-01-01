@@ -77,6 +77,26 @@
 (defun gptel-agent-skills-test--load (fsm)
   (gptel-agent-workers-test--tool fsm "Skill" '(:skill "test-skill")))
 
+(ert-deftest gptel-agent-skills-expand-only-complete-relative-references ()
+  (gptel-agent-skills-test--with-chat ""
+    (make-directory (expand-file-name "docs" root))
+    (dolist (name '("run" "README.md" "docs/README.md" "docs/a b.md"))
+      (with-temp-file (expand-file-name name root)))
+    (let ((prose (concat "Run while running, then run again. SKILL.md\n"
+                         "not-README.md README.md.bak missing/README.md ../run\n"
+                         "https://example.org/docs/README.md " root "/README.md\n")))
+      (with-temp-file file
+        (insert "---\nname: test-skill\ndescription: Test capability\n---\n"
+                prose "Use ./run or `run` and read README.md, then docs/README.md.\n"
+                "[Guide](docs/README.md#overview) and `docs/a b.md`.\n"))
+      (should
+       (equal (gptel-agent--get-skill "test-skill")
+              (concat "## Skill: test-skill\n- base dir: " root "\n" prose
+                      "Use " root "/run or `" root "/run` and read " root
+                      "/README.md, then " root "/docs/README.md.\n"
+                      "[Guide](" root "/docs/README.md#overview) and `"
+                      root "/docs/a b.md`.\n"))))))
+
 (defun gptel-agent-skills-test--wire-names (fsm)
   "Inspect the JSON wire schema, including each provider's nesting."
   (let* ((backend (plist-get (gptel-fsm-info fsm) :backend))

@@ -2034,6 +2034,30 @@ Ignore surrounding whitespace, which gptel trims when parsing saved chats."
          (or (plist-get data :messages) (plist-get data :contents)
              (plist-get data :input)))))))
 
+(defun gptel-agent--skill-expand-paths (body directory)
+  "Expand complete relative file references in BODY under DIRECTORY.
+Require an explicit ./ prefix, quoting or a link for extensionless
+names like run that can also occur in ordinary prose."
+  (let* ((root (file-name-as-directory directory))
+         (files (cl-loop for file in (directory-files-recursively root ".*")
+                         unless (equal (file-name-nondirectory file) "SKILL.md")
+                         collect (file-relative-name file root))))
+    (if (null files) body
+      (with-temp-buffer
+        (insert body)
+        (goto-char (point-min))
+        ;; Match the longest literal name once.  Resume after each inserted
+        ;; path so that its basename cannot be expanded a second time.
+        (let ((case-fold-search nil)
+              (reference (rx (or buffer-start (any " \t\n`\"'(<[="))
+                             (group (opt "./") (group (regexp (regexp-opt files)))))))
+          (while (re-search-forward reference nil t)
+            (when (and (looking-at-p (rx (opt ".") (or buffer-end (any " \t\n`\"')>],:;!?#"))))
+                       (or (string-match-p "[./]" (match-string 1))
+                           (memq (char-before (match-beginning 1)) '(?` ?\" ?' ?\( ?<))))
+              (replace-match (concat root (match-string 2)) t t nil 1))))
+        (buffer-string)))))
+
 (defun gptel-agent--get-skill (skill &optional _args fsm registry)
   "Return the details of the SKILL.
 
@@ -2051,37 +2075,23 @@ instead of duplicating them.  Tool activation still runs on every call."
     (if (not skill-dir)
         (format "Error: skill %s not found." skill)
       (let* ((skill-dir-expanded (expand-file-name skill-dir))
-             (skill-files
-              (mapcar
-               (lambda (full-path)
-                 (cons (file-relative-name full-path skill-dir-expanded)
-                       full-path))
-               (directory-files-recursively skill-dir-expanded ".*")))
              (data (cdr (gptel-agent--cached-read-skill-file
                          (expand-file-name "SKILL.md" skill-dir) t)))
-             (body (plist-get data :system))
+             (body (when-let* ((text (plist-get data :system)))
+                     (gptel-agent--skill-expand-paths text skill-dir-expanded)))
              (diagnostic (when (plist-member data :allowed-tools)
                            (gptel-agent--skill-activate
                             (plist-get data :allowed-tools) fsm registry))))
         (if body
-            (let (start)
-              (with-temp-buffer
-                (insert "## Skill: " skill
-                        "\n- base dir: " skill-dir-expanded "\n")
-                (when diagnostic (insert "\n" diagnostic "\n\n"))
-                (setq start (point))
-                (insert body)
-                (pcase-dolist (`(,rel-path . ,full-path) skill-files)
-                  (unless (string-match-p "SKILL\\.md" rel-path)
-                    (goto-char start)
-                    (while (search-forward-regexp (regexp-quote rel-path) nil t)
-                      (replace-match full-path t t))))
-                (let ((result (buffer-string)))
-                  (if (and (not diagnostic)
-                           (gptel-agent--skill-result-in-context-p result fsm))
-                      (format "Skill %S is already loaded in the current context. Reuse its instructions from the earlier tool result; do not reload it for a new task or turn."
-                              skill)
-                    result))))
+            (let ((result (concat "## Skill: " skill
+                                  "\n- base dir: " skill-dir-expanded "\n"
+                                  (when diagnostic (concat "\n" diagnostic "\n\n"))
+                                  body)))
+              (if (and (not diagnostic)
+                       (gptel-agent--skill-result-in-context-p result fsm))
+                  (format "Skill %S is already loaded in the current context. Reuse its instructions from the earlier tool result; do not reload it for a new task or turn."
+                          skill)
+                result))
           (format "Could not load body of skill %s" skill))))))
 
 ;;; Task tool (sub-agent)

@@ -423,6 +423,11 @@ or results no longer in context are loaded normally. Discovery and
 =gptel-agent-toggle-skill= continue to update the advertised list independently
 of this check.
 
+When loading a skill, =Skill= expands complete relative file references
+such as =references/checklist.md= to absolute paths under the skill directory.
+For a top-level helper with no extension, write =./run= or put the name
+in backticks so the loader can distinguish it from ordinary prose.
+
 Discovery and interactive skill selection belong to each conversation.
 All automatic skills start enabled. Clearing the selection with
 =gptel-agent-toggle-skill= disables all automatic skills for subsequent
