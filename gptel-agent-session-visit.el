@@ -39,9 +39,8 @@
 
 (defun gptel-agent-session--search-chat (query header)
   "Search QUERY in HEADER's live chat or read its committed text on demand."
-  (let* ((id (plist-get header :id))
-         (live (gethash id gptel-agent-session--buffers)))
-    (if (buffer-live-p live)
+  (let ((id (plist-get header :id)))
+    (if-let* ((live (gptel-agent-session--live-buffer id)))
         (with-current-buffer live (gptel-agent-session--message-hits query header))
       (let ((record (gptel-agent-session--read id)))
         (with-temp-buffer

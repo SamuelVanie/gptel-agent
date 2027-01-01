@@ -162,6 +162,13 @@ attachments, hooks, runtime agent snapshots and approval scopes are excluded.")
               (or (not gptel-agent--child-chat-p)
                   gptel-agent-discussion--self gptel-agent-session--chat)))))
 
+(defun gptel-agent-session--live-buffer (id)
+  "Return ID's registered chat if it is still eligible for session saving."
+  (let ((buffer (gethash id gptel-agent-session--buffers)))
+    (and (gptel-agent-session--eligible-p buffer)
+         (equal id (buffer-local-value 'gptel-agent-session--id buffer))
+         buffer)))
+
 (defun gptel-agent-session--new-id ()
   "Return an opaque filesystem-safe persistent identifier."
   (secure-hash 'sha256 (format "%s:%s:%s:%s" (emacs-pid) (current-time)
@@ -387,6 +394,7 @@ Uses `gptel-agent-session-title-context-function' and
 (defun gptel-agent-session--mark-dirty (&rest _)
   "Enqueue the current registered chat once, without inspecting its text."
   (when (and gptel-agent-session-mode gptel-mode gptel-agent-session--id
+             (eq (gethash gptel-agent-session--id gptel-agent-session--buffers) (current-buffer))
              (not gptel-agent-session-managed-externally) (not gptel-agent-session--excluded)
              (not gptel-agent-session--restoring)
              (not (eq (current-buffer) gptel-agent-session--closing)))
@@ -424,8 +432,8 @@ Uses `gptel-agent-session-title-context-function' and
         (unless (buffer-local-value 'gptel-agent-session--id owner)
           (gptel-agent-session--track owner))
         (setq gptel-agent-session--parent-id (buffer-local-value 'gptel-agent-session--id owner)))
-      (when-let* ((existing (gethash gptel-agent-session--id gptel-agent-session--buffers))
-                  ((buffer-live-p existing)) ((not (eq existing (current-buffer)))))
+      (when-let* ((existing (gptel-agent-session--live-buffer gptel-agent-session--id))
+                  ((not (eq existing (current-buffer)))))
         (gptel-agent-session--clone))
       (unless gptel-agent-session--id
         (setq gptel-agent-session--id (gptel-agent-session--new-id)))
@@ -867,8 +875,7 @@ family after deleting its snapshots with `gptel-agent-session-delete'."
 (defun gptel-agent-session--exclude ()
   "Stop saving the current live chat without stopping its requests."
   (setq gptel-agent-session--excluded t)
-  (gptel-agent-session--unregister)
-  (remove-hook 'after-change-functions #'gptel-agent-session--mark-dirty t))
+  (gptel-agent-session--unregister))
 
 (defun gptel-agent-session--exclude-descendants (buffers)
   "Exclude live BUFFERS and all actual descendants, including unsaved chats.
@@ -1517,9 +1524,9 @@ Export leaves the original store, writer lock and pending saves intact."
 (defun gptel-agent-session--display-family-id (root records)
   "Return ROOT's display ID for the family in RECORDS.
 Older families use the first eight digits of their persistent root ID."
-  (let ((live (gethash root gptel-agent-session--buffers))
+  (let ((live (gptel-agent-session--live-buffer root))
         (record (cl-find root records :key (lambda (r) (plist-get r :id)) :test #'equal)))
-    (or (and (buffer-live-p live) (buffer-local-value 'gptel-agent--family-id live))
+    (or (and live (buffer-local-value 'gptel-agent--family-id live))
         (plist-get record :family-id)
         (and (or (cdr records) (plist-get record :title) (plist-get record :discussion)
                  (string-prefix-p "*gptel-agent:" (or (plist-get record :buffer-name)
@@ -1550,7 +1557,7 @@ approval callbacks cannot survive a restart and are never replayed."
         (progn
           (dolist (record records)
             (let ((key (plist-get record :id)))
-              (unless (buffer-live-p (gethash key gptel-agent-session--buffers))
+              (unless (gptel-agent-session--live-buffer key)
                 (let ((buffer (gptel-agent-session--restore-buffer record nil family-id)))
                   (push buffer created)
                   (puthash key buffer gptel-agent-session--buffers)))
@@ -1582,6 +1589,13 @@ approval callbacks cannot survive a restart and are never replayed."
                   (unless (equal name (buffer-name)) (rename-buffer name t))))))
           (let ((buffer (gethash root gptel-agent-session--buffers)))
             (when (called-interactively-p 'interactive) (pop-to-buffer buffer))
+            ;; A repurposed parent retains its children across major modes.
+            ;; Once restore succeeds, its kill hook must leave them alone.
+            (pcase-dolist (`(,chat ,previous ,owner ,_) connections)
+              (when (and (buffer-live-p previous) (not (eq previous owner)))
+                (with-current-buffer previous
+                  (setq gptel-agent-discussion--children
+                        (remq chat gptel-agent-discussion--children)))))
             buffer))
       (error
        (dolist (connection connections)
@@ -1684,7 +1698,8 @@ approval callbacks cannot survive a restart and are never replayed."
 (defun gptel-agent-session--before-kill ()
   "Save before teardown clears chat settings, ownership and inboxes."
   (when (and gptel-agent-session-mode (not gptel-agent-session--restoring)
-             gptel-agent-session--id (gptel-agent-session--eligible-p (current-buffer)))
+             gptel-agent-session--id
+             (eq (current-buffer) (gptel-agent-session--live-buffer gptel-agent-session--id)))
     (let ((gptel-agent-session-auto-title nil))
       (unless (gptel-agent-session--save-buffer (current-buffer))
         (user-error "Could not save this chat. Retry or use M-x gptel-agent-session-emergency-export")))
@@ -1704,12 +1719,21 @@ By the time `gptel-mode-hook' runs the chat is already ineligible."
     (gptel-agent-session--before-mode-change)))
 
 (defun gptel-agent-session--unregister ()
-  "Release references only after kill queries have agreed to close this chat."
+  "Release this chat's registration without disturbing a replacement."
   (gptel-agent-session--cancel-title)
   (remhash (current-buffer) gptel-agent-session--dirty)
   (when gptel-agent-session--id
-    (remhash gptel-agent-session--id gptel-agent-session--buffers))
+    (remove-hook 'after-change-functions #'gptel-agent-session--mark-dirty t)
+    (when (eq (gethash gptel-agent-session--id gptel-agent-session--buffers) (current-buffer))
+      (remhash gptel-agent-session--id gptel-agent-session--buffers)))
   (gptel-agent-session--stop-if-clean))
+
+(defun gptel-agent-session--mode-changed ()
+  "Update registration after a successful major or chat mode change."
+  (if gptel-mode
+      (gptel-agent-session--changed)
+    ;; Session IDs survive major mode changes so saving can resume later.
+    (when gptel-agent-session--id (gptel-agent-session--unregister))))
 
 (defun gptel-agent-session--kill-discussion (original &rest args)
   "Suppress teardown-only dirty notifications while ORIGINAL handles ARGS."
@@ -1810,7 +1834,8 @@ Disabling this mode also requires a successful final save."
               (advice-add (nth 0 entry) (nth 1 entry) (nth 2 entry)))
             (dolist (symbol (append gptel-agent-session--settings '(gptel-backend gptel-tools default-directory)))
               (add-variable-watcher symbol #'gptel-agent-session--setting-changed))
-            (add-hook 'gptel-mode-hook #'gptel-agent-session--changed)
+            (add-hook 'gptel-mode-hook #'gptel-agent-session--mode-changed)
+            (add-hook 'after-change-major-mode-hook #'gptel-agent-session--mode-changed)
             (add-hook 'change-major-mode-hook #'gptel-agent-session--before-mode-change)
             (add-hook 'kill-buffer-query-functions #'gptel-agent-session--before-kill)
             (add-hook 'kill-buffer-hook #'gptel-agent-session--unregister t)
@@ -1831,7 +1856,8 @@ Disabling this mode also requires a successful final save."
     (dolist (entry gptel-agent-session--advice) (advice-remove (car entry) (nth 2 entry)))
     (dolist (symbol (append gptel-agent-session--settings '(gptel-backend gptel-tools default-directory)))
       (remove-variable-watcher symbol #'gptel-agent-session--setting-changed))
-    (remove-hook 'gptel-mode-hook #'gptel-agent-session--changed)
+    (remove-hook 'gptel-mode-hook #'gptel-agent-session--mode-changed)
+    (remove-hook 'after-change-major-mode-hook #'gptel-agent-session--mode-changed)
     (remove-hook 'change-major-mode-hook #'gptel-agent-session--before-mode-change)
     (remove-hook 'kill-buffer-query-functions #'gptel-agent-session--before-kill)
     (remove-hook 'kill-buffer-hook #'gptel-agent-session--unregister)

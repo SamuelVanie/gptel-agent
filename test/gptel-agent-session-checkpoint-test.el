@@ -326,6 +326,7 @@
           (insert " pending edit")
           (funcall change)
           (should-not gptel-mode)
+          (should-not (gethash id gptel-agent-session--buffers))
           (should (equal "Saved pending edit" (gptel-agent-session-checkpoint-test--text chat)))
           (insert " outside chat"))
         (kill-buffer chat)

@@ -133,6 +133,33 @@
             (should-error (gptel-agent-session-search "needle" project) :type 'user-error))
           (should (string-prefix-p "Edit" (buffer-string))))))))
 
+(ert-deftest gptel-agent-session-browser-skips-repurposed-buffers ()
+  (require 'gptel-agent-session-visit)
+  (dolist (change (list (lambda () (gptel-mode -1)) #'fundamental-mode
+                        ;; Even if a mode hook was bypassed, look up the saved chat.
+                        (lambda () (setq gptel-mode nil))))
+    (gptel-agent-session-test--with-store
+      (let* ((chat (gptel-agent-session-test--buffer "*repurposed*" "Saved text"))
+             (child (gptel-agent-session-manager-test--child chat "*still open*"))
+             id header restored)
+        (with-current-buffer chat
+          (setq gptel-agent-session--sent-end (point-marker))
+          (gptel-agent-session-save)
+          (setq id gptel-agent-session--id
+                header (gptel-agent-session--read id t))
+          (funcall change)
+          (erase-buffer)
+          (insert "Unrelated text"))
+        (should (gptel-agent-session--search-chat "Saved text" header))
+        (setq restored (gptel-agent-session-restore id))
+        (should-not (eq restored chat))
+        (should (equal "Saved text" (with-current-buffer restored (buffer-string))))
+        (should (equal "Unrelated text" (with-current-buffer chat (buffer-string))))
+        (kill-buffer chat)
+        (should (eq restored (gptel-agent-discussion--chat-owner
+                              (buffer-local-value 'gptel-agent-discussion--self child))))
+        (should (eq restored (gptel-agent-session-restore id)))))))
+
 (ert-deftest gptel-agent-session-browser-reopens-saved-app-only-on-request ()
   (require 'gptel-agent-canvas)
   (save-window-excursion
